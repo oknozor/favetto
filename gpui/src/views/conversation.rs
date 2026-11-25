@@ -54,9 +54,47 @@ const FOLLOW_THRESHOLD: f32 = 24.0;
 /// plus its description, narrow enough to sit inside the detail column.
 const SESSION_SELECT_WIDTH: f32 = 280.0;
 
-/// The tallest the list may grow before it scrolls. It also clamps to the
-/// conversation surface so a long model catalogue never spills past the feed.
-const SESSION_SELECT_MAX_HEIGHT: f32 = 320.0;
+/// How many rows the select list shows before it scrolls. Shorter menus grow
+/// to fit their rows; longer menus are capped here and overflow with a
+/// scrollbar.
+const SESSION_SELECT_MAX_VISIBLE_ROWS: usize = 8;
+
+/// Line-height factor used to estimate text height before layout (gpui
+/// resolves an unset line height from the font metrics at shape time).
+const ESTIMATED_LINE_HEIGHT: f32 = 1.3;
+
+/// Estimated pixel height of the select popup when it shows at most
+/// [`SESSION_SELECT_MAX_VISIBLE_ROWS`] rows: header, the visible rows with
+/// their group headings, and the footer. The popup auto-sizes to its content
+/// below this cap, so short menus stay short; longer menus scroll under it.
+fn session_select_content_height(theme: &Theme, select: &SessionSelect) -> f32 {
+    let label_line = theme.font.xs * ESTIMATED_LINE_HEIGHT;
+    let row_line = theme.font.sm * ESTIMATED_LINE_HEIGHT;
+    let description_line = theme.font.xs * ESTIMATED_LINE_HEIGHT;
+    // A row is at least `controls.min` tall plus its vertical padding; a
+    // description adds a second line under the name.
+    let row_height = (theme.controls.min + 2.0 * theme.spacing.s1)
+        .max(row_line + 1.0 + description_line + 2.0 * theme.spacing.s1);
+    let group_heading = theme.spacing.s1 + label_line;
+    // Header block: top padding + "SELECT …" label + bottom padding, plus the
+    // optional "Current: … (not advertised)" note.
+    let mut height = theme.spacing.s2 + label_line + theme.spacing.s1;
+    if !select.current_is_advertised() {
+        height += label_line;
+    }
+    let mut previous_group: Option<&str> = None;
+    for row in select.rows.iter().take(SESSION_SELECT_MAX_VISIBLE_ROWS) {
+        if row.group.as_deref() != previous_group {
+            if row.group.is_some() {
+                height += group_heading + 1.0; // rows gap
+            }
+            previous_group = row.group.as_deref();
+        }
+        height += row_height + 1.0; // rows gap
+    }
+    // Footer: border + vertical padding + hint line, plus the popup's border.
+    height + 1.0 + 2.0 * theme.spacing.s1 + label_line + 2.0
+}
 
 /// Stable selection keys for surfaces outside the virtualized feed.
 const OUTPUT_SELECTION_KEY: u64 = u64::MAX - 32;
@@ -368,7 +406,14 @@ impl ConversationPanel {
         let mut pills: Vec<AnyElement> = Vec::new();
         let mut targets: Vec<SessionSelectTarget> = Vec::new();
 
-        if let Some(modes) = modes.filter(|modes| !modes.available_modes.is_empty()) {
+        let modes = modes.filter(|modes| !modes.available_modes.is_empty());
+        // Some agents (vibe among them) advertise their modes twice: once as
+        // the dedicated `session/modes` list and once as a config option with
+        // the `mode` category. When the dedicated list is a real menu, that
+        // option would only duplicate the "mode" pill, so it is skipped below.
+        let modes_select = modes.as_ref().and_then(SessionSelect::modes);
+        let modes_menu_openable = modes_select.is_some();
+        if let Some(modes) = &modes {
             let current = modes
                 .available_modes
                 .iter()
@@ -377,17 +422,26 @@ impl ConversationPanel {
                 .unwrap_or_else(|| modes.current_mode_id.clone());
             let target = SessionSelectTarget::Modes;
             targets.push(target.clone());
-            match SessionSelect::modes(&modes) {
+            match &modes_select {
                 Some(select) => {
                     self.session_select.refresh(select.clone());
                     let index = pills.len();
-                    pills.push(self.openable_session_pill(theme, index, select, pending, cx));
+                    pills.push(self.openable_session_pill(
+                        theme,
+                        index,
+                        select.clone(),
+                        pending,
+                        cx,
+                    ));
                 }
                 None => pills.push(read_only_pill(theme, "mode", current, "only mode")),
             }
         }
 
         for option in options {
+            if modes_menu_openable && duplicates_mode_list(&option) {
+                continue;
+            }
             let label = option
                 .category
                 .as_deref()
@@ -689,6 +743,10 @@ impl ConversationPanel {
         cx: &mut Context<Self>,
     ) -> Option<Stateful<Div>> {
         let select = self.session_select.select()?;
+        // The list grows with its row count up to the visible-row cap; longer
+        // menus scroll under it. The cap also clamps to the space left in the
+        // conversation surface so a long catalogue never spills past the feed.
+        let content_height = session_select_content_height(theme, select);
         let (left, top, max_height) = match (surface, self.session_anchor) {
             (Some(surface), Some(anchor)) => {
                 let max_left =
@@ -696,11 +754,12 @@ impl ConversationPanel {
                         .max(0.0);
                 let left = (f32::from(anchor.x - surface.origin.x)).clamp(0.0, max_left);
                 let top = (f32::from(anchor.y - surface.origin.y) + theme.spacing.s1).max(0.0);
-                let max_height = (f32::from(surface.size.height) - top - theme.spacing.s2)
-                    .clamp(theme.controls.min * 3.0, SESSION_SELECT_MAX_HEIGHT);
+                let available = f32::from(surface.size.height) - top - theme.spacing.s2;
+                let floor = theme.controls.min * 3.0;
+                let max_height = available.clamp(floor, content_height.max(floor));
                 (left, top, max_height)
             }
-            _ => (theme.spacing.s3, 44.0, SESSION_SELECT_MAX_HEIGHT),
+            _ => (theme.spacing.s3, 44.0, content_height),
         };
         let highlighted = self.session_select.highlighted().unwrap_or(0);
         let mut rows: Vec<AnyElement> = Vec::new();
@@ -3038,59 +3097,71 @@ impl Render for ConversationPanel {
             .flex_col()
             .flex_1()
             .min_h_0()
+            // The listener reports the children's bounds, so the surface is
+            // the root's single full-size child: capturing `bounds.first()`
+            // here yields the whole conversation surface, not the first
+            // strip above the feed.
             .on_children_prepainted(move |bounds, _window, _cx| {
                 if let Some(first) = bounds.first() {
                     surface_bounds.set(Some(*first));
                 }
             })
-            .when(self.session_select.is_open(), |surface| {
-                // `Search` keeps the shell's single-key jumps from firing
-                // behind the open popover.
-                surface.key_context("SessionSelect Search")
-            })
-            .on_action(cx.listener(|this, _: &SessionSelectUp, _window, cx| {
-                this.session_select_move(-1, cx);
-            }))
-            .on_action(cx.listener(|this, _: &SessionSelectDown, _window, cx| {
-                this.session_select_move(1, cx);
-            }))
-            .on_action(cx.listener(|this, _: &SessionSelectHome, _window, cx| {
-                if this.session_select.highlight_first() {
-                    cx.notify();
-                }
-            }))
-            .on_action(cx.listener(|this, _: &SessionSelectEnd, _window, cx| {
-                if this.session_select.highlight_last() {
-                    cx.notify();
-                }
-            }))
-            .on_action(cx.listener(|this, _: &SessionSelectConfirm, _window, cx| {
-                this.session_select_confirm(cx);
-            }))
-            .on_action(cx.listener(|this, _: &SessionSelectCancel, _window, cx| {
-                this.session_select.close();
-                this.session_anchor = None;
-                cx.notify();
-            }))
-            .when_some(options_bar, |surface, bar| surface.child(bar))
-            .when_some(auth_banner, |surface, banner| surface.child(banner))
-            .when_some(banner, |surface, banner| surface.child(banner))
             .child(
                 div()
+                    .relative()
                     .flex()
-                    .items_center()
-                    .justify_end()
-                    .gap(px(theme.spacing.s1))
-                    .px(px(theme.spacing.s3))
-                    .pt(px(theme.spacing.s1))
-                    .child(self.follow_toggle(theme, follow, live, cx)),
+                    .flex_col()
+                    .flex_1()
+                    .min_h_0()
+                    .when(self.session_select.is_open(), |surface| {
+                        // `Search` keeps the shell's single-key jumps from firing
+                        // behind the open popover.
+                        surface.key_context("SessionSelect Search")
+                    })
+                    .on_action(cx.listener(|this, _: &SessionSelectUp, _window, cx| {
+                        this.session_select_move(-1, cx);
+                    }))
+                    .on_action(cx.listener(|this, _: &SessionSelectDown, _window, cx| {
+                        this.session_select_move(1, cx);
+                    }))
+                    .on_action(cx.listener(|this, _: &SessionSelectHome, _window, cx| {
+                        if this.session_select.highlight_first() {
+                            cx.notify();
+                        }
+                    }))
+                    .on_action(cx.listener(|this, _: &SessionSelectEnd, _window, cx| {
+                        if this.session_select.highlight_last() {
+                            cx.notify();
+                        }
+                    }))
+                    .on_action(cx.listener(|this, _: &SessionSelectConfirm, _window, cx| {
+                        this.session_select_confirm(cx);
+                    }))
+                    .on_action(cx.listener(|this, _: &SessionSelectCancel, _window, cx| {
+                        this.session_select.close();
+                        this.session_anchor = None;
+                        cx.notify();
+                    }))
+                    .when_some(options_bar, |surface, bar| surface.child(bar))
+                    .when_some(auth_banner, |surface, banner| surface.child(banner))
+                    .when_some(banner, |surface, banner| surface.child(banner))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_end()
+                            .gap(px(theme.spacing.s1))
+                            .px(px(theme.spacing.s3))
+                            .pt(px(theme.spacing.s1))
+                            .child(self.follow_toggle(theme, follow, live, cx)),
+                    )
+                    .child(body)
+                    .when_some(session_backdrop, |surface, backdrop| {
+                        surface.child(backdrop)
+                    })
+                    .when_some(session_overlay, |surface, overlay| surface.child(overlay))
+                    .when_some(elicitation_modal, |surface, modal| surface.child(modal)),
             )
-            .child(body)
-            .when_some(session_backdrop, |surface, backdrop| {
-                surface.child(backdrop)
-            })
-            .when_some(session_overlay, |surface, overlay| surface.child(overlay))
-            .when_some(elicitation_modal, |surface, modal| surface.child(modal))
     }
 }
 
@@ -3107,6 +3178,13 @@ fn anchored_pill(pill: AnyElement, anchor: Rc<Cell<Option<Point<Pixels>>>>) -> A
         })
         .child(pill)
         .into_any_element()
+}
+
+/// Whether a config option is the agent's second advertisement of the
+/// dedicated mode list (ACP `mode` category or the conventional `mode` id).
+/// Such an option is hidden when the `session/modes` menu is already shown.
+fn duplicates_mode_list(option: &SessionConfigOption) -> bool {
+    option.category.as_deref() == Some("mode") || option.id == "mode"
 }
 
 fn read_only_pill(theme: &Theme, label: &str, value: String, hint: &str) -> AnyElement {
@@ -3752,6 +3830,7 @@ fn restore_detail_text(restore: &SessionRestore, feed_readable: bool, has_summar
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::conversation::SessionSelectRow;
 
     #[test]
     fn feed_item_falls_back_to_raw_text_without_a_parsed_body() {
@@ -3816,5 +3895,72 @@ mod tests {
             !show_raw_transcript(true, false, true),
             "the transcript is not repeated above the summary"
         );
+    }
+
+    fn select_with_rows(count: usize) -> SessionSelect {
+        let rows = (0..count)
+            .map(|index| SessionSelectRow {
+                value: format!("v{index}"),
+                name: format!("Value {index}"),
+                description: None,
+                group: None,
+                selected: index == 0,
+            })
+            .collect();
+        SessionSelect {
+            target: SessionSelectTarget::Modes,
+            label: "mode".to_string(),
+            current_value: "v0".to_string(),
+            current_name: "Value 0".to_string(),
+            rows,
+        }
+    }
+
+    #[test]
+    fn select_popup_height_grows_with_rows_and_caps_at_eight() {
+        let theme = Theme::for_appearance(gpui::WindowAppearance::Dark);
+        let three = session_select_content_height(theme, &select_with_rows(3));
+        let eight = session_select_content_height(theme, &select_with_rows(8));
+        let twenty = session_select_content_height(theme, &select_with_rows(20));
+        assert!(
+            three < eight,
+            "the popup grows with the row count: {three} !< {eight}"
+        );
+        assert_eq!(eight, twenty, "beyond eight rows the cap stops growing");
+        let row = theme.controls.min + 2.0 * theme.spacing.s1;
+        assert!(
+            eight > f32::from(SESSION_SELECT_MAX_VISIBLE_ROWS as u8) * row,
+            "the cap still fits eight rows plus the header and footer"
+        );
+    }
+
+    #[test]
+    fn grouped_select_rows_add_a_heading_to_the_popup_height() {
+        let theme = Theme::for_appearance(gpui::WindowAppearance::Dark);
+        let mut select = select_with_rows(4);
+        select.rows[2].group = Some("Group".to_string());
+        let grouped = session_select_content_height(theme, &select);
+        let plain = session_select_content_height(theme, &select_with_rows(4));
+        assert!(grouped > plain, "a group heading is taller than a bare row");
+    }
+
+    #[test]
+    fn a_mode_category_config_option_is_a_duplicate_of_the_mode_menu() {
+        let option = |id: &str, category: Option<&str>| SessionConfigOption {
+            id: id.to_string(),
+            name: id.to_string(),
+            description: None,
+            category: category.map(str::to_string),
+            kind: SessionConfigKind::Boolean {
+                current_value: false,
+            },
+        };
+        assert!(duplicates_mode_list(&option("mode", Some("mode"))));
+        assert!(duplicates_mode_list(&option("mode", None)));
+        assert!(!duplicates_mode_list(&option("model", Some("model"))));
+        assert!(!duplicates_mode_list(&option(
+            "thought_level",
+            Some("thought_level")
+        )));
     }
 }
