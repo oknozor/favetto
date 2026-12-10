@@ -1779,6 +1779,9 @@ impl SettingsView {
                 let Some(auth) = &session.auth else {
                     continue;
                 };
+                if !agent_auth::settings_visible(auth) {
+                    continue;
+                }
                 let row = agent_auth::settings_row(auth);
                 let row_id = auth_row_id;
                 auth_row_id = auth_row_id.wrapping_add(1);
@@ -1828,7 +1831,7 @@ impl SettingsView {
             .child(components::section_label(theme, "AGENTS"))
             .child(hint(
                 theme,
-                "Read-only: the daemon reports availability, command and backend for each configured agent. Session sign-in happens in the task details or Agent panel.",
+                "Read-only: the daemon reports availability, command and backend for each configured agent. Session auth rows appear only when a session needs attention; sign-in happens in the task details or Agent panel.",
             ))
             .when_some(notice, |card, notice| card.child(notice))
             .child(

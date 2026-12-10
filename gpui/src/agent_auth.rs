@@ -56,6 +56,20 @@ pub fn banner_visible(auth: &AgentAuthState) -> bool {
     ) || can_sign_out(auth)
 }
 
+/// Whether the Settings Agents card should report a session's auth state.
+///
+/// Settings is a read-only roster of configured agents: a settled session
+/// (`not_required` or `authenticated`) adds nothing because the agent's own row
+/// already covers it. Only states that need the user's attention get a row;
+/// the sign-in and sign-out actions themselves stay in the task details or
+/// Agent panel.
+pub fn settings_visible(auth: &AgentAuthState) -> bool {
+    matches!(
+        auth.status,
+        AgentAuthStatus::Required | AgentAuthStatus::Authenticating | AgentAuthStatus::Failed
+    )
+}
+
 /// Whether the agent advertised only terminal methods.
 ///
 /// Those stay visible as guidance but are never actionable for a remote client.
@@ -206,6 +220,45 @@ mod tests {
         assert_eq!(sign_in_methods(&auth).len(), 1);
         assert!(!can_sign_out(&auth));
         assert!(banner_visible(&auth));
+    }
+
+    #[test]
+    fn settings_visibility_covers_every_auth_status() {
+        for status in ALL_STATUSES {
+            for logout_supported in [false, true] {
+                let auth = auth(status, logout_supported);
+                let expected = matches!(
+                    status,
+                    AgentAuthStatus::Required
+                        | AgentAuthStatus::Authenticating
+                        | AgentAuthStatus::Failed
+                );
+                assert_eq!(
+                    settings_visible(&auth),
+                    expected,
+                    "{status:?} (logout supported: {logout_supported})"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn settled_sessions_never_emit_settings_rows() {
+        // Multiple settled sessions must not duplicate the configured agent row.
+        let mut sessions = Vec::new();
+        for _ in 0..3 {
+            sessions.push(auth(AgentAuthStatus::NotRequired, false));
+            sessions.push(auth(AgentAuthStatus::NotRequired, true));
+            sessions.push(auth(AgentAuthStatus::Authenticated, false));
+            sessions.push(auth(AgentAuthStatus::Authenticated, true));
+        }
+        assert_eq!(
+            sessions
+                .iter()
+                .filter(|auth| settings_visible(auth))
+                .count(),
+            0
+        );
     }
 
     #[test]

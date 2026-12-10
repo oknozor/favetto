@@ -114,8 +114,10 @@ advertised method list: sign-in is offered only while the session is `required`
 or `failed`, and sign-out only while it is `not_required` and the agent
 advertises logout. The **Settings → Agents** card is read-only and never exposes
 per-session sign-in or sign-out actions; it points at the session surface
-instead. After sign-in the daemon retries the paused session setup
-automatically.
+instead. It lists a session's auth state only while that state needs attention
+(`required`, `authenticating` or `failed`); settled sessions add no row because
+the configured agent row already covers them. After sign-in the daemon retries
+the paused session setup automatically.
 
 ## Availability
 
