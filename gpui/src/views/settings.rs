@@ -6,20 +6,19 @@
 //! [`ClientState::theme`]) and are persisted beside the connection settings.
 
 use gpui::{
-    div, prelude::*, px, Context, Div, Entity, FocusHandle, Hsla, IntoElement, Render,
+    div, point, prelude::*, px, Context, Div, Entity, FocusHandle, Hsla, IntoElement, Render, Rgba,
     ScrollHandle, Stateful, Window,
 };
 
 use crate::agent_auth;
 use crate::components;
-use crate::settings::{latency_label, ConnectionTest, SettingsFocus};
+use crate::daemon_config::DaemonConfigStatus;
+use crate::layout::{container_query, LayoutMode};
+use crate::settings::{latency_label, ConnectionTest, SettingsFocus, SettingsSection, DOCS_URL};
 use crate::state::{ClientState, ConnectionState, SnapshotStatus};
 use crate::text_element::state_text_element;
 use crate::text_input::TextTarget;
 use crate::theme::Theme;
-
-/// Where the About card points.
-const DOCS_URL: &str = "https://github.com/oknozor/favetto/blob/main/docs/design/gpui-client.md";
 
 /// The values one connection text field renders.
 struct TextFieldSpec<'a> {
@@ -34,6 +33,7 @@ struct TextFieldSpec<'a> {
 pub struct SettingsView {
     state: Entity<ClientState>,
     scroll: ScrollHandle,
+    last_section: SettingsSection,
     reconnect_focus: FocusHandle,
     test_focus: FocusHandle,
     save_focus: FocusHandle,
@@ -52,6 +52,7 @@ impl SettingsView {
         Self {
             state,
             scroll: ScrollHandle::new(),
+            last_section: SettingsSection::Connection,
             reconnect_focus: cx.focus_handle().tab_index(20).tab_stop(true),
             test_focus: cx.focus_handle().tab_index(21).tab_stop(true),
             save_focus: cx.focus_handle().tab_index(22).tab_stop(true),
@@ -86,7 +87,7 @@ impl SettingsView {
                             .text_size(px(theme.font.lg))
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .text_color(theme.colors.text)
-                            .child("Connection, agents and appearance"),
+                            .child("Connection, daemon config, agents, appearance and about"),
                     ),
             )
             .child(
@@ -99,6 +100,207 @@ impl SettingsView {
                     .child(components::keycap(theme, "⌘↵"))
                     .child(hint(theme, "save")),
             )
+    }
+
+    /// The live status marker for one nav item, or `None` when the section has
+    /// nothing useful to report. Every marker pairs its colour with a glyph and
+    /// a word, so it is never colour-only (docs §3 accessibility note).
+    fn section_status(
+        &self,
+        theme: &Theme,
+        section: SettingsSection,
+        cx: &mut Context<Self>,
+    ) -> Option<(&'static str, String, Rgba)> {
+        let state = self.state.read(cx);
+        match section {
+            SettingsSection::Connection => {
+                let (glyph, label, color) = match state.connection() {
+                    ConnectionState::Connecting => {
+                        ("◌", "Connecting".to_string(), theme.colors.warning)
+                    }
+                    ConnectionState::Connected => {
+                        ("●", "Connected".to_string(), theme.colors.success)
+                    }
+                    ConnectionState::Reconnecting { attempt, .. } => (
+                        "◌",
+                        format!("Reconnecting ({attempt})"),
+                        theme.colors.warning,
+                    ),
+                    ConnectionState::Unauthorized { .. } => {
+                        ("●", "Unauthorized".to_string(), theme.colors.danger)
+                    }
+                    ConnectionState::Disconnected { .. } => {
+                        ("●", "Disconnected".to_string(), theme.colors.danger)
+                    }
+                };
+                Some((glyph, label, color))
+            }
+            SettingsSection::Daemon => match state.daemon_config_status() {
+                DaemonConfigStatus::Idle => None,
+                DaemonConfigStatus::Invalid => {
+                    Some(("⚠", "Invalid".to_string(), theme.colors.danger))
+                }
+                DaemonConfigStatus::Dirty => {
+                    Some(("●", "Unsaved".to_string(), theme.colors.warning))
+                }
+                DaemonConfigStatus::Loading => {
+                    Some(("◌", "Loading…".to_string(), theme.colors.warning))
+                }
+                DaemonConfigStatus::Saving => {
+                    Some(("◌", "Saving…".to_string(), theme.colors.warning))
+                }
+                DaemonConfigStatus::Saved => Some(("✓", "Saved".to_string(), theme.colors.success)),
+            },
+            SettingsSection::Agents => {
+                let count = state.agent_roster().len();
+                match state.snapshot_status() {
+                    SnapshotStatus::Failed { .. } if count == 0 => {
+                        Some(("⚠", "Unavailable".to_string(), theme.colors.danger))
+                    }
+                    SnapshotStatus::Loading if count == 0 => {
+                        Some(("◌", "Loading…".to_string(), theme.colors.warning))
+                    }
+                    _ if count == 0 => Some(("○", "None".to_string(), theme.colors.muted)),
+                    SnapshotStatus::Failed { .. } => {
+                        Some(("⚠", format!("{count} configured"), theme.colors.warning))
+                    }
+                    _ => Some(("●", format!("{count} configured"), theme.colors.muted)),
+                }
+            }
+            SettingsSection::Appearance | SettingsSection::About => None,
+        }
+    }
+
+    fn section_nav_item(
+        &self,
+        theme: &Theme,
+        section: SettingsSection,
+        narrow: bool,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let active = self.state.read(cx).settings().section() == section;
+        let focused =
+            self.state.read(cx).settings().focus() == Some(SettingsFocus::Section(section));
+        let index = SettingsSection::ALL
+            .iter()
+            .position(|candidate| *candidate == section)
+            .unwrap_or(0);
+        let marker = self.section_status(theme, section, cx);
+
+        let heading = div()
+            .flex()
+            .items_center()
+            .gap(px(theme.spacing.s1))
+            .min_w_0()
+            .child(
+                div()
+                    .w(px(12.0))
+                    .flex_shrink_0()
+                    .text_size(px(theme.font.sm))
+                    .text_color(theme.colors.accent)
+                    .child(if active { "▸" } else { "" }),
+            )
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(theme.font.sm))
+                    .font_weight(if active {
+                        gpui::FontWeight::SEMIBOLD
+                    } else {
+                        gpui::FontWeight::NORMAL
+                    })
+                    .text_color(if active {
+                        theme.colors.accent
+                    } else {
+                        theme.colors.text
+                    })
+                    .child(section.label()),
+            );
+
+        let mut item = div()
+            .id(("settings-section", index))
+            .min_h(px(theme.controls.min))
+            .px(px(theme.spacing.s2))
+            .py(px(theme.spacing.s1))
+            .flex()
+            .rounded(px(theme.radii.r4))
+            .border_1()
+            .border_color(if focused {
+                Hsla::from(theme.colors.accent)
+            } else if active {
+                Hsla::from(theme.colors.accent).opacity(0.55)
+            } else {
+                Hsla::from(theme.colors.border)
+            })
+            .when(active, |item| {
+                item.bg(Hsla::from(theme.colors.accent).opacity(0.12))
+            })
+            .cursor_pointer()
+            .hover(|style| style.bg(theme.colors.bg))
+            .child(heading);
+
+        if narrow {
+            item = item.items_center().gap(px(theme.spacing.s2)).flex_none();
+        } else {
+            item = item.w_full().flex_col().gap(px(2.0));
+        }
+
+        item.when_some(marker, |item, (glyph, label, color)| {
+            item.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(theme.spacing.s1))
+                    .text_size(px(theme.font.xs))
+                    .text_color(color)
+                    .child(glyph)
+                    .child(label),
+            )
+        })
+        .on_click(cx.listener(move |this, _event, _window, cx| {
+            this.state.update(cx, |state, cx| {
+                if !state.settings_select_section(section) {
+                    state.focus_settings(Some(SettingsFocus::Section(section)));
+                }
+                cx.notify();
+            });
+        }))
+    }
+
+    fn section_nav(&self, theme: &Theme, narrow: bool, cx: &mut Context<Self>) -> Div {
+        let mut nav = div().flex();
+        if narrow {
+            nav = nav
+                .flex_row()
+                .flex_wrap()
+                .items_center()
+                .gap(px(theme.spacing.s2))
+                .px(px(theme.spacing.s4))
+                .py(px(theme.spacing.s2))
+                .border_b_1()
+                .border_color(theme.colors.border)
+                .child(components::section_label(theme, "SECTIONS"));
+        } else {
+            nav = nav
+                .flex_col()
+                .gap(px(theme.spacing.s1))
+                .w(px(200.0))
+                .flex_shrink_0()
+                .p(px(theme.spacing.s3))
+                .border_r_1()
+                .border_color(theme.colors.border)
+                .child(
+                    div()
+                        .px(px(theme.spacing.s2))
+                        .pb(px(theme.spacing.s1))
+                        .child(components::section_label(theme, "SECTIONS")),
+                );
+        }
+        for section in SettingsSection::ALL {
+            nav = nav.child(self.section_nav_item(theme, section, narrow, cx));
+        }
+        nav
     }
 
     fn text_field(
@@ -1377,7 +1579,7 @@ impl SettingsView {
                 } else if state.daemon_config().control_count() > 0 {
                     SettingsFocus::DaemonControl(0)
                 } else {
-                    SettingsFocus::DaemonForm
+                    SettingsFocus::DaemonAdvanced
                 }));
             },
         );
@@ -1617,6 +1819,7 @@ impl SettingsView {
                         .child("Retry")
                         .on_click(cx.listener(|this, _event, _window, cx| {
                             this.state.update(cx, |state, cx| {
+                                state.focus_settings(Some(SettingsFocus::AgentsRetry));
                                 state.refresh_snapshot();
                                 cx.notify();
                             });
@@ -2125,7 +2328,11 @@ impl SettingsView {
                 .cursor_pointer()
                 .track_focus(&self.docs_focus)
                 .child("Open the client design notes")
-                .on_click(cx.listener(|_this, _event, _window, cx| {
+                .on_click(cx.listener(|this, _event, _window, cx| {
+                    this.state.update(cx, |state, cx| {
+                        state.focus_settings(Some(SettingsFocus::Docs));
+                        cx.notify();
+                    });
                     cx.open_url(DOCS_URL);
                 })),
             theme,
@@ -2172,6 +2379,46 @@ impl SettingsView {
 impl Render for SettingsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.state.read(cx).theme(window.appearance());
+        let section = self.state.read(cx).settings().section();
+        let narrow = container_query(window.viewport_size().width) == LayoutMode::Narrow;
+
+        // Switching sections starts the shared scroll area at the top; the
+        // selected card is the only body rendered, so a hidden section cannot
+        // capture Tab or retain a stale scroll offset.
+        if section != self.last_section {
+            self.last_section = section;
+            self.scroll.set_offset(point(px(0.0), px(0.0)));
+        }
+
+        let body = match section {
+            SettingsSection::Connection => self.connection_card(theme, cx),
+            SettingsSection::Daemon => self.daemon_config_card(theme, cx),
+            SettingsSection::Agents => self.agents_card(theme, cx),
+            SettingsSection::Appearance => self.appearance_card(theme, cx),
+            SettingsSection::About => self.about_card(theme, cx),
+        };
+
+        let content = div()
+            .id("settings-content")
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .overflow_y_scroll()
+            .track_scroll(&self.scroll)
+            .flex()
+            .flex_col()
+            .gap(px(theme.spacing.s4))
+            .p(px(theme.spacing.s4))
+            .child(body);
+
+        let panel = div()
+            .flex()
+            .flex_1()
+            .min_h_0()
+            .when(narrow, |panel| panel.flex_col())
+            .when(!narrow, |panel| panel.flex_row())
+            .child(self.section_nav(theme, narrow, cx))
+            .child(content);
 
         div()
             .size_full()
@@ -2179,23 +2426,7 @@ impl Render for SettingsView {
             .flex_col()
             .bg(theme.colors.bg)
             .child(self.header(theme))
-            .child(
-                div()
-                    .id("settings-content")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.scroll)
-                    .flex()
-                    .flex_col()
-                    .gap(px(theme.spacing.s4))
-                    .p(px(theme.spacing.s4))
-                    .child(self.connection_card(theme, cx))
-                    .child(self.daemon_config_card(theme, cx))
-                    .child(self.agents_card(theme, cx))
-                    .child(self.appearance_card(theme, cx))
-                    .child(self.about_card(theme, cx)),
-            )
+            .child(panel)
     }
 }
 

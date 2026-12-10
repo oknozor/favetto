@@ -64,12 +64,16 @@ Endpoint input is normalized: trailing slashes, a pasted `/rpc` or `/events`
 path, and a missing scheme are accepted. The same endpoint works through a
 TLS-terminating proxy; see [Remote access](./remote-access).
 
-The Settings surface (**⌘,** / **Ctrl+,**) edits the endpoint and token in
-place, can test the connection with `system.ping`, and switches theme,
-density and the default thinking presentation. **Save** rewrites `gpui.toml`
-and reconnects. Reasoning rows in the conversation feed can also be folded per
-row; a row that is still streaming starts expanded, and `thinking` chooses the
-finished default.
+The Settings surface (**⌘,** / **Ctrl+,**) is split into five sub-sections —
+Connection, Daemon config, Agents, Appearance and About — with a section rail on
+wide windows and wrapping tabs on narrow ones. It edits the endpoint and token
+in place, can test the connection with `system.ping`, and switches theme,
+density and the default thinking presentation. Switching sections keeps the
+connection and daemon drafts, their dirty state and the last test result; the
+scroll area returns to the top and focus moves to the new section's first
+control. **Save** rewrites `gpui.toml` and reconnects. Reasoning rows in the
+conversation feed can also be folded per row; a row that is still streaming
+starts expanded, and `thinking` chooses the finished default.
 
 Settings also edits the **daemon's global config** (`config.toml`) through
 `config.get`/`config.set` as a schema-backed form. Every documented section
@@ -110,6 +114,7 @@ startup seeds.
 | `⌘P` / `Ctrl+P` | Quick-launch a task (active repo + global tasks) |
 | `g i`, `g t`, `g a`, `g c`, `g w`, `g s` | Jump to Inbox, Tasks, Agent, Catalog, Workflows, Schedules |
 | `⌘,` / `Ctrl+,` | Settings |
+| `Ctrl+Tab` / `Ctrl+Shift+Tab` | Next / previous Settings section |
 | `?` | Shortcut sheet |
 | `Esc` | Close the topmost overlay or step back |
 

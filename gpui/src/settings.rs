@@ -9,10 +9,75 @@
 use crate::config::{self, EndpointError, DEFAULT_ENDPOINT};
 use crate::text_input::TextInput;
 
+/// The documentation link shown in the About section.
+pub const DOCS_URL: &str =
+    "https://github.com/oknozor/favetto/blob/main/docs/design/gpui-client.md";
+
+/// One sub-section of the Settings panel.
+///
+/// The Settings surface shows exactly one section at a time. The order is the
+/// sub-navigation order (Serial Position: the connection people fix first,
+/// the rarely-touched About last).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SettingsSection {
+    /// Endpoint, token, connection test and the saved connection state.
+    Connection,
+    /// The schema-backed daemon `config.toml` form and raw repair editor.
+    Daemon,
+    /// The daemon's agent roster and session auth status.
+    Agents,
+    /// Theme, density and the default reasoning-row presentation.
+    Appearance,
+    /// Client/daemon versions, paths and the design-notes link.
+    About,
+}
+
+impl SettingsSection {
+    /// Every section in sub-navigation order.
+    pub const ALL: [Self; 5] = [
+        Self::Connection,
+        Self::Daemon,
+        Self::Agents,
+        Self::Appearance,
+        Self::About,
+    ];
+
+    /// The nav label. The panel header and the active section both use it.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Connection => "Connection",
+            Self::Daemon => "Daemon config",
+            Self::Agents => "Agents",
+            Self::Appearance => "Appearance",
+            Self::About => "About",
+        }
+    }
+
+    /// The next section, wrapping from About back to Connection.
+    pub fn next(self) -> Self {
+        let index = Self::ALL
+            .iter()
+            .position(|section| *section == self)
+            .unwrap_or(0);
+        Self::ALL[(index + 1) % Self::ALL.len()]
+    }
+
+    /// The previous section, wrapping from Connection back to About.
+    pub fn previous(self) -> Self {
+        let index = Self::ALL
+            .iter()
+            .position(|section| *section == self)
+            .unwrap_or(0);
+        Self::ALL[(index + Self::ALL.len() - 1) % Self::ALL.len()]
+    }
+}
+
 /// One logical focus target inside Settings. The root owns the actual keyboard
 /// focus, so this value only routes typed characters and draws the caret/ring.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SettingsFocus {
+    /// A sub-navigation item.
+    Section(SettingsSection),
     /// The daemon address field.
     Endpoint,
     /// The bearer token field (blank means "use the token file").
@@ -33,32 +98,69 @@ pub enum SettingsFocus {
     DaemonAdvanced,
     /// A generated form control in the daemon `config.toml` form.
     DaemonControl(usize),
-    /// The sentinel slot that enters the daemon form's controls.
-    DaemonForm,
     /// The raw TOML repair editor.
     DaemonRaw,
     /// Save the daemon config draft.
     DaemonSave,
     /// Discard daemon config edits and reload the on-disk file.
     DaemonReload,
+    /// Retry loading the agent roster after a failure.
+    AgentsRetry,
+    /// Open the client design notes.
+    Docs,
 }
 
 impl SettingsFocus {
-    /// Every focus target in Tab order.
-    pub const ORDER: [Self; 12] = [
+    /// Every static control in canonical order, grouped by section.
+    ///
+    /// The sub-navigation items are always reachable and are prepended by
+    /// [`SettingsState::focus_order`]. The daemon form's generated controls and
+    /// raw editor are inserted dynamically because their count changes with
+    /// the loaded config.
+    pub const ORDER: [Self; 13] = [
         Self::Endpoint,
         Self::Token,
-        Self::Theme,
-        Self::Density,
-        Self::Thinking,
         Self::Test,
         Self::Save,
         Self::Defaults,
         Self::DaemonAdvanced,
-        Self::DaemonForm,
         Self::DaemonSave,
         Self::DaemonReload,
+        Self::AgentsRetry,
+        Self::Theme,
+        Self::Density,
+        Self::Thinking,
+        Self::Docs,
     ];
+
+    /// The section that owns this target. Navigation items own themselves.
+    pub fn section(self) -> Option<SettingsSection> {
+        match self {
+            Self::Section(section) => Some(section),
+            Self::Endpoint | Self::Token | Self::Test | Self::Save | Self::Defaults => {
+                Some(SettingsSection::Connection)
+            }
+            Self::DaemonAdvanced
+            | Self::DaemonControl(_)
+            | Self::DaemonRaw
+            | Self::DaemonSave
+            | Self::DaemonReload => Some(SettingsSection::Daemon),
+            Self::AgentsRetry => Some(SettingsSection::Agents),
+            Self::Theme | Self::Density | Self::Thinking => Some(SettingsSection::Appearance),
+            Self::Docs => Some(SettingsSection::About),
+        }
+    }
+
+    /// The first visible control in a section, if it has one.
+    pub fn first_in(section: SettingsSection) -> Option<Self> {
+        match section {
+            SettingsSection::Connection => Some(Self::Endpoint),
+            SettingsSection::Daemon => Some(Self::DaemonAdvanced),
+            SettingsSection::Agents => None,
+            SettingsSection::Appearance => Some(Self::Theme),
+            SettingsSection::About => Some(Self::Docs),
+        }
+    }
 
     /// Whether typed characters belong to this target. Toggle controls also
     /// report `true`; their `TextTarget` is simply absent.
@@ -67,14 +169,6 @@ impl SettingsFocus {
             self,
             Self::Endpoint | Self::Token | Self::DaemonControl(_) | Self::DaemonRaw
         )
-    }
-
-    fn cycle_static(self, delta: isize) -> Self {
-        let index = Self::ORDER
-            .iter()
-            .position(|focus| *focus == self)
-            .unwrap_or(0) as isize;
-        Self::ORDER[(index + delta).rem_euclid(Self::ORDER.len() as isize) as usize]
     }
 }
 
@@ -103,6 +197,12 @@ pub enum SettingsActivate {
     DaemonSave,
     /// Reload the daemon config from disk.
     DaemonReload,
+    /// Switch to the section owned by the focused nav item.
+    Section,
+    /// Retry loading the agent roster.
+    AgentsRetry,
+    /// Open the client design notes.
+    Docs,
     /// Move to the next focus target (a text field cannot be "activated").
     Next,
 }
@@ -143,10 +243,15 @@ pub struct SettingsState {
     focus: Option<SettingsFocus>,
     test: ConnectionTest,
     save_error: Option<String>,
+    /// The active sub-section. The Settings view is persistent, so this value
+    /// lasts for the session and drafts survive every switch.
+    section: SettingsSection,
     /// Number of generated daemon-form controls, refreshed by ClientState.
     daemon_controls: usize,
     /// Whether the advanced raw editor is the active daemon-config surface.
     daemon_advanced: bool,
+    /// Whether the Agents section currently renders its Retry button.
+    agents_retry_available: bool,
 }
 
 impl Default for SettingsState {
@@ -166,9 +271,67 @@ impl SettingsState {
             focus: None,
             test: ConnectionTest::Idle,
             save_error: None,
+            section: SettingsSection::Connection,
             daemon_controls: 0,
             daemon_advanced: false,
+            agents_retry_available: false,
         }
+    }
+
+    /// The active Settings sub-section.
+    pub fn section(&self) -> SettingsSection {
+        self.section
+    }
+
+    /// Switch sections, preserving every draft/dirty flag. Focus moves to the
+    /// first visible control in the new section so Tab never lands on a hidden
+    /// control. Returns whether the section actually changed.
+    pub fn set_section(&mut self, section: SettingsSection) -> bool {
+        if self.section == section {
+            return false;
+        }
+        self.section = section;
+        self.focus = SettingsFocus::first_in(section);
+        true
+    }
+
+    /// Ctrl+Tab / Ctrl+Shift+Tab: step through the sub-navigation.
+    pub fn cycle_section(&mut self, delta: isize) -> bool {
+        let next = if delta < 0 {
+            self.section.previous()
+        } else {
+            self.section.next()
+        };
+        self.set_section(next)
+    }
+
+    /// The Tab order for the active section: every nav item (so keyboard users
+    /// can switch) followed by only the active section's controls.
+    fn focus_order(&self) -> Vec<SettingsFocus> {
+        let mut order: Vec<SettingsFocus> = SettingsSection::ALL
+            .into_iter()
+            .map(SettingsFocus::Section)
+            .collect();
+        for focus in SettingsFocus::ORDER {
+            if focus == SettingsFocus::AgentsRetry && !self.agents_retry_available {
+                continue;
+            }
+            if focus.section() != Some(self.section) {
+                continue;
+            }
+            match focus {
+                SettingsFocus::DaemonAdvanced => {
+                    order.push(focus);
+                    if self.daemon_advanced {
+                        order.push(SettingsFocus::DaemonRaw);
+                    } else {
+                        order.extend((0..self.daemon_controls).map(SettingsFocus::DaemonControl));
+                    }
+                }
+                _ => order.push(focus),
+            }
+        }
+        order
     }
 
     #[allow(dead_code)] // Read by the model's tests; the view paints the buffer.
@@ -221,8 +384,8 @@ impl SettingsState {
         self.focus = None;
     }
 
-    /// Tab / Shift+Tab. From "nothing focused" Tab starts at the first field
-    /// and Shift+Tab starts at the last action.
+    /// Tab / Shift+Tab. From "nothing focused" Tab starts at the first nav item
+    /// and Shift+Tab starts at the last control in the active section.
     pub fn set_daemon_controls(&mut self, controls: usize) {
         self.daemon_controls = controls;
     }
@@ -231,50 +394,24 @@ impl SettingsState {
         self.daemon_advanced = advanced;
     }
 
+    pub fn set_agents_retry_available(&mut self, available: bool) {
+        self.agents_retry_available = available;
+    }
+
     pub fn cycle_focus(&mut self, delta: isize) {
-        let focus = self.focus;
-        self.focus = Some(match focus {
-            Some(SettingsFocus::DaemonControl(index)) => {
+        let order = self.focus_order();
+        let index = self
+            .focus
+            .and_then(|focus| order.iter().position(|candidate| *candidate == focus));
+        self.focus = Some(match index {
+            Some(index) => {
                 let next = index as isize + delta;
-                if next >= 0 && (next as usize) < self.daemon_controls {
-                    SettingsFocus::DaemonControl(next as usize)
-                } else if delta > 0 {
-                    SettingsFocus::DaemonForm.cycle_static(1)
-                } else {
-                    SettingsFocus::DaemonForm.cycle_static(-1)
-                }
+                order[next.rem_euclid(order.len() as isize) as usize]
             }
-            Some(SettingsFocus::DaemonForm) if delta > 0 => {
-                if self.daemon_advanced {
-                    SettingsFocus::DaemonRaw
-                } else if self.daemon_controls > 0 {
-                    SettingsFocus::DaemonControl(0)
-                } else {
-                    SettingsFocus::DaemonForm.cycle_static(1)
-                }
-            }
-            Some(focus) => {
-                let next = focus.cycle_static(delta);
-                if next == SettingsFocus::DaemonForm {
-                    if self.daemon_advanced {
-                        SettingsFocus::DaemonRaw
-                    } else if self.daemon_controls > 0 {
-                        SettingsFocus::DaemonControl(if delta > 0 {
-                            0
-                        } else {
-                            self.daemon_controls - 1
-                        })
-                    } else {
-                        next.cycle_static(1)
-                    }
-                } else {
-                    next
-                }
-            }
-            None if delta > 0 => SettingsFocus::ORDER[0],
-            None => *SettingsFocus::ORDER
+            None if delta > 0 => order[0],
+            None => *order
                 .last()
-                .unwrap_or(&SettingsFocus::Defaults),
+                .unwrap_or(&SettingsFocus::Section(SettingsSection::Connection)),
         });
     }
 
@@ -333,6 +470,7 @@ impl SettingsState {
     /// What Enter does for the current focus.
     pub fn activate(&self) -> SettingsActivate {
         match self.focus {
+            Some(SettingsFocus::Section(_)) => SettingsActivate::Section,
             Some(SettingsFocus::Theme) => SettingsActivate::Theme,
             Some(SettingsFocus::Density) => SettingsActivate::Density,
             Some(SettingsFocus::Thinking) => SettingsActivate::Thinking,
@@ -344,10 +482,11 @@ impl SettingsState {
             Some(SettingsFocus::DaemonRaw) => SettingsActivate::DaemonNewline,
             Some(SettingsFocus::DaemonSave) => SettingsActivate::DaemonSave,
             Some(SettingsFocus::DaemonReload) => SettingsActivate::DaemonReload,
-            Some(SettingsFocus::DaemonForm)
-            | Some(SettingsFocus::Endpoint)
-            | Some(SettingsFocus::Token)
-            | None => SettingsActivate::Next,
+            Some(SettingsFocus::AgentsRetry) => SettingsActivate::AgentsRetry,
+            Some(SettingsFocus::Docs) => SettingsActivate::Docs,
+            Some(SettingsFocus::Endpoint) | Some(SettingsFocus::Token) | None => {
+                SettingsActivate::Next
+            }
         }
     }
 
@@ -441,18 +580,101 @@ mod tests {
     }
 
     #[test]
-    fn tab_cycles_every_control_and_wraps() {
+    fn settings_defaults_to_connection_and_lists_every_section_in_order() {
+        let settings = SettingsState::default();
+        assert_eq!(settings.section(), SettingsSection::Connection);
+        assert_eq!(
+            SettingsSection::ALL.map(SettingsSection::label),
+            [
+                "Connection",
+                "Daemon config",
+                "Agents",
+                "Appearance",
+                "About"
+            ]
+        );
+        assert_eq!(
+            SettingsSection::Connection.previous(),
+            SettingsSection::About
+        );
+        assert_eq!(SettingsSection::About.next(), SettingsSection::Connection);
+    }
+
+    #[test]
+    fn switching_sections_moves_focus_and_preserves_drafts() {
+        let mut settings = SettingsState::new("127.0.0.1:7878", None);
+        settings.set_focus(Some(SettingsFocus::Endpoint));
+        settings.push_char('9');
+        settings.set_focus(Some(SettingsFocus::Token));
+        settings.push_char('t');
+
+        assert!(settings.set_section(SettingsSection::Daemon));
+        assert_eq!(settings.focus(), Some(SettingsFocus::DaemonAdvanced));
+        assert!(settings.set_section(SettingsSection::Agents));
+        assert_eq!(settings.focus(), None);
+        assert!(settings.set_section(SettingsSection::Appearance));
+        assert_eq!(settings.focus(), Some(SettingsFocus::Theme));
+        assert!(settings.set_section(SettingsSection::About));
+        assert_eq!(settings.focus(), Some(SettingsFocus::Docs));
+
+        // Drafts and the test result are untouched by visibility changes.
+        assert_eq!(settings.draft_endpoint(), "127.0.0.1:78789");
+        assert_eq!(settings.draft_token(), "t");
+        assert!(!settings.set_section(SettingsSection::About));
+    }
+
+    #[test]
+    fn section_shortcuts_step_and_wrap() {
+        let mut settings = SettingsState::default();
+        assert!(settings.cycle_section(1));
+        assert_eq!(settings.section(), SettingsSection::Daemon);
+        settings.cycle_section(1);
+        settings.cycle_section(1);
+        settings.cycle_section(1);
+        assert_eq!(settings.section(), SettingsSection::About);
+        assert!(settings.cycle_section(1));
+        assert_eq!(settings.section(), SettingsSection::Connection);
+        settings.cycle_section(-1);
+        assert_eq!(settings.section(), SettingsSection::About);
+    }
+
+    #[test]
+    fn tab_cycles_the_nav_and_only_the_active_section_and_wraps() {
         let mut settings = SettingsState::default();
         settings.cycle_focus(1);
-        assert_eq!(settings.focus(), Some(SettingsFocus::Endpoint));
-        for _ in 0..SettingsFocus::ORDER.len() - 2 {
-            settings.cycle_focus(1);
-        }
-        assert_eq!(settings.focus(), Some(SettingsFocus::DaemonReload));
+        assert_eq!(
+            settings.focus(),
+            Some(SettingsFocus::Section(SettingsSection::Connection))
+        );
+        settings.set_focus(Some(SettingsFocus::Endpoint));
         settings.cycle_focus(1);
-        assert_eq!(settings.focus(), Some(SettingsFocus::Endpoint));
+        assert_eq!(settings.focus(), Some(SettingsFocus::Token));
+        settings.set_focus(Some(SettingsFocus::Defaults));
+        settings.cycle_focus(1);
+        assert_eq!(
+            settings.focus(),
+            Some(SettingsFocus::Section(SettingsSection::Connection))
+        );
         settings.cycle_focus(-1);
-        assert_eq!(settings.focus(), Some(SettingsFocus::DaemonReload));
+        assert_eq!(settings.focus(), Some(SettingsFocus::Defaults));
+
+        // Hidden daemon/appearance controls are skipped in Connection.
+        settings.set_focus(Some(SettingsFocus::Defaults));
+        for _ in 0..10 {
+            settings.cycle_focus(1);
+            assert!(settings
+                .focus()
+                .and_then(SettingsFocus::section)
+                .is_some_and(|section| {
+                    section == SettingsSection::Connection
+                        || matches!(settings.focus(), Some(SettingsFocus::Section(_)))
+                }));
+        }
+
+        settings.set_section(SettingsSection::Appearance);
+        settings.set_focus(Some(SettingsFocus::Theme));
+        settings.cycle_focus(1);
+        assert_eq!(settings.focus(), Some(SettingsFocus::Density));
     }
 
     #[test]
@@ -486,8 +708,30 @@ mod tests {
     }
 
     #[test]
+    fn the_agents_retry_is_only_in_the_tab_order_when_visible() {
+        let mut settings = SettingsState::default();
+        settings.set_section(SettingsSection::Agents);
+        settings.cycle_focus(-1);
+        assert_eq!(
+            settings.focus(),
+            Some(SettingsFocus::Section(SettingsSection::About))
+        );
+
+        settings.set_agents_retry_available(true);
+        settings.set_focus(None);
+        settings.cycle_focus(-1);
+        assert_eq!(settings.focus(), Some(SettingsFocus::AgentsRetry));
+        settings.cycle_focus(1);
+        assert_eq!(
+            settings.focus(),
+            Some(SettingsFocus::Section(SettingsSection::Connection))
+        );
+    }
+
+    #[test]
     fn tab_enters_the_daemon_form_and_walks_each_control() {
         let mut settings = SettingsState::default();
+        settings.set_section(SettingsSection::Daemon);
         settings.set_daemon_controls(3);
         settings.set_focus(Some(SettingsFocus::DaemonAdvanced));
         settings.cycle_focus(1);
@@ -504,6 +748,13 @@ mod tests {
         settings.set_focus(Some(SettingsFocus::DaemonControl(0)));
         settings.cycle_focus(-1);
         assert_eq!(settings.focus(), Some(SettingsFocus::DaemonAdvanced));
+        // The raw editor replaces the generated controls in the same slot.
+        settings.set_daemon_advanced(true);
+        settings.set_focus(Some(SettingsFocus::DaemonAdvanced));
+        settings.cycle_focus(1);
+        assert_eq!(settings.focus(), Some(SettingsFocus::DaemonRaw));
+        settings.cycle_focus(1);
+        assert_eq!(settings.focus(), Some(SettingsFocus::DaemonSave));
     }
 
     #[test]
