@@ -1,9 +1,8 @@
-//! Normalized, wire-serializable agent state shared by the daemon and TUI.
+//! Normalized, wire-serializable agent state shared by the daemon and clients.
 //!
-//! Each external-agent CLI speaks a different machine-readable dialect. These
-//! types are the one vocabulary every adapter normalizes to, so consumers (the
-//! executor, the Agent panel, `agents.list`) never branch on the CLI. See
-//! `docs/design/agent-state-adapters.md` §3.
+//! ACP agents report structured updates; these types are the one vocabulary the
+//! daemon, TUI and GPUI clients consume, so consumers never branch on a
+//! particular agent's dialect. See `docs/guide/agents.md`.
 //!
 //! All types are additive on the wire: every new field defaults, so an older
 //! client or daemon decodes a newer payload unchanged.
@@ -37,7 +36,7 @@ pub enum AgentActivity {
     Waiting { request: InputRequest },
     /// Alive but between turns.
     Idle,
-    /// The process has exited (interactive TUI remains attachable).
+    /// The process has exited (the session summary remains inspectable).
     Exited { code: Option<i32> },
 }
 

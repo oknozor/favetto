@@ -275,8 +275,8 @@ pub async fn migrate(pool: &SqlitePool) -> anyhow::Result<()> {
     let _ = sqlx::query("ALTER TABLE tasks ADD COLUMN root_id TEXT")
         .execute(pool)
         .await;
-    // Whether the run was user-started and should execute in the agent's
-    // interactive TUI. Legacy rows default to headless (`0`).
+    // Whether the run was user-started and should execute as an interactive
+    // session. Legacy rows default to headless (`0`).
     let _ = sqlx::query("ALTER TABLE tasks ADD COLUMN interactive INTEGER NOT NULL DEFAULT 0")
         .execute(pool)
         .await;

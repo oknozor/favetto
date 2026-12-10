@@ -113,6 +113,7 @@ starting configuration.
 crates/
   favetto-wire/          platform-free shared wire + domain types (serde/MessagePack)
   favetto-core/          config/tasks/workflow; re-exports favetto-wire (no HTTP/DB/LLM)
+  favetto-cron/          cron-expression scheduling used by the daemon
   favetto-providers/     provider/model catalog (opencode auth + models.dev)
   favetto-tui/           dependency-light terminal client binary
   favetto-mcp/           MCP supervisor server (stdio)
@@ -136,6 +137,7 @@ cargo deny check                         # install: cargo install cargo-deny --l
 # regenerate the reference and fail if it drifts
 cargo run -p favetto -- __doc
 git diff --exit-code -- docs/reference docs/public/favetto-schema.json
+cargo nextest run --locked -p favetto --test docs_site
 
 # build the site (fails on dead internal links)
 cd docs && npm ci && npm run docs:check

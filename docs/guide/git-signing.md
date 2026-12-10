@@ -1,6 +1,6 @@
 # Git and commit signing
 
-Agent CLIs run in favetto-owned PTYs. If your git config has
+Agent processes run under favetto. If your git config has
 `commit.gpgsign = true`, a `git commit` made by an agent would invoke gpg or ssh
 and wait for a pinentry/askpass prompt nobody can answer — an interactive
 session stalls and a headless run hangs until it is torn down.

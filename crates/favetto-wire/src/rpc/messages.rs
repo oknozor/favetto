@@ -286,7 +286,7 @@ pub struct TasksDeleteResult {
 }
 
 /// `tasks.start` params. `input` defaults to JSON null; `interactive` defaults
-/// to false (headless), so only the TUI opts into the live embedded TUI.
+/// to false (headless), so only a client that wants a live session opts in.
 ///
 /// `agent`, `provider`, and `model` are optional per-launch overrides. They take
 /// precedence over the catalog definition's front-matter and the daemon defaults

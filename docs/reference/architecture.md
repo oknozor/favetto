@@ -8,7 +8,7 @@ adapters.
 
 ```
 ┌───────────────────────────────────────────────────────────────┐
-│                  TUI Client (ratatui)                         │
+│            Clients: TUI (ratatui) · GPUI desktop              │
 │   local attach  ─► unix:///tmp/favetto.sock              │
 │   remote attach ─► ws://host:7878/rpc?token=…                 │
 │   (same MessagePack wire protocol over both)                  │
@@ -45,11 +45,13 @@ adapters.
 crates/
   favetto-wire/          platform-free shared wire + domain types (serde/MessagePack)
   favetto-core/          config/tasks/workflow; re-exports favetto-wire (no HTTP/DB/LLM)
+  favetto-cron/          cron-expression scheduling used by the daemon
   favetto-providers/     provider/model catalog (opencode auth + models.dev)
   favetto-tui/           dependency-light terminal client binary
   favetto-mcp/           MCP supervisor server (stdio)
   favetto/               daemon binary + doc generator
-tasks/examples/                example tasks: `*.md` files with TOML header + prompt
+gpui/                         GPUI desktop client, standalone workspace
+tasks/examples/               example tasks: `*.md` files with TOML header + prompt
 docs/                         VitePress site: guide + generated reference
 ```
 

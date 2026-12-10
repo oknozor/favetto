@@ -5,6 +5,9 @@ Scope: Favetto daemon, agent runtime, wire API, and clients.
 Goal: retain MessagePack for Favetto daemon interactions while replacing
 PTY-backed agent sessions with a generic ACP runtime.
 
+> Historical design snapshot. For the current runtime, see
+> [Agents (ACP)](../guide/agents.md).
+
 ACP is the protocol between an agent and its client. It does not replace
 Favetto's daemon API: task orchestration, workflows, schedules, repositories,
 configuration, authentication, and persistence remain Favetto responsibilities
@@ -46,11 +49,11 @@ and continue to use the existing MessagePack RPC.
 
 ## 2. Current state and target
 
-Favetto currently starts configured CLIs in PTYs. `AgentManager` owns the
-process, `vt100` screen, input writer, and output frames. The daemon sends
-base64-encoded terminal frames to clients through `agent.output`; clients send
-raw bytes through `agents.input`. A parallel state-source seam normalizes
-structured observations into `AgentStateEvent`s.
+Before the cutover, Favetto started configured CLIs in PTYs. `AgentManager`
+owned the process, `vt100` screen, input writer, and output frames; the daemon
+sent base64-encoded terminal frames to clients through `agent.output`, and
+clients sent raw bytes through `agents.input`. That path has since been removed
+(see §10): the sections below are the design record, not the current state.
 
 The target architecture is:
 

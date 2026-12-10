@@ -6,8 +6,8 @@
 //! choosing another agent is a configuration change, not code.
 //!
 //! The daemon owns the child process (not the SDK's process helper) so the same
-//! supervision, cancellation and process-group teardown used by PTY sessions
-//! applies here too.
+//! supervision, cancellation and process-group teardown applies to every agent
+//! session.
 //!
 //! A *turn* (`session/prompt`) is the unit of task execution. A headless session
 //! closes itself once its first turn finishes; an interactive session stays open
@@ -772,8 +772,7 @@ async fn finish_process(mut child: tokio::process::Child) {
 ///
 /// Returns as soon as the child is running: initialization, session creation and
 /// the initial prompt happen in the background, and their failures surface as
-/// state events plus a non-zero exit code. This matches the PTY backend, whose
-/// `start` is also synchronous.
+/// state events plus a non-zero exit code.
 pub(crate) fn spawn(
     launch: AcpLaunch,
 ) -> anyhow::Result<(AcpHandles, mpsc::UnboundedReceiver<AcpEvent>)> {

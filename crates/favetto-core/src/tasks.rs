@@ -5,7 +5,7 @@
 //! kind = "agent"                         # optional — "agent" (default) or "action"
 //! agent = "opencode"                     # optional — external agent
 //! provider = "jev"                       # optional — model provider
-//! model = "1.13"                         # optional — model id (uses run_args)
+//! model = "1.13"                         # optional — model id (ACP model option)
 //! cwd = "/path/to/repo"                  # optional — working directory
 //! schedule = "0 0 * * * *"               # optional — makes this a recurring task
 //! needs = "another_task:finished"        # optional — start when `another_task` ends (either outcome)
@@ -48,7 +48,7 @@ pub use favetto_wire::task_var::{TaskVar, VarType};
 ///
 /// `agent` (the default) launches an external agent CLI through the executor;
 /// `action` runs a built-in, deterministic in-daemon step (e.g. `http.request`)
-/// and never starts an agent or a PTY session.
+/// and never starts an agent session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum TaskKind {
@@ -176,10 +176,11 @@ pub struct TaskDef {
     pub action: Option<ActionDef>,
     /// Optional external agent name from `[agents.*]`. Overrides the global default.
     pub agent: Option<String>,
-    /// Optional model provider (e.g. `"jev"`), substituted as `{provider}`.
+    /// Optional model provider (e.g. `"jev"`). Combined with `model` as
+    /// `provider/model` and applied through the agent's ACP model config option.
     pub provider: Option<String>,
-    /// Optional model id (e.g. `"1.13"`), substituted as `{model}`. When set, the
-    /// agent's `run_args` template is used; otherwise `headless_args`.
+    /// Optional model id (e.g. `"1.13"`). When set, the run asks the agent's ACP
+    /// session to switch to that model; a missing option fails the run.
     pub model: Option<String>,
     /// Optional working directory the agent runs in (e.g. a repo checkout).
     pub cwd: Option<String>,
@@ -222,6 +223,11 @@ pub struct TaskDef {
     pub prompt: String,
 }
 
+/// The TOML header of a task file.
+///
+/// Unknown keys are silently ignored (there is no `deny_unknown_fields`); only
+/// invalid values — malformed TOML, a bad `needs` suffix, an invalid `[[vars]]`
+/// entry, or an inconsistent `kind`/`[action]` combination — fail the parse.
 #[derive(Debug, Deserialize)]
 struct Header {
     #[serde(default)]

@@ -226,8 +226,8 @@ async fn handle_request(
         return;
     }
 
-    // `agents.start` spawns the PTY and immediately attaches, returning the current
-    // full-screen frame so the client starts in sync.
+    // `agents.start` launches an ACP session and returns its current structured
+    // state so the client starts in sync.
     if req.method == method::AGENTS_START {
         let resp = respond_to(&req, |params: StartAgentParams| async move {
             let result = start_agent_attached(state, params).await?;
