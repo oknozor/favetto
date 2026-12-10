@@ -3417,6 +3417,7 @@ fn feed_item(
             input,
             status,
             output,
+            detail: tool_detail,
             ..
         } => {
             let (color, border) = match status {
@@ -3486,7 +3487,7 @@ fn feed_item(
                                 .child(status.label()),
                         ),
                 );
-            if let Some(summary) = detail::compact_json(input) {
+            if let Some(summary) = detail::tool_summary(tool_detail.as_deref(), input) {
                 card = card.child(markdown_view::plain_selectable(
                     &mut paint,
                     plain_key(9),
