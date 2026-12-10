@@ -7,12 +7,15 @@
 //! stored. One repo is the daemon-wide *active* repo, scoping the default target
 //! of new catalog tasks.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::Arc;
 
 use favetto_core::model::{RepoInfo, RepoSource};
 use favetto_core::rpc::ReposAddParams;
 use favetto_core::tasks::{load_repo_catalog, resolve_repo_refs, split_repo, TaskDef};
+use url::Url;
 
 use crate::event_bus::ServerPush;
 use crate::state::State;
@@ -154,13 +157,159 @@ pub fn task_file_path(state: &State, name: &str) -> Option<PathBuf> {
     }
 }
 
-/// Load the full catalog: the global tasks directory plus every repo's
-/// `.favetto/tasks/`, with same-repo bare references resolved.
+/// Normalize a git remote origin so two clones of the same repository compare
+/// equal.
+///
+/// Handles scp-like `git@host:owner/repo.git` and URL forms (`https`, `ssh`,
+/// `git`, `file`), strips credentials, default ports, a trailing slash and the
+/// `.git` suffix, and lowercases the host. Returns `None` for an empty or
+/// unparseable origin, or for an ambiguous relative path.
+pub fn normalize_git_origin(raw: &str) -> Option<String> {
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    if !raw.contains("://") {
+        // A local absolute origin is comparable by path.
+        if raw.starts_with('/') {
+            return normalize_origin_path(raw).map(|path| format!("file:/{path}"));
+        }
+        // scp-like `[user@]host:path`, but not a Windows drive path.
+        let (host, path) = raw.split_once(':')?;
+        if host.is_empty() || path.is_empty() {
+            return None;
+        }
+        if host.len() == 1 && host.as_bytes()[0].is_ascii_alphabetic() {
+            return None;
+        }
+        let parsed = Url::parse(&format!("ssh://{host}/{path}")).ok()?;
+        return origin_from_url(&parsed);
+    }
+    let parsed = Url::parse(raw).ok()?;
+    if parsed.scheme() == "file" {
+        return normalize_origin_path(parsed.path()).map(|path| format!("file:/{path}"));
+    }
+    origin_from_url(&parsed)
+}
+
+/// The comparable `host[:port]/path` identity of a parsed remote URL.
+fn origin_from_url(url: &Url) -> Option<String> {
+    let host = url.host_str()?.trim().to_ascii_lowercase();
+    if host.is_empty() {
+        return None;
+    }
+    let path = normalize_origin_path(url.path())?;
+    match url.port() {
+        Some(port) if !is_default_remote_port(url.scheme(), port) => {
+            Some(format!("{host}:{port}/{path}"))
+        }
+        _ => Some(format!("{host}/{path}")),
+    }
+}
+
+/// Strip a trailing slash and `.git` suffix from a remote path.
+fn normalize_origin_path(path: &str) -> Option<String> {
+    let path = path.trim().trim_matches('/');
+    let path = path.strip_suffix(".git").unwrap_or(path);
+    let path = path.trim_matches('/');
+    if path.is_empty() {
+        return None;
+    }
+    Some(path.to_string())
+}
+
+/// Whether `port` is the default for the remote's URL scheme.
+fn is_default_remote_port(scheme: &str, port: u16) -> bool {
+    matches!(
+        (scheme, port),
+        ("http", 80) | ("https", 443) | ("ssh", 22) | ("git", 9418)
+    )
+}
+
+/// The normalized `origin` remote of a registered repo, when it has one.
+///
+/// Requires a `.git` entry in the repo root so a catalog directory nested in
+/// some unrelated parent checkout does not inherit that parent's origin.
+fn repo_origin(repo: &KnownRepo) -> Option<String> {
+    if !repo.path.join(".git").exists() {
+        return None;
+    }
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(&repo.path)
+        .args(["config", "--get", "remote.origin.url"])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    normalize_git_origin(&String::from_utf8_lossy(&output.stdout))
+}
+
+/// Sort key for choosing which checkout of a shared origin loads its catalog:
+/// manual over scanned, then the active repo, then the display name.
+fn catalog_preference<'a>(repo: &'a KnownRepo, active: Option<&str>) -> (bool, bool, &'a str) {
+    (
+        repo.source != RepoSource::Manual,
+        active != Some(repo.name.as_str()),
+        repo.name.as_str(),
+    )
+}
+
+/// Pick at most one registered checkout per normalized git origin.
+///
+/// Repos without an origin (or with distinct origins) are always kept. For a
+/// shared origin, the preferred checkout is loaded and every other one is
+/// logged as ignored, so the same committed catalog cannot act as two
+/// independent workflow triggers.
+fn select_catalogs<'a>(repos: &'a [KnownRepo], active: Option<&str>) -> Vec<&'a KnownRepo> {
+    let mut selected: Vec<&KnownRepo> = Vec::new();
+    let mut by_origin: HashMap<String, usize> = HashMap::new();
+    for repo in repos {
+        let Some(origin) = repo_origin(repo) else {
+            selected.push(repo);
+            continue;
+        };
+        match by_origin.get(&origin).copied() {
+            None => {
+                by_origin.insert(origin, selected.len());
+                selected.push(repo);
+            }
+            Some(index) => {
+                let current = selected[index];
+                if catalog_preference(repo, active) < catalog_preference(current, active) {
+                    tracing::warn!(
+                        ignored = %current.name,
+                        kept = %repo.name,
+                        origin = %origin,
+                        "ignoring duplicate checkout for repo catalog"
+                    );
+                    selected[index] = repo;
+                } else {
+                    tracing::warn!(
+                        ignored = %repo.name,
+                        kept = %current.name,
+                        origin = %origin,
+                        "ignoring duplicate checkout for repo catalog"
+                    );
+                }
+            }
+        }
+    }
+    selected
+}
+
+/// Load the full catalog: the global tasks directory plus one catalog per
+/// git origin, with same-repo bare references resolved.
 pub fn load_all(state: &State, prior: &[TaskDef]) -> Vec<TaskDef> {
+    let active = state.active_repo.read().clone();
+    let repos = state.repos.read();
+    let selected = select_catalogs(&repos, active.as_deref());
     let mut defs = crate::tasks::reload_catalog(&state.tasks_dir, prior);
-    for repo in state.repos.read().iter() {
+    for repo in selected {
         defs.extend(load_repo_catalog(&repo.name, &repo.path, prior));
     }
+    drop(repos);
     resolve_repo_refs(&mut defs);
     defs.sort_by(|a, b| a.name.cmp(&b.name));
     defs
@@ -932,6 +1081,150 @@ mod tests {
         rediscover(&state).await.unwrap();
         assert!(remove(&state, "scanned").await.is_err());
         assert!(list(&state).iter().any(|r| r.name == "scanned"));
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    fn test_git(repo: &Path, args: &[&str]) {
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(repo)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    fn make_git_repo(root: &Path, name: &str, origin: &str) -> PathBuf {
+        let repo = make_repo(root, name);
+        test_git(&repo, &["init", "-q"]);
+        test_git(&repo, &["remote", "add", "origin", origin]);
+        repo
+    }
+
+    fn register(state: &State, name: &str, path: &Path, source: RepoSource) {
+        state.repos.write().push(KnownRepo {
+            name: name.to_string(),
+            path: path.to_path_buf(),
+            source,
+        });
+        state.repos.write().sort_by(|a, b| a.name.cmp(&b.name));
+    }
+
+    fn loaded_names(state: &State) -> Vec<String> {
+        load_all(state, &[])
+            .into_iter()
+            .map(|def| def.name)
+            .collect()
+    }
+
+    #[test]
+    fn normalize_git_origin_makes_clone_urls_comparable() {
+        let expected = Some("github.com/oknozor/favetto".to_string());
+        for url in [
+            "https://github.com/oknozor/favetto.git",
+            "https://github.com/oknozor/favetto",
+            "https://user:token@GitHub.com/oknozor/favetto.git/",
+            "git@github.com:oknozor/favetto.git",
+            "ssh://git@github.com:22/oknozor/favetto.git",
+            "git://github.com/oknozor/favetto",
+        ] {
+            assert_eq!(normalize_git_origin(url), expected, "{url}");
+        }
+
+        assert_eq!(
+            normalize_git_origin("https://github.com:8443/oknozor/favetto.git"),
+            Some("github.com:8443/oknozor/favetto".to_string())
+        );
+        assert_eq!(
+            normalize_git_origin("file:///srv/git/favetto.git"),
+            normalize_git_origin("/srv/git/favetto")
+        );
+        assert_eq!(normalize_git_origin(""), None);
+        assert_eq!(normalize_git_origin("git@github.com:"), None);
+        assert_eq!(normalize_git_origin("../relative"), None);
+    }
+
+    #[tokio::test]
+    async fn load_all_loads_one_catalog_per_origin_and_prefers_manual() {
+        let root = temp_dir("origin-manual");
+        let state = test_state(&root).await;
+        let origin = "https://github.com/oknozor/favetto.git";
+        let scanned = make_git_repo(&root, "a-clone", origin);
+        let manual = make_git_repo(&root, "z-clone", origin);
+        register(&state, "a-clone", &scanned, RepoSource::Scanned);
+        register(&state, "z-clone", &manual, RepoSource::Manual);
+
+        let names = loaded_names(&state);
+        assert!(
+            names.contains(&"repo:z-clone/triage".to_string()),
+            "{names:?}"
+        );
+        assert!(
+            !names.contains(&"repo:a-clone/triage".to_string()),
+            "the scanned duplicate must not load its catalog: {names:?}"
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn load_all_prefers_the_active_repo_then_the_first_name() {
+        let root = temp_dir("origin-scanned");
+        let state = test_state(&root).await;
+        let origin = "git@github.com:oknozor/favetto.git";
+        for name in ["a-clone", "m-clone", "z-clone"] {
+            let path = make_git_repo(&root, name, origin);
+            register(&state, name, &path, RepoSource::Scanned);
+        }
+
+        // With no active repo the lexicographically first name wins.
+        let names = loaded_names(&state);
+        assert!(
+            names.contains(&"repo:a-clone/triage".to_string()),
+            "{names:?}"
+        );
+        assert!(
+            !names.contains(&"repo:z-clone/triage".to_string()),
+            "{names:?}"
+        );
+
+        activate(&state, Some("z-clone".to_string())).await.unwrap();
+        let names = loaded_names(&state);
+        assert!(
+            names.contains(&"repo:z-clone/triage".to_string()),
+            "{names:?}"
+        );
+        assert!(
+            !names.contains(&"repo:a-clone/triage".to_string()),
+            "{names:?}"
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn load_all_keeps_distinct_and_originless_repos() {
+        let root = temp_dir("origin-distinct");
+        let state = test_state(&root).await;
+        let one = make_git_repo(&root, "one", "https://github.com/oknozor/favetto.git");
+        let two = make_git_repo(&root, "two", "https://github.com/oknozor/other.git");
+        let plain = make_repo(&root, "plain");
+        register(&state, "one", &one, RepoSource::Scanned);
+        register(&state, "two", &two, RepoSource::Scanned);
+        register(&state, "plain", &plain, RepoSource::Manual);
+
+        let names = loaded_names(&state);
+        for name in ["repo:one/triage", "repo:two/triage", "repo:plain/triage"] {
+            assert!(
+                names.contains(&name.to_string()),
+                "missing {name}: {names:?}"
+            );
+        }
 
         let _ = std::fs::remove_dir_all(&root);
     }

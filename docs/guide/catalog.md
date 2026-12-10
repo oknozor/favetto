@@ -142,14 +142,21 @@ collide. Global tasks keep their bare relative identity. Because the
 `repo:` prefix is reserved, a global task path may not start with it.
 
 Two checkouts of the same project (for example `~/code/favetto` and
-`~/code/favetto-gpui-shots`) are registered independently and each loads its
-own copy of the shared catalog. To keep one workflow completion from triggering
-the same downstream pipeline once per checkout, the daemon collapses
+`~/code/favetto-gpui-shots`) can both be registered, for instance by the
+base-directory scan. The daemon compares each repo's normalized `origin` remote
+and loads the shared catalog once per origin, preferring a manual/pinned repo,
+then the active repo, then the lexicographically first name. The ignored
+checkout stays registered — so you can still remove it or pin a different one —
+but it contributes no catalog tasks while a preferred checkout with the same
+origin is present, and the choice is logged. Repos without an origin, or with
+different origins, load independently.
+
+As a second guard, when a completion arrives the daemon also collapses
 repo-local dependents that share a `needs` value and relative task path: when a
 repo-qualified `needs` source names `repo:<name>/<task>`, only the dependent
-from that same repo is started, and the duplicate is logged as ignored. A
-cross-repo dependent still starts when the source repo does not define a
-same-named task.
+from that same repo is started, and any duplicate definition is logged as
+ignored. A cross-repo dependent still starts when the source repo does not
+define a same-named task.
 
 Everything that names a task accepts the qualified identity: `tasks.start`,
 `catalog.get`/`catalog.add`/`catalog.update`, schedules, `needs`, `spawn`, and <span v-pre>`{{ task.name }}`</span>. Inside a repo-local task a
