@@ -21,9 +21,6 @@ pub const TOP_BAR_HEIGHT: f32 = 52.0;
 /// Status bar height in px — the default height of the status region.
 pub const STATUS_BAR_HEIGHT: f32 = 28.0;
 
-/// Detail column width in px on wide windows.
-pub const DETAIL_WIDTH: f32 = 360.0;
-
 /// Narrowest usable task-detail column on wide windows.
 pub const DETAIL_MIN_WIDTH: f32 = 280.0;
 

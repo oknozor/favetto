@@ -38,7 +38,7 @@ use crate::actions::{
 };
 use crate::catalog::{CatalogStatus, OneShotFocus};
 use crate::components;
-use crate::layout::{clamp_detail_width, container_query, shortcut_sheet_layout, LayoutMode};
+use crate::layout::{container_query, shortcut_sheet_layout, DetailWidth, LayoutMode};
 use crate::palette::{CommandKind, CommandPalette};
 use crate::repos::RepoOption;
 use crate::resize::{ResizeDrag, ResizePreview, ResizeStart};
@@ -48,9 +48,7 @@ use crate::state::{ClientState, TaskConfirm, Toast, ToastKind};
 use crate::tasks::TaskCommand;
 use crate::text_element::{TextEditState, TextElement, TextHost};
 use crate::text_input::{TextInput, TextTarget};
-use crate::theme::{
-    Theme, DETAIL_WIDTH, RESIZE_HANDLE, SIDEBAR_WIDTH, STATUS_BAR_HEIGHT, TOP_BAR_HEIGHT,
-};
+use crate::theme::{Theme, RESIZE_HANDLE, SIDEBAR_WIDTH, STATUS_BAR_HEIGHT, TOP_BAR_HEIGHT};
 use crate::views::{
     AgentView, CatalogView, DetailView, InboxView, SchedulesView, SettingsView, TasksView,
     WorkflowsView,
@@ -160,7 +158,7 @@ pub struct RootView {
     confirm_copy_focus: FocusHandle,
     toast_copy_focus: FocusHandle,
     shortcuts_close_focus: FocusHandle,
-    detail_width: f32,
+    detail_width: DetailWidth,
     detail_resize: Option<ResizeStart>,
     /// Shaped palette lines for click-to-place-caret and drag selection.
     palette_text: TextEditState,
@@ -245,7 +243,7 @@ impl RootView {
             confirm_copy_focus,
             toast_copy_focus,
             shortcuts_close_focus,
-            detail_width: DETAIL_WIDTH,
+            detail_width: DetailWidth::new(f32::from(window.viewport_size().width)),
             detail_resize: None,
             palette_text: TextEditState::default(),
         }
@@ -2708,7 +2706,7 @@ impl RootView {
                 cx.listener(|this, event: &gpui::MouseDownEvent, _window, _cx| {
                     this.detail_resize = Some(ResizeStart::new(
                         f32::from(event.position.x),
-                        this.detail_width,
+                        this.detail_width.width(),
                     ));
                 }),
             )
@@ -2735,11 +2733,11 @@ impl RootView {
                     let pointer_x = f32::from(event.event.position.x);
                     let desired = start.requested_width(pointer_x);
                     let viewport_width = f32::from(window.viewport_size().width);
-                    let width = clamp_detail_width(desired, viewport_width);
-                    if width != this.detail_width {
-                        this.detail_width = width;
+                    let next = this.detail_width.dragged(desired, viewport_width);
+                    if next.width() != this.detail_width.width() {
                         cx.notify();
                     }
+                    this.detail_width = next;
                 },
             ))
             .into_any_element()
@@ -2917,11 +2915,10 @@ impl Render for RootView {
         let route = self.state.read(cx).active_route();
         let viewport_width = f32::from(window.viewport_size().width);
         let detail_width = if mode == LayoutMode::Wide {
-            let clamped = clamp_detail_width(self.detail_width, viewport_width);
-            self.detail_width = clamped;
-            clamped
+            self.detail_width = self.detail_width.fit(viewport_width);
+            self.detail_width.width()
         } else {
-            self.detail_width
+            self.detail_width.width()
         };
         // Only the run lists have a detail page to push or a column to fill.
         let detail_open = self.state.read(cx).is_detail_open() && route.shows_detail();

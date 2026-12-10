@@ -47,6 +47,63 @@ pub fn clamp_detail_width(desired: f32, viewport_width: f32) -> f32 {
     desired.clamp(DETAIL_MIN_WIDTH, max)
 }
 
+/// The detail column's opening width on a wide window: half of the content
+/// region left after the navigation rail, through the same clamp as a drag.
+///
+/// At the 1120 px breakpoint this is 450 px, at 1280 px it is 530 px and at
+/// 1920 px it is 850 px. A narrower window still gets [`DETAIL_MIN_WIDTH`].
+pub fn default_detail_width(viewport_width: f32) -> f32 {
+    clamp_detail_width((viewport_width - SIDEBAR_WIDTH) / 2.0, viewport_width)
+}
+
+/// The detail column's width and whether the user has chosen it.
+///
+/// The opening default follows the viewport until the divider is dragged. A
+/// drag pins the chosen width for the rest of the session, so normal state
+/// updates, route switches and resizes cannot replace it with the default.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DetailWidth {
+    width: f32,
+    user_set: bool,
+}
+
+impl DetailWidth {
+    /// Start at half the content region for the initial viewport.
+    pub fn new(viewport_width: f32) -> Self {
+        Self {
+            width: default_detail_width(viewport_width),
+            user_set: false,
+        }
+    }
+
+    /// The width to render.
+    pub fn width(self) -> f32 {
+        self.width
+    }
+
+    /// Fit the stored width to the current viewport.
+    ///
+    /// Before the first drag this re-derives the half-content default, so the
+    /// column grows and shrinks with the window. Afterwards it only clamps the
+    /// user's choice to the same min/max bounds, never replaces it.
+    pub fn fit(self, viewport_width: f32) -> Self {
+        let width = if self.user_set {
+            clamp_detail_width(self.width, viewport_width)
+        } else {
+            default_detail_width(viewport_width)
+        };
+        Self { width, ..self }
+    }
+
+    /// Apply a divider drag and remember that the width is user-chosen.
+    pub fn dragged(self, desired: f32, viewport_width: f32) -> Self {
+        Self {
+            width: clamp_detail_width(desired, viewport_width),
+            user_set: true,
+        }
+    }
+}
+
 /// Clamp a requested Catalog source-preview width to the space available.
 ///
 /// `available_width` is the Catalog's content region: the window viewport minus
@@ -147,11 +204,24 @@ mod tests {
     }
 
     #[test]
-    fn detail_width_clamps_to_the_viewport_and_the_grab_gap() {
-        use crate::theme::{DETAIL_WIDTH, RESIZE_HANDLE};
+    fn the_detail_column_opens_at_half_the_content_width() {
+        // The examples from the issue: a wide window no longer opens at a fixed
+        // 360 px, and the default is exactly half of the content region.
+        assert_eq!(default_detail_width(NARROW_BREAKPOINT), 450.0);
+        assert_eq!(default_detail_width(1280.0), 530.0);
+        assert_eq!(default_detail_width(1440.0), 610.0);
+        assert_eq!(default_detail_width(1920.0), 850.0);
 
-        // The default survives on a normal wide window.
-        assert_eq!(clamp_detail_width(DETAIL_WIDTH, 1280.0), DETAIL_WIDTH);
+        // A window too small for half the content still gets a readable pane.
+        assert_eq!(default_detail_width(400.0), DETAIL_MIN_WIDTH);
+    }
+
+    #[test]
+    fn detail_width_clamps_to_the_viewport_and_the_grab_gap() {
+        use crate::theme::RESIZE_HANDLE;
+
+        // A normal requested width survives on a wide window.
+        assert_eq!(clamp_detail_width(530.0, 1280.0), 530.0);
 
         // The lower token bound wins for a too-small request.
         assert_eq!(clamp_detail_width(1.0, 1280.0), DETAIL_MIN_WIDTH);
@@ -184,6 +254,32 @@ mod tests {
             clamp_detail_width(10_000.0, NARROW_BREAKPOINT),
             NARROW_BREAKPOINT - SIDEBAR_WIDTH - PANE_MIN_GAP
         );
+    }
+
+    #[test]
+    fn the_detail_default_follows_the_viewport_until_the_user_drags() {
+        let initial = DetailWidth::new(1280.0);
+        assert_eq!(initial.width(), 530.0);
+
+        // No drag yet: a resize re-derives the default.
+        let wider = initial.fit(1920.0);
+        assert_eq!(wider.width(), 850.0);
+        assert_eq!(wider.fit(NARROW_BREAKPOINT).width(), 450.0);
+
+        // A drag pins the chosen width across later resizes.
+        let dragged = wider.dragged(700.0, 1920.0);
+        assert_eq!(dragged.width(), 700.0);
+        assert_eq!(dragged.fit(1280.0).width(), 700.0);
+
+        // A resize a drag cannot fit clamps it, but keeps it user-chosen.
+        let narrowed = dragged.fit(900.0);
+        assert_eq!(narrowed.width(), 900.0 - SIDEBAR_WIDTH - PANE_MIN_GAP);
+        assert_eq!(narrowed.fit(1920.0).width(), narrowed.width());
+
+        // Dragging to the floor still counts as a user choice.
+        let pinned = DetailWidth::new(1280.0).dragged(1.0, 1280.0);
+        assert_eq!(pinned.width(), DETAIL_MIN_WIDTH);
+        assert_eq!(pinned.fit(1920.0).width(), DETAIL_MIN_WIDTH);
     }
 
     #[test]
