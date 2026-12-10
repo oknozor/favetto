@@ -33,12 +33,13 @@ use favetto_wire::rpc::{
     AgentLogoutParams, AgentLogoutResult, AgentOptionsResult, AgentPromptParams, AgentPromptResult,
     AgentReplyParams, AgentReplyResult, AgentSetModeParams, AgentSetOptionParams,
     AgentsHistoryParams, AgentsHistoryResult, CatalogEntry, CatalogGetParams, ConfigGetCall,
-    ConfigGetResult, ConfigSetCall, ConfigSetParams, ConfigSetResult, EmptyParams, PingParams,
-    PingResult, ProvidersListParams, ProvidersListResult, ReposActivateParams, ReposListResult,
-    ScheduleDeleteParams, ScheduleUpsertParams, SchedulesDeleteResult, SessionIdParams,
-    StartAgentParams, StartOneshotParams, StartOneshotResult, TaskIdParams, TasksDeleteResult,
-    TasksEventsParams, TasksListParams, TasksSessionResult, TasksStartParams,
-    WorkflowCancelResultBody, WorkflowInspectParams, WorkflowRetryParams,
+    ConfigGetResult, ConfigSetCall, ConfigSetParams, ConfigSetResult, EmptyParams, FilesListParams,
+    FilesListResult, PingParams, PingResult, ProvidersListParams, ProvidersListResult,
+    ReposActivateParams, ReposListResult, ScheduleDeleteParams, ScheduleUpsertParams,
+    SchedulesDeleteResult, SessionIdParams, SkillsListParams, SkillsListResult, StartAgentParams,
+    StartOneshotParams, StartOneshotResult, TaskIdParams, TasksDeleteResult, TasksEventsParams,
+    TasksListParams, TasksSessionResult, TasksStartParams, WorkflowCancelResultBody,
+    WorkflowInspectParams, WorkflowRetryParams,
 };
 use favetto_wire::workflow::WorkflowInspect;
 use uuid::Uuid;
@@ -99,6 +100,8 @@ pub enum Command {
     LoadAgentProviders { agent: String },
     /// Reattach a live/retained session by Favetto-local id (`agents.attach`).
     AttachAgentSession { session_id: String },
+    /// Discover one session's mentionable files and agent skills once.
+    LoadContext { session_id: String },
     /// Send `tasks.cancel` or `tasks.retry` for one task. `previous` is the row
     /// the UI optimistically replaced and `optimistic` is the replacement, so a
     /// failed RPC can restore the former only if no newer push replaced it.
@@ -265,6 +268,16 @@ pub enum Update {
     AgentClosed {
         session_id: String,
         result: Result<AgentCloseResult, ClientError>,
+    },
+    /// `files.list` completed for the composer's `@` picker.
+    ContextFilesLoaded {
+        session_id: String,
+        result: Result<FilesListResult, ClientError>,
+    },
+    /// `skills.list` completed for the composer's `/skills` picker.
+    ContextSkillsLoaded {
+        session_id: String,
+        result: Result<SkillsListResult, ClientError>,
     },
     /// A `tasks.cancel`/`tasks.retry` round trip completed. `previous` is the
     /// pre-optimistic row and `optimistic` the local write, used for the guarded
@@ -555,6 +568,11 @@ impl Runtime {
     /// Reattach a live/retained session by its Favetto-local id.
     pub fn attach_agent_session(&self, session_id: String) {
         self.send(Command::AttachAgentSession { session_id });
+    }
+
+    /// Load one session's file and skill snapshot for the composer pickers.
+    pub fn load_context(&self, session_id: String) {
+        self.send(Command::LoadContext { session_id });
     }
 
     /// Run `tasks.cancel`/`tasks.retry` for a row the UI already changed.
@@ -853,6 +871,10 @@ async fn worker(config: ClientConfig, commands: Receiver<Command>, updates: Send
             }
             Command::AttachAgentSession { session_id } => {
                 spawn_agent_attach(client.clone(), updates.clone(), session_id);
+            }
+            Command::LoadContext { session_id } => {
+                spawn_context_files(client.clone(), updates.clone(), session_id.clone());
+                spawn_context_skills(client.clone(), updates.clone(), session_id);
             }
             Command::TaskAction {
                 action,
@@ -1199,6 +1221,30 @@ fn spawn_agent_attach(client: Arc<RpcClient>, updates: Sender<Update>, session_i
             .await
             .map(Box::new);
         let _ = updates.try_send(Update::AgentAttached { session_id, result });
+    });
+}
+
+/// Spawn one `files.list` for the composer's `@` picker.
+fn spawn_context_files(client: Arc<RpcClient>, updates: Sender<Update>, session_id: String) {
+    tokio::spawn(async move {
+        let result = client
+            .files_list(FilesListParams {
+                session_id: session_id.clone(),
+            })
+            .await;
+        let _ = updates.try_send(Update::ContextFilesLoaded { session_id, result });
+    });
+}
+
+/// Spawn one `skills.list` for the composer's `/skills` picker.
+fn spawn_context_skills(client: Arc<RpcClient>, updates: Sender<Update>, session_id: String) {
+    tokio::spawn(async move {
+        let result = client
+            .skills_list(SkillsListParams {
+                session_id: session_id.clone(),
+            })
+            .await;
+        let _ = updates.try_send(Update::ContextSkillsLoaded { session_id, result });
     });
 }
 

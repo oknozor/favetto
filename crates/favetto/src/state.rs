@@ -62,6 +62,8 @@ pub struct State {
     pub mcp: Arc<RwLock<McpRegistry>>,
     /// Per-agent provider/model catalogs, cached for the daemon's lifetime.
     pub providers_cache: tokio::sync::Mutex<HashMap<String, Vec<favetto_providers::Provider>>>,
+    /// Per-session file/skill snapshots for the composer pickers.
+    pub context: crate::context::ContextCache,
     /// Control signal to the catalog watcher: sent when the set of watched roots
     /// changes (a repo was added/removed). The watcher re-targets and reloads.
     pub watch_tx: tokio::sync::mpsc::UnboundedSender<()>,
@@ -119,6 +121,7 @@ impl State {
             active_repo: Arc::new(RwLock::new(None)),
             mcp,
             providers_cache: tokio::sync::Mutex::new(HashMap::new()),
+            context: crate::context::ContextCache::default(),
             watch_tx,
             watch_rx: parking_lot::Mutex::new(Some(watch_rx)),
         }

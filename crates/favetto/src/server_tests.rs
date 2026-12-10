@@ -3854,6 +3854,93 @@ async fn providers_list_reports_the_opencode_capabilities() {
         opencode["capabilities"]["model_selection"],
         serde_json::json!(true)
     );
+}
+
+#[tokio::test]
+async fn files_and_skills_list_use_the_session_cwd_and_cache_the_snapshot() {
+    let dir = temp_dir("context-list");
+    let tasks_dir = dir.join("tasks");
+    std::fs::create_dir_all(&tasks_dir).unwrap();
+    let repo = make_repo(&dir, "checkout");
+    std::fs::write(repo.join("README.md"), "read me").unwrap();
+    std::fs::create_dir_all(repo.join(".opencode/skills/example")).unwrap();
+    std::fs::write(
+        repo.join(".opencode/skills/example/SKILL.md"),
+        "---\nname: Example skill\ndescription: Shows up in the picker\n---\n",
+    )
+    .unwrap();
+    let state = test_state(&dir, &tasks_dir).await;
+
+    let record = crate::db::AgentSessionRecord::loading(
+        "ses_context",
+        "opencode",
+        &repo,
+        favetto_core::Timestamp::now(),
+    );
+    crate::db::insert_agent_session(&state.db, &record)
+        .await
+        .unwrap();
+
+    let files = call_ok(
+        &state,
+        method::FILES_LIST,
+        serde_json::json!({ "session_id": "ses_context" }),
+    )
+    .await;
+    assert_eq!(files["session_id"], "ses_context");
+    assert_eq!(files["cwd"], repo.to_string_lossy().as_ref());
+    let paths = files["files"].as_array().unwrap();
+    assert!(paths.iter().any(|path| path == "README.md"));
+    assert!(!paths.iter().any(|path| path == ".git/config"));
+    assert_eq!(files["truncated"], false);
+
+    let skills = call_ok(
+        &state,
+        method::SKILLS_LIST,
+        serde_json::json!({ "session_id": "ses_context" }),
+    )
+    .await;
+    let rows = skills["skills"].as_array().unwrap();
+    let example = rows
+        .iter()
+        .find(|row| row["id"] == "example")
+        .expect("project skill discovered");
+    assert_eq!(example["name"], "Example skill");
+    assert_eq!(example["description"], "Shows up in the picker");
+    assert_eq!(example["scope"], "project");
+
+    // The second call is served from the per-session cache.
+    let cached = call_ok(
+        &state,
+        method::FILES_LIST,
+        serde_json::json!({ "session_id": "ses_context" }),
+    )
+    .await;
+    assert_eq!(cached["files"], files["files"]);
+
+    let resp = dispatch(
+        &state,
+        Request {
+            id: 2,
+            method: method::FILES_LIST.to_string(),
+            params: serde_json::json!({ "session_id": "missing-session" }),
+        },
+    )
+    .await;
+    let error = resp.error.expect("unknown session is rejected");
+    assert_eq!(error.code, error_code::INVALID_PARAMS);
+
+    let resp = dispatch(
+        &state,
+        Request {
+            id: 3,
+            method: method::SKILLS_LIST.to_string(),
+            params: serde_json::json!({ "session_id": "" }),
+        },
+    )
+    .await;
+    let error = resp.error.expect("empty session id is rejected");
+    assert_eq!(error.code, error_code::INVALID_PARAMS);
 
     let _ = std::fs::remove_dir_all(&dir);
 }

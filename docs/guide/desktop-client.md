@@ -138,6 +138,32 @@ the same slash-command composer as the task detail. Model, thinking level and
 build/plan mode appear in the shared session strip whenever the agent
 advertises them.
 
+Pick an available agent, optionally type a model override (a bare id or
+`provider/model`), and press **Start session** (`n` also starts a fresh
+session). The header freezes the start cwd; if you switch repositories while a
+session is live, the existing session keeps its original cwd — start a new one
+for the new checkout. **i** interrupts the current turn, **x** closes the
+session through `agents.close`, and **m** focuses the same composer as the task
+detail. Model, thinking level and build/plan mode appear in the shared session
+strip whenever the agent advertises them.
+
+The composer has two context shortcuts in addition to slash commands:
+
+- Type `@` at the start of a token to browse the session checkout's files.
+  Continue typing to filter, then use `↑`/`↓` to move and `Tab` or `Enter` to
+  insert `@<relative-path>` at the caret. Only the typed `@query` token is
+  replaced; paths with spaces are backslash-escaped.
+- Type `/skills` to show the built-in skills command even when the connected
+  agent advertises no such command. Accepting it (or typing `/skills <query>`)
+  opens the skills picker; choosing a row inserts `@<skill-id>`. `/skills` is
+  client-side and is never sent to the agent.
+
+Both pickers use the daemon's `files.list`/`skills.list` discovery against the
+session's frozen cwd, so the client never reads a remote checkout itself. They
+respect `.gitignore`, skip `.git/`, `target/` and `node_modules/`, cap the file
+snapshot at 20k paths, and keep only one picker open at a time. `Esc` closes the
+picker before it leaves the composer.
+
 The **Sessions** panel is a persistent history drawer docked beside the
 conversation on wide windows and shown as an overlay drawer on narrow ones. It
 opens by default on wide layouts; **Sessions** (`s`) and **Hide sessions** show

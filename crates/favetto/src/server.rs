@@ -1497,6 +1497,28 @@ async fn dispatch_method(state: &Arc<State>, req: &Request) -> Result<serde_json
             Err(e) => Err(RpcError::Internal(e.to_string())),
         },
 
+        method::FILES_LIST => {
+            let p: FilesListParams = parse_params(&req.method, &req.params)?;
+            let snapshot = session_context(state, &p.session_id).await?;
+            to_value(FilesListResult {
+                session_id: p.session_id,
+                cwd: snapshot.cwd.to_string_lossy().into_owned(),
+                files: snapshot.files.clone(),
+                truncated: snapshot.files_truncated,
+                unavailable_sources: snapshot.unavailable_sources.clone(),
+            })
+        }
+
+        method::SKILLS_LIST => {
+            let p: SkillsListParams = parse_params(&req.method, &req.params)?;
+            let snapshot = session_context(state, &p.session_id).await?;
+            to_value(SkillsListResult {
+                session_id: p.session_id,
+                skills: snapshot.skills.clone(),
+                unavailable_sources: snapshot.unavailable_sources.clone(),
+            })
+        }
+
         method::MCP_LIST => to_value(McpListResult {
             servers: crate::mcp::list(state),
         }),
@@ -2034,6 +2056,49 @@ fn live_sessions(state: &Arc<State>) -> HashMap<String, AgentSessionInfo> {
         .into_iter()
         .map(|session| (session.id.clone(), session))
         .collect()
+}
+
+/// Resolve one session's frozen checkout and build/cache its composer context.
+///
+/// The client only ever supplies the Favetto-local session id; the cwd comes
+/// from the durable record so a remote client never reads a path of its own.
+async fn session_context(
+    state: &Arc<State>,
+    session_id: &str,
+) -> Result<Arc<crate::context::ContextSnapshot>, RpcError> {
+    let session_id = session_id.trim();
+    if session_id.is_empty() {
+        return Err(RpcError::InvalidParams(
+            "session_id must not be empty".to_string(),
+        ));
+    }
+    if let Some(snapshot) = state.context.get(session_id) {
+        return Ok(snapshot);
+    }
+
+    let record = db::get_agent_session(&state.db, session_id)
+        .await
+        .map_err(|e| RpcError::Internal(e.to_string()))?
+        .ok_or_else(|| RpcError::InvalidParams(format!("unknown session '{session_id}'")))?;
+    let cwd = record.cwd;
+    if !cwd.is_dir() {
+        return Err(RpcError::InvalidParams(format!(
+            "session working directory is not available: {}",
+            cwd.display()
+        )));
+    }
+
+    let home = dirs::home_dir();
+    let built = tokio::task::spawn_blocking(move || {
+        crate::context::ContextSnapshot::build(&cwd, home.as_deref())
+    })
+    .await
+    .map_err(|e| RpcError::Internal(format!("context discovery failed: {e}")))?;
+    let snapshot = Arc::new(built);
+    state
+        .context
+        .insert(session_id.to_string(), snapshot.clone());
+    Ok(snapshot)
 }
 
 /// Derive one history row's lifecycle and loadability.

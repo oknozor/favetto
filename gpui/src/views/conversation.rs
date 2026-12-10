@@ -13,9 +13,9 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use favetto_wire::model::{
-    AgentAuthState, AgentAuthStatus, AgentCommand, AgentPlanEntry, AgentPlanStatus, ContentRole,
-    InputReply, MessageRole, RunSummary, SessionConfigKind, SessionConfigOption,
-    SessionConfigValue, SessionModes, TaskStatus,
+    AgentAuthState, AgentAuthStatus, AgentPlanEntry, AgentPlanStatus, ContentRole, InputReply,
+    MessageRole, RunSummary, SessionConfigKind, SessionConfigOption, SessionConfigValue,
+    SessionModes, TaskStatus,
 };
 use gpui::{
     div, list, prelude::*, px, AnyElement, Bounds, Context, Div, Entity, FocusHandle, Hsla,
@@ -31,8 +31,8 @@ use crate::actions::{
 use crate::agent_auth;
 use crate::components;
 use crate::conversation::{
-    ActivityIndicator, ActivityTone, Conversation, ConversationTarget, SessionSelect,
-    SessionSelectState, SessionSelectTarget,
+    ActivityIndicator, ActivityTone, ComposerRow, Conversation, ConversationTarget, PickerKind,
+    SessionSelect, SessionSelectState, SessionSelectTarget,
 };
 use crate::detail::{
     self, FeedItem, OutputSource, OutputText, PendingRequest, SessionRestore, TaskDetail,
@@ -2502,19 +2502,43 @@ impl ConversationPanel {
         card
     }
 
-    /// The follow-up prompt composer, including slash-command completion.
-    /// The always-visible follow-up prompt composer, including slash-command
-    /// completion. Returns `None` when no conversation is open (there is
-    /// nothing to reply to).
+    /// The always-visible follow-up prompt composer, including the slash
+    /// command, `@` file and `/skills` pickers. Returns `None` when no
+    /// conversation is open (there is nothing to reply to).
     fn prompt_composer(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<Div> {
-        let (commands, prompt, selected, sending, error, enabled, focused, disabled_reason) = {
+        let (
+            kind,
+            highlighted,
+            rows,
+            loading,
+            picker_error,
+            empty_state,
+            hint,
+            sending,
+            error,
+            enabled,
+            focused,
+            disabled_reason,
+        ) = {
             let state = self.state.read(cx);
             let conversation = state.active_conversation()?;
             let enabled = state.detail_prompt_enabled();
             (
-                state.detail_commands(),
-                conversation.prompt.value().to_string(),
-                conversation.prompt_selected,
+                conversation.picker.open.as_ref().map(|open| open.kind),
+                conversation
+                    .picker
+                    .open
+                    .as_ref()
+                    .map(|open| open.highlighted),
+                if enabled {
+                    conversation.picker_rows()
+                } else {
+                    Vec::new()
+                },
+                conversation.picker_loading(),
+                conversation.picker_error().map(str::to_string),
+                conversation.picker_empty_state().map(str::to_string),
+                conversation.command_hint().map(str::to_string),
                 conversation.prompt_sending,
                 conversation.prompt_error.clone(),
                 enabled,
@@ -2522,20 +2546,8 @@ impl ConversationPanel {
                 state.detail_prompt_disabled_reason(),
             )
         };
-        let matches: Vec<(usize, &AgentCommand)> = if enabled {
-            detail::matching_commands(&commands, &prompt)
-                .into_iter()
-                .take(5)
-                .collect()
-        } else {
-            Vec::new()
-        };
-        let exact = prompt
-            .strip_prefix('/')
-            .and_then(|rest| rest.split_whitespace().next())
-            .and_then(|name| commands.iter().find(|command| command.name == name));
-        let hint = exact.and_then(|command| command.input_hint.as_deref());
-        let placeholder = disabled_reason.unwrap_or("Type a message, or / for commands");
+        let has_rows = !rows.is_empty();
+        let placeholder = disabled_reason.unwrap_or("Type a message, /skills, or @ a file");
 
         let mut composer = div()
             .m(px(theme.spacing.s3))
@@ -2599,16 +2611,61 @@ impl ConversationPanel {
                             .text_size(px(theme.font.xs))
                             .text_color(theme.colors.muted)
                             .child(if enabled {
-                                "↵ send · tab complete · esc back"
+                                "↵ send · tab/↵ pick · esc back"
                             } else {
                                 "read-only"
                             }),
                     ),
             );
-        for (position, (index, command)) in matches.into_iter().enumerate() {
-            let active = selected.unwrap_or(0) == position;
+
+        for (position, row) in rows.into_iter().take(8).enumerate() {
+            let active = highlighted.unwrap_or(0) == position;
+            let (title, subtitle, badge) = match row {
+                ComposerRow::Command {
+                    name,
+                    description,
+                    hint,
+                    ..
+                } => (
+                    format!("/{name}"),
+                    detail::strip_ansi(&description),
+                    hint.unwrap_or_else(|| "command".to_string()),
+                ),
+                ComposerRow::File { path } => {
+                    (format!("@{path}"), String::new(), "file".to_string())
+                }
+                ComposerRow::Skill {
+                    id,
+                    name,
+                    description,
+                    scope,
+                    ..
+                } => (
+                    format!("@{id}"),
+                    description.unwrap_or(name),
+                    format!("{scope} skill"),
+                ),
+            };
+            let mut content = div().flex().flex_col().min_w_0().child(
+                div()
+                    .text_color(if active {
+                        theme.colors.accent
+                    } else {
+                        theme.colors.text
+                    })
+                    .child(title),
+            );
+            if !subtitle.is_empty() {
+                content = content.child(
+                    div()
+                        .min_w_0()
+                        .text_size(px(theme.font.xs))
+                        .text_color(theme.colors.muted)
+                        .child(subtitle),
+                );
+            }
             let row = div()
-                .id(("conversation-command", index))
+                .id(("conversation-picker-row", position))
                 .flex()
                 .items_center()
                 .gap(px(theme.spacing.s2))
@@ -2618,36 +2675,62 @@ impl ConversationPanel {
                 .cursor_pointer()
                 .when(active, |row| row.bg(theme.colors.bg))
                 .text_size(px(theme.font.sm))
+                .child(content)
                 .child(
                     div()
-                        .text_color(if active {
-                            theme.colors.accent
-                        } else {
-                            theme.colors.text
-                        })
-                        .child(format!("/{}", command.name)),
-                )
-                .child(
-                    div()
-                        .min_w_0()
+                        .flex_none()
+                        .text_size(px(theme.font.xs))
                         .text_color(theme.colors.muted)
-                        .child(detail::strip_ansi(&command.description)),
+                        .child(badge),
                 );
             composer =
                 composer.child(row.on_click(cx.listener(move |this, _event, _window, cx| {
                     this.state.update(cx, |state, cx| {
-                        state.detail_prompt_choose_command(index);
+                        state.detail_prompt_choose_command(position);
                         cx.notify();
                     });
                 })));
         }
+
+        if !has_rows {
+            if let Some(error) = picker_error {
+                composer = composer.child(
+                    div()
+                        .px(px(theme.spacing.s2))
+                        .text_size(px(theme.font.xs))
+                        .text_color(theme.colors.danger)
+                        .child(format!("Picker unavailable: {error}")),
+                );
+            } else if loading {
+                composer = composer.child(
+                    div()
+                        .px(px(theme.spacing.s2))
+                        .text_size(px(theme.font.xs))
+                        .text_color(theme.colors.muted)
+                        .child(match kind {
+                            Some(PickerKind::Mentions) => "Loading files…",
+                            Some(PickerKind::Skills) => "Loading skills…",
+                            _ => "Loading…",
+                        }),
+                );
+            } else if let Some(empty) = empty_state {
+                composer = composer.child(
+                    div()
+                        .px(px(theme.spacing.s2))
+                        .text_size(px(theme.font.xs))
+                        .text_color(theme.colors.muted)
+                        .child(empty),
+                );
+            }
+        }
+
         if let Some(hint) = hint {
             composer = composer.child(
                 div()
                     .px(px(theme.spacing.s2))
                     .text_size(px(theme.font.xs))
                     .text_color(theme.colors.muted)
-                    .child(detail::strip_ansi(hint)),
+                    .child(detail::strip_ansi(&hint)),
             );
         }
         if let Some(error) = error {

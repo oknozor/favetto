@@ -296,6 +296,10 @@ typed_calls! {
     repos_list => ReposListCall,
     /// `repos.activate`.
     repos_activate => ReposActivateCall,
+    /// `files.list`.
+    files_list => FilesListCall,
+    /// `skills.list`.
+    skills_list => SkillsListCall,
     /// `events.subscribe`.
     events_subscribe => EventsSubscribeCall,
 }
@@ -735,5 +739,33 @@ mod tests {
     fn the_client_builds_the_rpc_url_from_any_endpoint_form() {
         let client = RpcClient::from_parts("127.0.0.1:7878/rpc", Some("t")).expect("client");
         assert_eq!(client.rpc_url(), "http://127.0.0.1:7878/rpc");
+    }
+    #[test]
+    fn context_requests_carry_the_favetto_local_session_id() {
+        let files = encode_request::<FilesListCall>(
+            40,
+            &FilesListParams {
+                session_id: "ses_ctx".to_string(),
+            },
+        )
+        .expect("encode files");
+        let skills = encode_request::<SkillsListCall>(
+            41,
+            &SkillsListParams {
+                session_id: "ses_ctx".to_string(),
+            },
+        )
+        .expect("encode skills");
+
+        for (bytes, method_name) in [(files, method::FILES_LIST), (skills, method::SKILLS_LIST)] {
+            let frame: Frame = rmp_serde::from_slice(&bytes).expect("decode frame");
+            match frame {
+                Frame::Request(request) => {
+                    assert_eq!(request.method, method_name);
+                    assert_eq!(request.params["session_id"], "ses_ctx");
+                }
+                other => panic!("expected a request frame, got {other:?}"),
+            }
+        }
     }
 }
