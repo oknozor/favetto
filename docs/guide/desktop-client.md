@@ -175,18 +175,21 @@ row shows the agent/title, lifecycle (`running`, `awaiting input`, `ended`,
 record's updated-time hint; the current session is marked and cannot be
 selected. Choosing a live row sends `agents.attach`, choosing an ended loadable
 row sends `agents.load`, and failed or unsupported rows explain why they are
-disabled. Selecting a row never starts or closes a session and leaves the panel
-open: **New session** remains the only action that replaces the conversation.
-The panel keeps a bounded per-session conversation cache, so switching away and
-back preserves that session's feed, activity and composer draft. History
-refreshes when the panel is shown, on `r`, and after a start, close or exit; the
-previous rows stay visible while the new read is in flight, and a failed read
-offers **Retry** inline. Drag the panel divider to resize it; the width is
-clamped so the conversation stays usable and the navigation rail is never
-covered. While the panel or one of its rows has focus, `↑`/`↓`, `Home`/`End`,
-`PageUp`/`PageDown` move the highlight and `Enter` opens the row. `Esc` dismisses
-the narrow drawer but never hides the docked panel; `n`, `i` and `x` keep their
-usual meaning while the panel is visible but unfocused.
+disabled. A row that is still `loading` stays non-selectable but shows a neutral
+spinner hint instead of an error, and while a restore is in flight the
+conversation area shows a centered loader rather than the previous feed or an
+empty state. Selecting a row never starts or closes a session and leaves the
+panel open: **New session** remains the only action that replaces the
+conversation. The panel keeps a bounded per-session conversation cache, so
+switching away and back preserves that session's feed, activity and composer
+draft. History refreshes when the panel is shown, on `r`, and after a start,
+close, exit or finished load; the previous rows stay visible while the new read
+is in flight, and a failed read offers **Retry** inline. Drag the panel divider
+to resize it; the width is clamped so the conversation stays usable and the
+navigation rail is never covered. While the panel or one of its rows has focus,
+`↑`/`↓`, `Home`/`End`, `PageUp`/`PageDown` move the highlight and `Enter` opens the
+row. `Esc` dismisses the narrow drawer but never hides the docked panel; `n`, `i`
+and `x` keep their usual meaning while the panel is visible but unfocused.
 
 A finished run's detail header also offers **Delete run**, which permanently
 removes the run, its recorded attempts and its dependency edges after a

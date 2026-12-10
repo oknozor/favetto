@@ -136,27 +136,23 @@ impl SessionMenuRow {
     }
 
     /// Why Enter/click cannot open this row.
+    ///
+    /// Loading is expected progress rather than a blocked action, so it has no
+    /// reason: the row keeps its neutral `loading` label and a spinner cue.
     pub fn blocked_reason(&self) -> Option<String> {
         if self.current {
             return Some("This session is already open.".to_string());
         }
-        match self.action {
-            SessionMenuAction::None => {
-                Some(self.detail.clone().unwrap_or_else(|| match self.state {
-                    SessionMenuState::Loading => {
-                        "This session is still loading; wait for it to finish.".to_string()
-                    }
-                    SessionMenuState::Failed => {
-                        "This session failed and cannot be loaded.".to_string()
-                    }
-                    SessionMenuState::Unsupported => "This session cannot be restored.".to_string(),
-                    SessionMenuState::Active | SessionMenuState::Ended => {
-                        "This session cannot be opened.".to_string()
-                    }
-                }))
-            }
-            SessionMenuAction::Attach | SessionMenuAction::Load => None,
+        if self.state == SessionMenuState::Loading || self.action != SessionMenuAction::None {
+            return None;
         }
+        Some(self.detail.clone().unwrap_or_else(|| match self.state {
+            SessionMenuState::Failed => "This session failed and cannot be loaded.".to_string(),
+            SessionMenuState::Unsupported => "This session cannot be restored.".to_string(),
+            SessionMenuState::Active | SessionMenuState::Ended | SessionMenuState::Loading => {
+                "This session cannot be opened.".to_string()
+            }
+        }))
     }
 }
 
@@ -630,8 +626,28 @@ mod tests {
             .contains("no ACP session id"));
         assert_eq!(rows[1].state_label(), "cannot load");
         assert!(!rows[1].selectable());
+        assert!(rows[1]
+            .blocked_reason()
+            .unwrap()
+            .contains("no ACP session id"));
         assert_eq!(rows[2].state_label(), "loading");
-        assert!(rows[2].blocked_reason().unwrap().contains("still loading"));
+        assert!(!rows[2].selectable());
+        assert_eq!(
+            rows[2].blocked_reason(),
+            None,
+            "loading is progress, not a blocking failure"
+        );
+    }
+
+    #[test]
+    fn live_loading_sessions_have_no_blocked_reason() {
+        let mut loading = session("loading", false, None);
+        loading.load_state = AgentLoadState::Loading;
+        let rows = merge_rows(&[loading], &[], &[], None);
+        assert_eq!(rows[0].state_label(), "loading");
+        assert_eq!(rows[0].action, SessionMenuAction::None);
+        assert!(!rows[0].selectable());
+        assert_eq!(rows[0].blocked_reason(), None);
     }
 
     #[test]
