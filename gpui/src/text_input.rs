@@ -635,8 +635,6 @@ pub enum TextTarget {
     SettingsDaemonRaw,
     /// The task detail's / Agent panel's follow-up composer.
     DetailPrompt,
-    /// The Agent panel's model override before a session starts.
-    AgentModel,
     /// One ACP elicitation text field.
     Elicitation(usize),
 }

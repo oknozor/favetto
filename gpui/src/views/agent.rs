@@ -6,16 +6,23 @@
 //! picker, the optional pre-start model override, the frozen cwd, the session
 //! lifecycle and the New/Interrupt/Close controls.
 
+use std::cell::Cell;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
+use std::rc::Rc;
 
 use favetto_wire::Timestamp;
 use gpui::{
-    div, prelude::*, px, AnyElement, App, Context, Div, Entity, FocusHandle, Hsla, IntoElement,
-    MouseButton, Render, ScrollHandle, Stateful, Window,
+    div, prelude::*, px, AnyElement, App, Bounds, Context, Div, Entity, FocusHandle, Hsla,
+    IntoElement, MouseButton, Pixels, Point, Render, ScrollHandle, Stateful, Window,
 };
 
+use crate::actions::{
+    SessionSelectCancel, SessionSelectConfirm, SessionSelectDown, SessionSelectEnd,
+    SessionSelectHome, SessionSelectOpen, SessionSelectUp,
+};
+use crate::agent::{AgentModelSelection, AgentProviderCatalog};
 use crate::components;
 use crate::detail;
 use crate::layout::{clamp_session_panel_width, container_query, session_panel_docked, LayoutMode};
@@ -23,10 +30,10 @@ use crate::resize::{ResizeDrag, ResizePreview, ResizeStart};
 use crate::routes::Route;
 use crate::session_menu::{SessionMenuGroup, SessionMenuRow, SessionMenuState};
 use crate::state::ClientState;
-use crate::text_element::state_text_element;
-use crate::text_input::TextTarget;
 use crate::theme::{Theme, RESIZE_HANDLE, SESSION_PANEL_WIDTH, SIDEBAR_WIDTH};
-use crate::views::conversation::ConversationPanel;
+use crate::views::conversation::{
+    ConversationPanel, SESSION_SELECT_MAX_HEIGHT, SESSION_SELECT_WIDTH,
+};
 
 /// The Agent surface view.
 pub struct AgentView {
@@ -43,6 +50,9 @@ pub struct AgentView {
     panel_scroll: ScrollHandle,
     panel_width: f32,
     panel_resize: Option<ResizeStart>,
+    model_focus: FocusHandle,
+    model_anchor: Rc<Cell<Option<Point<Pixels>>>>,
+    surface_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
 }
 
 impl AgentView {
@@ -67,6 +77,9 @@ impl AgentView {
             panel_scroll: ScrollHandle::new(),
             panel_width: SESSION_PANEL_WIDTH,
             panel_resize: None,
+            model_focus: cx.focus_handle().tab_index(46).tab_stop(true),
+            model_anchor: Rc::new(Cell::new(None)),
+            surface_bounds: Rc::new(Cell::new(None)),
         }
     }
 
@@ -696,6 +709,373 @@ impl AgentView {
             .into_any_element()
     }
 
+    /// The pre-start model picker trigger plus its catalog status note.
+    fn model_row(
+        &self,
+        theme: &Theme,
+        model: Option<&AgentModelSelection>,
+        catalog: Option<&AgentProviderCatalog>,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let can_open = matches!(
+            catalog,
+            Some(AgentProviderCatalog::Loaded(providers)) if !providers.is_empty()
+        );
+        let (label, suffix) = match catalog {
+            Some(AgentProviderCatalog::Loaded(providers)) if !providers.is_empty() => (
+                model
+                    .map(AgentModelSelection::display)
+                    .unwrap_or_else(|| "Agent default".to_string()),
+                " ▾".to_string(),
+            ),
+            Some(AgentProviderCatalog::Loaded(_)) => ("Agent default".to_string(), String::new()),
+            Some(AgentProviderCatalog::Failed(_)) => {
+                ("Models unavailable".to_string(), String::new())
+            }
+            Some(AgentProviderCatalog::Loading) | None => {
+                ("Loading models…".to_string(), String::new())
+            }
+        };
+        let note = match catalog {
+            Some(AgentProviderCatalog::Loaded(providers)) if providers.is_empty() => Some(
+                "This agent has no provider catalog; start the session to choose a model from the session bar."
+                    .to_string(),
+            ),
+            Some(AgentProviderCatalog::Loaded(_)) => None,
+            Some(AgentProviderCatalog::Failed(error)) => Some(error.clone()),
+            Some(AgentProviderCatalog::Loading) | None => {
+                Some("Loading the agent's provider catalog…".to_string())
+            }
+        };
+        let note_color = if matches!(catalog, Some(AgentProviderCatalog::Failed(_))) {
+            theme.colors.danger
+        } else {
+            theme.colors.muted
+        };
+
+        let anchor = self.model_anchor.clone();
+        let anchor_click = anchor.clone();
+        let anchor_paint = anchor.clone();
+        let focus_click = self.model_focus.clone();
+        let on_click = cx.listener(move |this, _event, window, cx| {
+            window.focus(&focus_click);
+            this.open_model_select(anchor_click.get(), window, cx);
+        });
+        let on_open = cx.listener(move |this, _: &SessionSelectOpen, window, cx| {
+            this.open_model_select(anchor.get(), window, cx);
+        });
+
+        let trigger = div()
+            .id("agent-model")
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .gap(px(theme.spacing.s1))
+            .px(px(theme.spacing.s2))
+            .py(px(theme.spacing.s1))
+            .rounded(px(theme.radii.r4))
+            .border_1()
+            .border_color(theme.colors.border)
+            .bg(theme.colors.bg)
+            .text_size(px(theme.font.sm))
+            .text_color(if can_open {
+                theme.colors.text
+            } else {
+                theme.colors.muted
+            })
+            .when(can_open, |trigger| {
+                trigger
+                    .track_focus(&self.model_focus)
+                    .cursor_pointer()
+                    .hover(|style| style.border_color(theme.colors.accent))
+                    .on_click(on_click)
+                    .on_action(on_open)
+            })
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .child(format!("{label}{suffix}")),
+            );
+
+        let trigger = div()
+            .relative()
+            .key_context("SessionPill")
+            .on_children_prepainted(move |bounds, _window, _cx| {
+                if let Some(first) = bounds.first() {
+                    anchor_paint.set(Some(first.bottom_left()));
+                }
+            })
+            .child(components::with_focus(trigger, theme));
+
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(theme.spacing.s1))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(theme.spacing.s2))
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .text_size(px(theme.font.xs))
+                            .text_color(theme.colors.muted)
+                            .child("model"),
+                    )
+                    .child(trigger),
+            )
+            .when_some(note, |row, note| {
+                row.child(
+                    div()
+                        .pl(px(theme.spacing.s2))
+                        .text_size(px(theme.font.xs))
+                        .text_color(note_color)
+                        .child(note),
+                )
+            })
+    }
+
+    /// Open (or close) the pre-start model select and keep its anchor.
+    fn open_model_select(
+        &mut self,
+        anchor: Option<Point<Pixels>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let opened = self.state.update(cx, |state, cx| {
+            let open = state.toggle_agent_model_select();
+            cx.notify();
+            open
+        });
+        self.model_anchor.set(if opened { anchor } else { None });
+        if opened {
+            window.focus(&self.model_focus);
+        }
+        cx.notify();
+    }
+
+    fn close_model_select(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.state.update(cx, |state, cx| {
+            state.close_agent_model_select();
+            cx.notify();
+        });
+        self.model_anchor.set(None);
+        window.focus(&self.model_focus);
+        cx.notify();
+    }
+
+    fn move_model_selection(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let moved = self.state.update(cx, |state, cx| {
+            let moved = state.move_agent_model_selection(delta);
+            cx.notify();
+            moved
+        });
+        if moved {
+            cx.notify();
+        }
+    }
+
+    fn first_model(&mut self, cx: &mut Context<Self>) {
+        if self.state.update(cx, |state, cx| {
+            let moved = state.first_agent_model();
+            cx.notify();
+            moved
+        }) {
+            cx.notify();
+        }
+    }
+
+    fn last_model(&mut self, cx: &mut Context<Self>) {
+        if self.state.update(cx, |state, cx| {
+            let moved = state.last_agent_model();
+            cx.notify();
+            moved
+        }) {
+            cx.notify();
+        }
+    }
+
+    fn confirm_model(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let applied = self.state.update(cx, |state, cx| {
+            let applied = state.confirm_agent_model();
+            cx.notify();
+            applied
+        });
+        if applied {
+            self.model_anchor.set(None);
+            window.focus(&self.model_focus);
+        }
+        cx.notify();
+    }
+
+    fn apply_model_row(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let applied = self.state.update(cx, |state, cx| {
+            let applied = state.select_agent_model_row(index);
+            cx.notify();
+            applied
+        });
+        if applied {
+            self.model_anchor.set(None);
+            window.focus(&self.model_focus);
+        }
+        cx.notify();
+    }
+
+    /// The anchored pre-start model list. It overlays the form instead of
+    /// reflowing it and scrolls when the list outgrows the available space.
+    fn model_select_overlay(
+        &self,
+        theme: &Theme,
+        surface: Option<Bounds<Pixels>>,
+        anchor: Option<Point<Pixels>>,
+        cx: &mut Context<Self>,
+    ) -> Option<Stateful<Div>> {
+        let select = self.state.read(cx).agent_model_select().cloned()?;
+        let content_height = SESSION_SELECT_MAX_HEIGHT;
+        let (left, top, max_height) = match (surface, anchor) {
+            (Some(surface), Some(anchor)) => {
+                let max_left =
+                    (f32::from(surface.size.width) - SESSION_SELECT_WIDTH - theme.spacing.s2)
+                        .max(0.0);
+                let left = (f32::from(anchor.x - surface.origin.x)).clamp(0.0, max_left);
+                let top = (f32::from(anchor.y - surface.origin.y) + theme.spacing.s1).max(0.0);
+                let available = f32::from(surface.size.height) - top - theme.spacing.s2;
+                let floor = theme.controls.min * 3.0;
+                let max_height = available.clamp(floor, content_height.max(floor));
+                (left, top, max_height)
+            }
+            _ => (theme.spacing.s3, 44.0, content_height),
+        };
+        let highlighted = self.state.read(cx).agent_model_highlighted().unwrap_or(0);
+        let mut rows: Vec<AnyElement> = Vec::new();
+        let mut previous_group: Option<&str> = None;
+        for (index, row) in select.rows.iter().enumerate() {
+            if row.group.as_deref() != previous_group {
+                if let Some(group) = row.group.as_deref() {
+                    rows.push(
+                        div()
+                            .px(px(theme.spacing.s2))
+                            .pt(px(theme.spacing.s1))
+                            .child(components::section_label(theme, &group.to_uppercase()))
+                            .into_any_element(),
+                    );
+                }
+                previous_group = row.group.as_deref();
+            }
+            let selected = row.selected;
+            let is_highlighted = index == highlighted;
+            rows.push(
+                div()
+                    .id(("agent-model-row", index))
+                    .flex()
+                    .items_start()
+                    .gap(px(theme.spacing.s1))
+                    .min_h(px(theme.controls.min))
+                    .px(px(theme.spacing.s2))
+                    .py(px(theme.spacing.s1))
+                    .rounded(px(theme.radii.r4))
+                    .when(is_highlighted, |row| {
+                        row.bg(Hsla::from(theme.colors.accent).opacity(0.12))
+                            .border_1()
+                            .border_color(Hsla::from(theme.colors.accent).opacity(0.55))
+                    })
+                    .cursor_pointer()
+                    .hover(|style| style.bg(theme.colors.bg))
+                    .child(
+                        div()
+                            .w(px(12.0))
+                            .flex_shrink_0()
+                            .text_color(theme.colors.accent)
+                            .child(if selected { "✓" } else { "" }),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_w_0()
+                            .gap(px(1.0))
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_color(if selected {
+                                        theme.colors.accent
+                                    } else {
+                                        theme.colors.text
+                                    })
+                                    .child(row.name.clone()),
+                            )
+                            .when_some(row.description.clone(), |body, description| {
+                                body.child(
+                                    div()
+                                        .text_size(px(theme.font.xs))
+                                        .text_color(theme.colors.muted)
+                                        .child(description),
+                                )
+                            }),
+                    )
+                    .on_click(cx.listener(move |this, _event, window, cx| {
+                        this.apply_model_row(index, window, cx);
+                    }))
+                    .into_any_element(),
+            );
+        }
+
+        let current_note = (!select.current_is_advertised())
+            .then(|| format!("Current: {} (not advertised)", select.current_name.as_str()));
+
+        Some(
+            div()
+                .id("agent-model-select")
+                .absolute()
+                .left(px(left))
+                .top(px(top))
+                .w(px(SESSION_SELECT_WIDTH))
+                .max_h(px(max_height))
+                .overflow_y_scroll()
+                .occlude()
+                .rounded(px(theme.radii.r8))
+                .border_1()
+                .border_color(theme.colors.border)
+                .bg(theme.colors.surface)
+                .text_size(px(theme.font.sm))
+                .text_color(theme.colors.text)
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(1.0))
+                        .px(px(theme.spacing.s2))
+                        .pt(px(theme.spacing.s2))
+                        .pb(px(theme.spacing.s1))
+                        .child(components::section_label(theme, "SELECT MODEL"))
+                        .when_some(current_note, |header, note| {
+                            header.child(
+                                div()
+                                    .text_size(px(theme.font.xs))
+                                    .text_color(theme.colors.muted)
+                                    .child(note),
+                            )
+                        }),
+                )
+                .children(rows)
+                .child(
+                    div()
+                        .border_t_1()
+                        .border_color(theme.colors.border)
+                        .px(px(theme.spacing.s2))
+                        .py(px(theme.spacing.s1))
+                        .text_size(px(theme.font.xs))
+                        .text_color(theme.colors.muted)
+                        .child("↑↓ move · ↵ apply · esc close"),
+                ),
+        )
+    }
+
     fn start_form(&self, theme: &Theme, data: StartFormData<'_>, cx: &mut Context<Self>) -> Div {
         let mut chips = div()
             .flex()
@@ -763,57 +1143,7 @@ impl AgentView {
             .bg(theme.colors.surface)
             .child(components::section_label(theme, "START A SESSION"))
             .child(chips)
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(theme.spacing.s2))
-                    .child(
-                        div()
-                            .flex_shrink_0()
-                            .text_size(px(theme.font.xs))
-                            .text_color(theme.colors.muted)
-                            .child("model"),
-                    )
-                    .child(
-                        div()
-                            .id("agent-model")
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .items_center()
-                            .gap(px(theme.spacing.s1))
-                            .px(px(theme.spacing.s2))
-                            .py(px(theme.spacing.s1))
-                            .rounded(px(theme.radii.r4))
-                            .border_1()
-                            .border_color(if data.model_focused {
-                                theme.colors.accent
-                            } else {
-                                theme.colors.border
-                            })
-                            .bg(theme.colors.bg)
-                            .text_size(px(theme.font.sm))
-                            .cursor_text()
-                            .on_click(cx.listener(|this, _event, _window, cx| {
-                                this.state.update(cx, |state, cx| {
-                                    state.focus_agent_model();
-                                    cx.notify();
-                                });
-                            }))
-                            .child(
-                                div().flex_1().min_w_0().text_size(px(theme.font.sm)).child(
-                                    state_text_element(
-                                        &self.state,
-                                        TextTarget::AgentModel,
-                                        theme,
-                                        cx,
-                                    )
-                                    .placeholder("Agent default, or provider/model"),
-                                ),
-                            ),
-                    ),
-            )
+            .child(self.model_row(theme, data.model, data.model_catalog, cx))
             .child(
                 div()
                     .text_size(px(theme.font.xs))
@@ -864,7 +1194,8 @@ struct StartFormData<'a> {
     agents: Vec<crate::catalog::AgentChoice>,
     chosen: Option<&'a str>,
     cwd: Option<&'a PathBuf>,
-    model_focused: bool,
+    model: Option<&'a AgentModelSelection>,
+    model_catalog: Option<&'a AgentProviderCatalog>,
     error: Option<&'a str>,
 }
 
@@ -915,7 +1246,8 @@ impl Render for AgentView {
             cwd,
             agent_repo,
             chosen,
-            model_focused,
+            model,
+            model_catalog,
             agents,
         ) = {
             let state = self.state.read(cx);
@@ -933,7 +1265,8 @@ impl Render for AgentView {
                 agent.cwd.clone(),
                 agent.repo.clone(),
                 agent.chosen_agent.clone(),
-                agent.model_focused,
+                agent.model.clone(),
+                state.agent_model_catalog().cloned(),
                 state.available_agent_choices(),
             )
         };
@@ -947,7 +1280,7 @@ impl Render for AgentView {
                 menu.history_error.clone(),
             )
         };
-        let _ = self.state.read(cx).agent_model_input();
+
         let has_session = session_id.is_some();
         let header_repo = if has_session {
             agent_repo.as_deref().or(repo.as_deref())
@@ -1014,7 +1347,8 @@ impl Render for AgentView {
                         agents,
                         chosen: chosen.as_deref(),
                         cwd: cwd.as_ref().or(repo_path.as_ref()),
-                        model_focused,
+                        model: model.as_ref(),
+                        model_catalog: model_catalog.as_ref(),
                         error: start_error.as_deref(),
                     },
                     cx,
@@ -1077,12 +1411,68 @@ impl Render for AgentView {
             div().flex().flex_1().min_h_0().child(main)
         };
 
+        let model_overlay = self.model_select_overlay(
+            theme,
+            self.surface_bounds.get(),
+            self.model_anchor.get(),
+            cx,
+        );
+        let model_backdrop = model_overlay.is_some().then(|| {
+            div()
+                .id("agent-model-backdrop")
+                .absolute()
+                .inset_0()
+                .occlude()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _event, window, cx| {
+                        this.close_model_select(window, cx);
+                    }),
+                )
+        });
+        let surface_bounds = self.surface_bounds.clone();
+
+        let content = div()
+            .relative()
+            .flex()
+            .flex_col()
+            .size_full()
+            .when(self.state.read(cx).agent_model_select_open(), |surface| {
+                surface.key_context("SessionSelect Search")
+            })
+            .on_action(cx.listener(|this, _: &SessionSelectUp, _window, cx| {
+                this.move_model_selection(-1, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SessionSelectDown, _window, cx| {
+                this.move_model_selection(1, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SessionSelectHome, _window, cx| {
+                this.first_model(cx);
+            }))
+            .on_action(cx.listener(|this, _: &SessionSelectEnd, _window, cx| {
+                this.last_model(cx);
+            }))
+            .on_action(cx.listener(|this, _: &SessionSelectConfirm, window, cx| {
+                this.confirm_model(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SessionSelectCancel, window, cx| {
+                this.close_model_select(window, cx);
+            }))
+            .child(header)
+            .child(body)
+            .when_some(model_backdrop, |surface, backdrop| surface.child(backdrop))
+            .when_some(model_overlay, |surface, overlay| surface.child(overlay));
+
         div()
             .size_full()
             .flex()
             .flex_col()
             .bg(theme.colors.surface)
-            .child(header)
-            .child(body)
+            .on_children_prepainted(move |bounds, _window, _cx| {
+                if let Some(first) = bounds.first() {
+                    surface_bounds.set(Some(*first));
+                }
+            })
+            .child(content)
     }
 }

@@ -206,6 +206,25 @@ mod tests {
         let opencode = registry.get("opencode").unwrap();
         assert!(opencode.descriptor().capabilities.acp);
         assert_eq!(opencode.descriptor().command, "opencode");
+        assert!(opencode.descriptor().capabilities.providers);
+        assert!(opencode.descriptor().capabilities.model_selection);
+    }
+
+    #[test]
+    fn only_opencode_has_a_provider_catalog() {
+        let registry =
+            AgentRegistry::from_config_with(&FavettoConfig::default(), &|_| true).unwrap();
+        assert!(registry
+            .get("opencode")
+            .unwrap()
+            .provider_source()
+            .is_some());
+        for name in ["claude", "pi", "vibe"] {
+            let agent = registry.get(name).unwrap();
+            assert!(!agent.descriptor().capabilities.providers, "{name}");
+            assert!(!agent.descriptor().capabilities.model_selection, "{name}");
+            assert!(agent.provider_source().is_none(), "{name}");
+        }
     }
 
     #[test]

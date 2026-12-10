@@ -250,6 +250,8 @@ typed_calls! {
     catalog_get => CatalogGetCall,
     /// `agents.list`.
     agents_list => AgentsListCall,
+    /// `providers.list`.
+    providers_list => ProvidersListCall,
     /// `agents.history`.
     agents_history => AgentsHistoryCall,
     /// `agents.start`.

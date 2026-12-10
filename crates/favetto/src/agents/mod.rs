@@ -16,6 +16,7 @@ use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
 use std::sync::Arc;
 
 use favetto_core::Timestamp;
+use futures_util::future::BoxFuture;
 use parking_lot::Mutex;
 use sqlx::SqlitePool;
 use tokio::sync::broadcast;
@@ -94,6 +95,42 @@ pub struct AgentDescriptor {
     pub capabilities: AgentCapabilities,
 }
 
+/// A source of provider/model information for an agent's CLI.
+pub trait ProviderSource: Send + Sync {
+    /// Provider ids the operator has configured/authenticated.
+    fn configured_providers(&self) -> anyhow::Result<Vec<String>>;
+
+    /// Fetch the full provider/model catalog.
+    fn fetch<'a>(
+        &'a self,
+        client: &'a reqwest::Client,
+    ) -> BoxFuture<'a, anyhow::Result<Vec<favetto_providers::Provider>>>;
+}
+
+/// Providers authenticated with opencode (`auth.json` + models.dev).
+///
+/// The catalog predates ACP and is still the only pre-session model source:
+/// ACP advertises model choices with `session/new`, not `initialize`.
+pub struct OpenCodeProviderSource;
+
+impl ProviderSource for OpenCodeProviderSource {
+    fn configured_providers(&self) -> anyhow::Result<Vec<String>> {
+        favetto_providers::configured_providers()
+    }
+
+    fn fetch<'a>(
+        &'a self,
+        client: &'a reqwest::Client,
+    ) -> BoxFuture<'a, anyhow::Result<Vec<favetto_providers::Provider>>> {
+        Box::pin(async move {
+            let configured = self.configured_providers()?;
+            let url = std::env::var("OPENCODE_MODELS_URL")
+                .unwrap_or_else(|_| favetto_providers::DEFAULT_CATALOG_URL.to_string());
+            favetto_providers::fetch_catalog(client, &configured, &url).await
+        })
+    }
+}
+
 /// A configured ACP server.
 #[derive(Debug, Clone)]
 pub struct Agent {
@@ -104,6 +141,9 @@ pub struct Agent {
 impl Agent {
     /// Build an agent from its `[agents.<name>]` entry.
     pub fn from_config(name: &str, config: &AgentConfig) -> Self {
+        // opencode is the only built-in with a pre-ACP provider catalog. Its
+        // capability flags let the TUI wizard keep the provider/model steps.
+        let has_provider_catalog = name == "opencode";
         let descriptor = AgentDescriptor {
             id: name.to_string(),
             name: format!("{name} (ACP)"),
@@ -117,6 +157,8 @@ impl Agent {
                 reports_state: true,
                 permission_channel: true,
                 interactive_prompt: true,
+                providers: has_provider_catalog,
+                model_selection: has_provider_catalog,
                 ..Default::default()
             },
         };
@@ -128,6 +170,12 @@ impl Agent {
 
     pub fn descriptor(&self) -> &AgentDescriptor {
         &self.descriptor
+    }
+
+    /// The agent's provider/model catalog source, if it has one.
+    pub fn provider_source(&self) -> Option<Arc<dyn ProviderSource>> {
+        (self.descriptor.id == "opencode")
+            .then(|| Arc::new(OpenCodeProviderSource) as Arc<dyn ProviderSource>)
     }
 
     fn set_available(&mut self, available: bool) {

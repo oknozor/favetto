@@ -1,5 +1,6 @@
 //! Shared daemon state passed to every connection handler and background task.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -59,6 +60,8 @@ pub struct State {
     pub active_repo: Arc<RwLock<Option<String>>>,
     /// Registered MCP server definitions plus in-memory literal secrets.
     pub mcp: Arc<RwLock<McpRegistry>>,
+    /// Per-agent provider/model catalogs, cached for the daemon's lifetime.
+    pub providers_cache: tokio::sync::Mutex<HashMap<String, Vec<favetto_providers::Provider>>>,
     /// Control signal to the catalog watcher: sent when the set of watched roots
     /// changes (a repo was added/removed). The watcher re-targets and reloads.
     pub watch_tx: tokio::sync::mpsc::UnboundedSender<()>,
@@ -115,6 +118,7 @@ impl State {
             repos: Arc::new(RwLock::new(Vec::new())),
             active_repo: Arc::new(RwLock::new(None)),
             mcp,
+            providers_cache: tokio::sync::Mutex::new(HashMap::new()),
             watch_tx,
             watch_rx: parking_lot::Mutex::new(Some(watch_rx)),
         }

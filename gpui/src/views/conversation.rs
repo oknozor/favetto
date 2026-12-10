@@ -52,11 +52,11 @@ const FOLLOW_THRESHOLD: f32 = 24.0;
 
 /// The width of the anchored session select list. Wide enough for a model id
 /// plus its description, narrow enough to sit inside the detail column.
-const SESSION_SELECT_WIDTH: f32 = 280.0;
+pub(crate) const SESSION_SELECT_WIDTH: f32 = 280.0;
 
 /// The tallest the list may grow before it scrolls. It also clamps to the
 /// conversation surface so a long model catalogue never spills past the feed.
-const SESSION_SELECT_MAX_HEIGHT: f32 = 320.0;
+pub(crate) const SESSION_SELECT_MAX_HEIGHT: f32 = 320.0;
 
 /// Stable selection keys for surfaces outside the virtualized feed.
 const OUTPUT_SELECTION_KEY: u64 = u64::MAX - 32;
@@ -596,6 +596,9 @@ impl ConversationPanel {
                     SessionConfigValue::ValueId { value },
                     cx,
                 ),
+                // The Agent panel owns its pre-start model picker; a session
+                // select never targets it.
+                SessionSelectTarget::AgentModel => {}
             }
             cx.notify();
         });

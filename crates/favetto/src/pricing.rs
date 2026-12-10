@@ -66,12 +66,6 @@ pub async fn resolve(selector: Option<&str>) -> Option<ModelCost> {
     lookup(selector)
 }
 
-/// The cached provider catalog, refreshing it lazily.
-pub async fn catalog() -> Vec<Provider> {
-    refresh_if_stale().await;
-    cache().read().providers.clone()
-}
-
 /// Look up a selector in the cached catalog without performing I/O.
 pub fn lookup(selector: &str) -> Option<ModelCost> {
     lookup_in(&cache().read().providers, selector)

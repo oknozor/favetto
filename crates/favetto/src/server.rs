@@ -525,6 +525,56 @@ fn encode<T: serde::Serialize>(value: T) -> serde_json::Value {
     serde_json::to_value(value).unwrap_or(serde_json::Value::Null)
 }
 
+/// Map the provider catalog's type into the wire type owned by `favetto-core`.
+fn provider_info(provider: &favetto_providers::Provider) -> ProviderInfo {
+    ProviderInfo {
+        id: provider.id.clone(),
+        name: provider.name.clone(),
+        models: provider
+            .models
+            .iter()
+            .map(|model| ProviderModelInfo {
+                id: model.id.clone(),
+                name: model.name.clone(),
+            })
+            .collect(),
+    }
+}
+
+/// Providers and models for the requested (or default) agent, cached per agent
+/// for the daemon's lifetime. Returns an empty list for an unknown agent or one
+/// without a provider source.
+async fn list_providers(
+    state: &Arc<State>,
+    requested: Option<&str>,
+) -> anyhow::Result<Vec<favetto_providers::Provider>> {
+    let agent = match requested {
+        Some(name) => state.registry.get(name),
+        None => state.registry.default_agent(),
+    };
+    let Some(agent) = agent else {
+        return Ok(Vec::new());
+    };
+    let Some(source) = agent.provider_source() else {
+        return Ok(Vec::new());
+    };
+    let key = agent.descriptor().id.clone();
+
+    {
+        let cache = state.providers_cache.lock().await;
+        if let Some(providers) = cache.get(&key) {
+            return Ok(providers.clone());
+        }
+    }
+
+    let client = reqwest::Client::new();
+    let providers = source.fetch(&client).await?;
+
+    let mut cache = state.providers_cache.lock().await;
+    cache.insert(key, providers.clone());
+    Ok(providers)
+}
+
 /// Top-level sections whose file changes are only picked up at daemon startup.
 ///
 /// `tui` is deliberately absent: the daemon parses but ignores it, and the TUI
@@ -1252,29 +1302,13 @@ async fn dispatch_method(state: &Arc<State>, req: &Request) -> Result<serde_json
         }
 
         method::PROVIDERS_LIST => {
-            // ACP agents expose model choices through session options; the
-            // one-shot wizard still uses the opencode-provider catalog for its
-            // provider/model steps.
-            let _: ProvidersListParams = parse_params(&req.method, &req.params)?;
-            let configured = favetto_providers::configured_providers().unwrap_or_default();
-            let catalog = crate::pricing::catalog().await;
-            let providers: Vec<ProviderInfo> = catalog
-                .into_iter()
-                .filter(|provider| configured.iter().any(|id| id == &provider.id))
-                .map(|provider| ProviderInfo {
-                    id: provider.id,
-                    name: provider.name,
-                    models: provider
-                        .models
-                        .into_iter()
-                        .map(|model| ProviderModelInfo {
-                            id: model.id,
-                            name: model.name,
-                        })
-                        .collect(),
-                })
-                .collect();
-            to_value(ProvidersListResult { providers })
+            let p: ProvidersListParams = parse_params(&req.method, &req.params)?;
+            match list_providers(state, p.agent.as_deref()).await {
+                Ok(providers) => to_value(ProvidersListResult {
+                    providers: providers.iter().map(provider_info).collect(),
+                }),
+                Err(e) => Err(RpcError::Internal(e.to_string())),
+            }
         }
 
         method::AGENTS_PROMPT => {

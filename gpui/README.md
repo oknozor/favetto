@@ -158,10 +158,10 @@ The task detail's Output tab and the Agent surface use the same conversation
 implementation (`src/conversation.rs` for the model and
 `src/views/conversation.rs` for the view). The detail wraps it with its task row,
 Output/Runs tabs and task-scoped restore; the Agent surface wraps it with a
-task-free header, the agent/model start form and a bounded per-session cache
-that survives route switches and explicit session changes. There is no second
-copy of the feed, composer, permission banner, elicitation modal or
-session-option logic.
+task-free header, the agent picker and cached, grouped model select start form,
+and a bounded per-session cache that survives route switches and explicit
+session changes. There is no second copy of the feed, composer, permission
+banner, elicitation modal or session-option logic.
 
 A blocked run pins a warning banner with the request message and its options;
 **Allow once**, **Always allow** (when the agent offers it) and **Reject** map to
@@ -349,8 +349,9 @@ field blank keeps the shared token file.
 - `src/conversation.rs` — the task-neutral conversation model: feed cursor,
   plan/command snapshots, prompt draft and slash completion, permission and
   elicitation correlation; wrapped by `TaskDetail` and `StandaloneAgent`.
-- `src/agent.rs` — the free-standing Agent state: chosen agent/model, frozen
-  main-checkout cwd, session lifecycle and start failures.
+- `src/agent.rs` — the free-standing Agent state: chosen agent and structured
+  model selection, per-agent provider-catalog cache, frozen main-checkout cwd,
+  session lifecycle and start failures.
 - `src/catalog.rs` — the pure Catalog model: repo/folder grouping, fuzzy
   name-only filtering, session-scoped collapse keys, preview state, and the
   launch/one-shot forms with required/type/choice validation. Unit-tested
