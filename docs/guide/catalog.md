@@ -141,6 +141,16 @@ example `repo:my-repo/triage`), so two repositories' `triage` tasks never
 collide. Global tasks keep their bare relative identity. Because the
 `repo:` prefix is reserved, a global task path may not start with it.
 
+Two checkouts of the same project (for example `~/code/favetto` and
+`~/code/favetto-gpui-shots`) are registered independently and each loads its
+own copy of the shared catalog. To keep one workflow completion from triggering
+the same downstream pipeline once per checkout, the daemon collapses
+repo-local dependents that share a `needs` value and relative task path: when a
+repo-qualified `needs` source names `repo:<name>/<task>`, only the dependent
+from that same repo is started, and the duplicate is logged as ignored. A
+cross-repo dependent still starts when the source repo does not define a
+same-named task.
+
 Everything that names a task accepts the qualified identity: `tasks.start`,
 `catalog.get`/`catalog.add`/`catalog.update`, schedules, `needs`, `spawn`, and <span v-pre>`{{ task.name }}`</span>. Inside a repo-local task a
 bare `needs`/`spawn` that matches another task in *the same repo* is resolved

@@ -35,7 +35,7 @@ use crate::config::{ExecutorSettings, RetrySettings, StaleRunPolicy};
 use crate::db;
 use crate::event_bus::ServerPush;
 use crate::state::State;
-use crate::tasks::{needs_parts, NeedsKind, TaskDef, TaskKind};
+use crate::tasks::{needs_parts, split_repo, NeedsKind, TaskDef, TaskKind};
 
 /// The result of an agent run. `failure` is `Some` for a non-zero exit or a
 /// missing session; `session_id`/`session_title` are carried either way so a
@@ -2739,6 +2739,10 @@ impl DirLocks {
 /// filter on the `success` field carried by the event. `needs` (and `spawn`)
 /// values are relative-path names, so a dependency on a task in a subfolder is
 /// written as `pipelines/plan:finished`.
+///
+/// Duplicate repo-local dependents (the same relative task and `needs` loaded
+/// from more than one checkout of a repository) are collapsed to one, preferring
+/// the repo named by the `needs` source, so one completion triggers one workflow.
 async fn start_dependents(state: &Arc<State>, ev: &Event) {
     let Some(name) = ev.payload.get("name").and_then(|n| n.as_str()) else {
         return;
@@ -2746,8 +2750,8 @@ async fn start_dependents(state: &Arc<State>, ev: &Event) {
     let success = ev.payload.get("success").and_then(|v| v.as_bool());
 
     let catalog = state.catalog.read().clone();
-    let mut finished: Vec<String> = Vec::new();
-    let mut joins: Vec<String> = Vec::new();
+    let mut finished: Vec<&TaskDef> = Vec::new();
+    let mut joins: Vec<&TaskDef> = Vec::new();
     for def in &catalog {
         let Some(needs) = def.needs.as_deref() else {
             continue;
@@ -2757,13 +2761,15 @@ async fn start_dependents(state: &Arc<State>, ev: &Event) {
             continue;
         }
         match kind {
-            NeedsKind::Finished => finished.push(def.name.clone()),
-            NeedsKind::Succeeded if success == Some(true) => finished.push(def.name.clone()),
-            NeedsKind::Failed if success == Some(false) => finished.push(def.name.clone()),
+            NeedsKind::Finished => finished.push(def),
+            NeedsKind::Succeeded if success == Some(true) => finished.push(def),
+            NeedsKind::Failed if success == Some(false) => finished.push(def),
             NeedsKind::Succeeded | NeedsKind::Failed => {}
-            NeedsKind::AllFinished => joins.push(def.name.clone()),
+            NeedsKind::AllFinished => joins.push(def),
         }
     }
+    let finished = collapse_repo_dependents(name, finished);
+    let joins = collapse_repo_dependents(name, joins);
 
     // Resolve the finished task row once; both dependency kinds need it.
     let prev = match ev
@@ -2792,12 +2798,13 @@ async fn start_dependents(state: &Arc<State>, ev: &Event) {
             None => serde_json::json!({}),
         };
         let lineage = prev.as_ref().map(Lineage::child_of).unwrap_or_default();
-        for dep in finished {
+        for def in finished {
+            let dep = &def.name;
             tracing::info!(task = %dep, trigger = %name, "auto-starting dependent task");
             let dedupe = format!("needs:{}:{}", dep, ev.id);
             if let Err(e) = enqueue_with_lineage(
                 state,
-                dep,
+                dep.clone(),
                 input.clone(),
                 Some(dedupe),
                 lineage,
@@ -2816,10 +2823,63 @@ async fn start_dependents(state: &Arc<State>, ev: &Event) {
             return;
         };
         let root = prev.root_or_self();
-        for dep in joins {
-            maybe_start_join(state, &dep, name, root, Some(prev.id)).await;
+        for def in joins {
+            maybe_start_join(state, &def.name, name, root, Some(prev.id)).await;
         }
     }
+}
+
+/// Collapse duplicate repo-local dependents that would fire the same workflow
+/// from more than one checkout of a repository.
+///
+/// Two registered repos can carry an identical `.favetto/tasks` catalog (for
+/// example two clones of the same remote registered by the base-directory
+/// scan). When a repo-qualified `needs` source (`repo:<name>/<path>`) matches
+/// several definitions with the same relative task path and the same `needs`
+/// value, only the definition whose repo matches the source repo is kept; the
+/// others are dropped and logged. A dependency sourced from the global catalog,
+/// or a cross-repo dependent the source repo does not duplicate, is untouched.
+fn collapse_repo_dependents<'a>(source: &str, candidates: Vec<&'a TaskDef>) -> Vec<&'a TaskDef> {
+    let Some((source_repo, _)) = split_repo(source) else {
+        return candidates;
+    };
+    let mut seen: HashMap<(String, String), usize> = HashMap::new();
+    let mut kept: Vec<&TaskDef> = Vec::new();
+    for def in candidates {
+        let Some((repo, rel)) = split_repo(&def.name) else {
+            kept.push(def);
+            continue;
+        };
+        let key = (def.needs.clone().unwrap_or_default(), rel.to_string());
+        match seen.get(&key).copied() {
+            None => {
+                seen.insert(key, kept.len());
+                kept.push(def);
+            }
+            Some(index) => {
+                let current = kept[index];
+                let current_is_source =
+                    split_repo(&current.name).is_some_and(|(repo, _)| repo == source_repo);
+                if !current_is_source && repo == source_repo {
+                    tracing::warn!(
+                        ignored = %current.name,
+                        kept = %def.name,
+                        needs = %key.0,
+                        "ignoring duplicate repo-local dependent"
+                    );
+                    kept[index] = def;
+                } else {
+                    tracing::warn!(
+                        ignored = %def.name,
+                        kept = %current.name,
+                        needs = %key.0,
+                        "ignoring duplicate repo-local dependent"
+                    );
+                }
+            }
+        }
+    }
+    kept
 }
 
 /// After a `spawn` run completes — including an empty manifest — resolve the
@@ -2832,9 +2892,8 @@ async fn evaluate_join_barriers(
     root_id: Uuid,
     parent_id: Option<Uuid>,
 ) {
-    let joins: Vec<String> = state
-        .catalog
-        .read()
+    let catalog = state.catalog.read().clone();
+    let joins: Vec<&TaskDef> = catalog
         .iter()
         .filter(|d| {
             d.needs.as_deref().is_some_and(|needs| {
@@ -2842,10 +2901,9 @@ async fn evaluate_join_barriers(
                 source == target && kind == NeedsKind::AllFinished
             })
         })
-        .map(|d| d.name.clone())
         .collect();
-    for dep in joins {
-        maybe_start_join(state, &dep, target, root_id, parent_id).await;
+    for def in collapse_repo_dependents(target, joins) {
+        maybe_start_join(state, &def.name, target, root_id, parent_id).await;
     }
 }
 
