@@ -111,22 +111,25 @@ window, and the live feed is capped at 2,000 retained frames.
 Opening a run (Enter or a row click) fills the detail column. The header stays
 pinned while the tab body scrolls:
 
-- **Output** is one merged view. While the run is non-terminal it backfills
-  `tasks.events` (up to 2000 events) and appends live `agent.event` pushes in
-  `seq` order. Once the task is terminal it switches to the structured
-  `RunSummary` persisted in `task.output`, so the same log survives a reload or
-  daemon restart; a cached live feed stays visible until that summary decodes.
-  A run without structured events falls back to the plain persisted transcript,
-  with a notice when the daemon truncated it, and a **Raw output** disclosure
-  keeps that transcript one click away when a structured log exists. Agent
+- **Output** is one merged view. It backfills `tasks.events` (up to 2000
+  events per page) and appends live `agent.event` pushes in `seq` order. A
+  terminal run keeps replaying that durable event log, so text, reasoning and
+  tool calls stay in their original chronological order after a reload or
+  daemon restart; a bounded `RunSummary` persisted in `task.output` is the
+  fallback when no event log is available (pruned or never produced). A run
+  without structured events renders its plain persisted output as feed rows
+  (prose as Markdown messages, `[tool]` marker lines as tool cards), so the
+  Output tab has a single style for live, replayed, summarized and plain runs
+  alike.
+  Agent
   output is mouse-selectable; `Cmd/Ctrl+C` copies the last-clicked selection
   and `Cmd/Ctrl+A` selects that whole region. **Copy output** remains the
   whole-run shortcut. Every clipboard write shows the same success toast, and
   every fenced code block carries a **Copy code** button that copies the source
   without its fence or language tag.
-- Live and durable rows share one model: consecutive text/reasoning deltas
-  become one block, tool start/finish events merge into one card, usage and
-  errors keep their own rows, and a durable summary renders as
+- Live, replayed and durable rows share one model: consecutive text/reasoning
+  deltas become one block, tool start/finish events merge into one card, usage
+  and errors keep their own rows, and the summary fallback renders as
   session → message → reasoning → tools → usage → error → run boundary.
   Unknown event kinds are skipped and counted, never fatal. Agent messages and
   reasoning render as Markdown — headings, lists, tables and fenced code with
@@ -726,7 +729,7 @@ and no message is conveyed by motion alone.
 - The Tasks table is a `uniform_list` (38 px rows); only the visible range is
   measured and painted, and keyboard selection reveals the row.
 - The detail Output feed is GPUI's variable-height `list`, rebuilt only when the
-  selected source (live events or durable summary) or its revision changes. A
+  selected source (event feed or summary fallback) or its revision changes. A
   paused reader keeps their logical position; a following reader stays at the
   tail.
 - The live feed is capped at `MAX_RETAINED_EVENTS = 2_000`; the oldest frames

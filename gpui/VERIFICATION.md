@@ -85,8 +85,9 @@ added to the repository.
    the filters; `/` focuses search; `Enter` opens the run. Do not press `c`/`r`.
 6. In the open detail: switch Output/Runs; the header stays pinned and Follow
    stays on unless the viewport is scrolled away from the tail. On a terminal
-   run, confirm the durable log renders and the **Raw output** disclosure
-   toggles to the persisted transcript.
+   run, confirm the durable log renders as the same styled feed; a run with
+   only a plain persisted output renders that blob as Markdown messages and
+   tool cards, with no separate raw view.
 7. On Catalog: `/` searches, `↑`/`↓` changes the definition, `h` collapses a
    folder, and the preview pane shows the selected TOML front matter and
    rendered Markdown body with its raw source still on **Copy**. Do not submit
