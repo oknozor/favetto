@@ -86,32 +86,60 @@ impl SelectableTextLayout {
             return Vec::new();
         }
         let mut quads = Vec::new();
+        let max_x = self.bounds.size.width.max(Pixels::ZERO);
         for line in &self.lines {
-            let selected_start = range.start.clamp(line.start, line.end);
-            let selected_end = range.end.clamp(line.start, line.end);
-            if selected_start >= selected_end {
-                continue;
-            }
             for row in 0..line.rows() {
-                let start_byte = selected_start.max(line.row_starts[row]);
-                let end_byte = selected_end.min(line.row_end(row));
+                let row_start = line.row_starts[row];
+                let row_end = line.row_end(row);
+                let top = self.bounds.top() + self.line_height * (line.first_row + row) as f32;
+                let full_row = Bounds::from_corners(
+                    point(self.bounds.left(), top),
+                    point(self.bounds.left() + max_x, top + self.line_height),
+                );
+
+                // A blank row has no glyph range, so it only enters the
+                // selection when the range spans its line break.
+                if row_start == row_end {
+                    if range.start <= row_start && range.end > row_start {
+                        quads.push(fill(full_row, color));
+                    }
+                    continue;
+                }
+
+                let start_byte = range.start.clamp(row_start, row_end);
+                let end_byte = range.end.clamp(row_start, row_end);
                 if start_byte >= end_byte {
                     continue;
                 }
-                let x_start = line
-                    .line
-                    .position_for_index(start_byte - line.start, self.line_height)
-                    .map(|position| position.x)
-                    .unwrap_or(Pixels::ZERO);
-                let x_end = line
-                    .line
-                    .position_for_index(end_byte - line.start, self.line_height)
-                    .map(|position| position.x)
-                    .unwrap_or(Pixels::ZERO);
-                let max_x = self.bounds.size.width.max(Pixels::ZERO);
+
+                // Rows that the range leaves on the left paint from the
+                // element edge; rows it leaves on the right (a soft wrap or
+                // the line break) paint all the way across. This keeps a
+                // multi-line selection one continuous highlight.
+                let starts_from_left = range.start <= row_start;
+                let continues_right = if row_end < line.end {
+                    range.end >= row_end
+                } else {
+                    range.end > line.end
+                };
+                let x_start = if starts_from_left {
+                    Pixels::ZERO
+                } else {
+                    line.line
+                        .position_for_index(start_byte - line.start, self.line_height)
+                        .map(|position| position.x)
+                        .unwrap_or(Pixels::ZERO)
+                };
+                let x_end = if continues_right {
+                    max_x
+                } else {
+                    line.line
+                        .position_for_index(end_byte - line.start, self.line_height)
+                        .map(|position| position.x)
+                        .unwrap_or(Pixels::ZERO)
+                };
                 let x_start = x_start.max(Pixels::ZERO).min(max_x);
                 let x_end = x_end.max(x_start).min(max_x);
-                let top = self.bounds.top() + self.line_height * (line.first_row + row) as f32;
                 quads.push(fill(
                     Bounds::from_corners(
                         point(self.bounds.left() + x_start, top),
@@ -193,9 +221,10 @@ impl SelectableText {
             cx.stop_propagation();
         });
 
+        let drag_bounds = bounds;
         let drag_state = self.state.clone();
         window.on_mouse_event(move |event: &MouseMoveEvent, _phase, _window, cx| {
-            if !event.dragging() {
+            if !event.dragging() || !drag_bounds.contains(&event.position) {
                 return;
             }
             let offset = drag_state
@@ -206,30 +235,28 @@ impl SelectableText {
                 return;
             };
             drag_state.update(cx, |state, cx| {
-                if state.read_only_selection_dragging() != Some(key) {
-                    return;
-                }
                 state.extend_read_only_selection(key, offset);
                 cx.notify();
             });
         });
 
+        let up_bounds = bounds;
         let up_state = self.state.clone();
         let links = self.links.clone();
         window.on_mouse_event(move |event: &MouseUpEvent, _phase, _window, cx| {
             if event.button != MouseButton::Left {
                 return;
             }
+            up_state.update(cx, |state, _cx| {
+                state.end_read_only_selection_drag();
+            });
+            if !up_bounds.contains(&event.position) || event.click_count != 1 {
+                return;
+            }
             let offset = up_state
                 .read(cx)
                 .selectable_layout(key)
                 .map(|layout| layout.index_for_position(event.position));
-            up_state.update(cx, |state, _cx| {
-                state.end_read_only_selection_drag(key);
-            });
-            if event.click_count != 1 {
-                return;
-            }
             let Some(offset) = offset else {
                 return;
             };
@@ -521,6 +548,51 @@ mod tests {
         assert_eq!(quads.len(), layout.total_rows);
     }
 
+    #[gpui::test]
+    fn covered_rows_paint_to_the_full_width_including_blank_rows(cx: &mut TestAppContext) {
+        let (layout, len) = layout_for(cx, "one\ntwo\n\nfour", 200.0);
+        assert_eq!(layout.total_rows, 4, "three lines plus the blank row");
+        let quads = layout.selection_quads(&TextSelection::new(0, len), gpui::black());
+        assert_eq!(quads.len(), 4);
+        for quad in &quads[..3] {
+            assert_eq!(
+                quad.bounds.size.width,
+                px(200.0),
+                "rows covered through a line break span the layout"
+            );
+        }
+        assert!(
+            quads[3].bounds.size.width < px(200.0),
+            "the final row stops at its glyphs when the selection ends there"
+        );
+        for pair in quads.windows(2) {
+            assert_eq!(
+                pair[1].bounds.top() - pair[0].bounds.top(),
+                px(16.0),
+                "one quad per visual row"
+            );
+        }
+    }
+
+    #[gpui::test]
+    fn a_selection_ending_at_a_line_end_keeps_the_glyph_width(cx: &mut TestAppContext) {
+        let (layout, _) = layout_for(cx, "one\ntwo", 200.0);
+        let quads = layout.selection_quads(&TextSelection::new(0, 3), gpui::black());
+        assert_eq!(quads.len(), 1);
+        assert!(quads[0].bounds.size.width < px(200.0));
+    }
+
+    #[gpui::test]
+    fn forward_and_backward_multi_line_selections_paint_the_same_rows(cx: &mut TestAppContext) {
+        let (layout, len) = layout_for(cx, "one\ntwo\n\nfour", 200.0);
+        let forward = layout.selection_quads(&TextSelection::new(0, len), gpui::black());
+        let backward = layout.selection_quads(&TextSelection::new(len, 0), gpui::black());
+        assert_eq!(forward.len(), backward.len());
+        for (forward, backward) in forward.iter().zip(&backward) {
+            assert_eq!(forward.bounds, backward.bounds);
+        }
+    }
+
     struct SelectionProbe {
         state: gpui::Entity<crate::state::ClientState>,
     }
@@ -552,6 +624,143 @@ mod tests {
                     theme,
                 ))
         }
+    }
+
+    struct MultiSelectionProbe {
+        state: gpui::Entity<crate::state::ClientState>,
+    }
+
+    impl Render for MultiSelectionProbe {
+        fn render(
+            &mut self,
+            _window: &mut Window,
+            _cx: &mut gpui::Context<Self>,
+        ) -> impl IntoElement {
+            let theme = crate::theme::Theme::for_appearance(gpui::WindowAppearance::Dark);
+            let style = TextStyle {
+                font_size: px(14.0).into(),
+                color: gpui::white(),
+                ..TextStyle::default()
+            };
+            let first = "alpha".to_string();
+            let second = "gamma".to_string();
+            let first_runs = vec![style.to_run(first.len())];
+            let second_runs = vec![style.to_run(second.len())];
+            div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .gap(px(8.0))
+                .p(px(8.0))
+                .child(
+                    div()
+                        .debug_selector(|| "selection-first".to_string())
+                        .child(SelectableText::new(
+                            &self.state,
+                            10,
+                            first,
+                            first_runs,
+                            &style,
+                            theme,
+                        )),
+                )
+                .child(
+                    div()
+                        .debug_selector(|| "selection-second".to_string())
+                        .child(SelectableText::new(
+                            &self.state,
+                            11,
+                            second,
+                            second_runs,
+                            &style,
+                            theme,
+                        )),
+                )
+        }
+    }
+
+    fn mount_multi_selection_probe(
+        cx: &mut TestAppContext,
+    ) -> (gpui::Entity<crate::state::ClientState>, VisualTestContext) {
+        let state = cx.update(|cx| cx.new(|_| crate::state::ClientState::test_instance()));
+        let probe = cx.update(|cx| {
+            let state = state.clone();
+            cx.new(|_| MultiSelectionProbe { state })
+        });
+        let window = cx.update(|cx| {
+            let probe = probe.clone();
+            cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(gpui::WindowBounds::Windowed(Bounds::new(
+                        point(px(0.0), px(0.0)),
+                        size(px(400.0), px(300.0)),
+                    ))),
+                    ..Default::default()
+                },
+                |_window, _cx| probe,
+            )
+            .expect("opening the test window")
+        });
+        let cx = VisualTestContext::from_window(*window, cx);
+        for _ in 0..3 {
+            cx.run_until_parked();
+        }
+        (state, cx)
+    }
+
+    #[gpui::test]
+    fn a_drag_extends_into_an_adjacent_selectable_region(cx: &mut TestAppContext) {
+        let (state, mut cx) = mount_multi_selection_probe(cx);
+        let first = cx.debug_bounds("selection-first").expect("first region");
+        let second = cx.debug_bounds("selection-second").expect("second region");
+        let start = point(first.left() + px(1.0), first.top() + px(1.0));
+        let end = point(second.left() + px(300.0), second.top() + px(1.0));
+        cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_move(end, MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::default());
+        cx.run_until_parked();
+
+        cx.update(|_window, cx| {
+            let state = state.read(cx);
+            let first_selection = state
+                .read_only_selection(10)
+                .expect("the first region is selected");
+            assert_eq!(first_selection.text("alpha"), Some("alpha"));
+            let second_selection = state
+                .read_only_selection(11)
+                .expect("the adjacent region is selected");
+            assert_eq!(second_selection.text("gamma"), Some("gamma"));
+        });
+    }
+
+    #[gpui::test]
+    fn a_shift_click_extends_into_an_adjacent_selectable_region(cx: &mut TestAppContext) {
+        let (state, mut cx) = mount_multi_selection_probe(cx);
+        let first = cx.debug_bounds("selection-first").expect("first region");
+        let second = cx.debug_bounds("selection-second").expect("second region");
+        let first_click = point(first.left() + px(1.0), first.top() + px(1.0));
+        let second_click = point(second.left() + px(300.0), second.top() + px(1.0));
+        let shift = Modifiers {
+            shift: true,
+            ..Default::default()
+        };
+        cx.simulate_mouse_down(first_click, MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_up(first_click, MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_down(second_click, MouseButton::Left, shift);
+        cx.simulate_mouse_up(second_click, MouseButton::Left, shift);
+        cx.run_until_parked();
+
+        cx.update(|_window, cx| {
+            let state = state.read(cx);
+            assert_eq!(
+                state.read_only_selection(10).and_then(|s| s.text("alpha")),
+                Some("alpha")
+            );
+            assert_eq!(
+                state.read_only_selection(11).and_then(|s| s.text("gamma")),
+                Some("gamma")
+            );
+        });
     }
 
     #[gpui::test]

@@ -31,7 +31,9 @@ pub(crate) enum Tone {
 }
 
 /// How many element ids each feed row may consume before the next row starts.
-pub(crate) const MARKDOWN_ROW_STRIDE: u64 = 100_000;
+/// This is also the selection document-group stride: every block in one row
+/// belongs to the same selectable document.
+pub(crate) const MARKDOWN_ROW_STRIDE: u64 = crate::selection::SELECTION_GROUP_STRIDE;
 
 /// A seed reserved for the Catalog's highlighted TOML front matter, so it
 /// cannot collide with the first Markdown block (which starts at seed `0`).

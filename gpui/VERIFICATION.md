@@ -107,9 +107,10 @@ These are framework or current-scope limits, not regressions from this pass:
   guarantees labels, focus order, keyboard operation and 32/40 px targets, but a
   screen reader cannot consume widget roles from this build
   (`src/components.rs`, `src/motion.rs`; README step 10).
-- **Read-only selection is per rendered region; no IME marked-text
-  composition.** Output, source and errors are mouse-selectable and copyable
-  through explicit buttons; typed text is append/backspace only
+- **Read-only selection spans one feed row / Markdown body; no IME marked-text
+  composition.** Output, source and errors are mouse-selectable, a drag or
+  shift-click crosses adjacent blocks in the same row, and copy buttons cover
+  whole messages; typed text is append/backspace only
   (`src/selectable_text.rs`, `src/selection.rs`, `src/views/settings.rs`).
 - **No embedded Graphviz.** The runtime graph is drawn by the client's own
   layout from `workflow.inspect`; the catalog's raw DOT is not rendered

@@ -496,15 +496,15 @@ Deviations from the plan are recorded in this file as the chain progresses
 
 ### Step 06 deviations / additions
 
-- **Read-only selection is per region.** The pinned `gpui 0.2.2` exposes no
-  selectable-text primitive, so the client ships a small read-only element over
-  a GPUI-free selection model. Dragging, double-click (word), triple-click
-  (paragraph), `Cmd/Ctrl+A` and `Cmd/Ctrl+C` work within the clicked output
-  block, and every message, tool card, banner and raw-output pane has a copy
-  affordance. Selection cannot span separate paragraph/code elements inside one
-  virtualized row; whole-message copy and the code-block buttons cover that
-  case. Durable agent prose still renders as Markdown through the shared
-  Output/Catalog renderer, and **Copy output** copies the entire run.
+- **Read-only selection spans one document.** The pinned `gpui 0.2.2` exposes
+  no selectable-text primitive, so the client ships a small read-only element
+  over a GPUI-free selection model. Dragging, double-click (word), triple-click
+  (paragraph), `Cmd/Ctrl+A` and `Cmd/Ctrl+C` work across every block in the
+  clicked feed row or Markdown body, and every message, tool card, banner and
+  raw-output pane has a copy affordance. Selections do not cross feed rows;
+  whole-message copy and the code-block buttons cover that case. Durable agent
+  prose still renders as Markdown through the shared Output/Catalog renderer,
+  and **Copy output** copies the entire run.
 - **Run-status labels.** `RunStatus` has two outcomes the task enum does not
   (`interrupted`, `timed_out`); the Runs table renders those labels directly and
   keeps `StatusKind` for the shared icon/color vocabulary.
@@ -785,10 +785,11 @@ path remains covered by the step-05 live RPC check and its unit tests.
 - **No accessibility tree in this GPUI build.** Widget roles/names are not
   exposed to AT-SPI; the guarantees are visual labels, focus order, keyboard
   operation and target sizes.
-- **Selection is per rendered region.** Output, source and errors are
-  selectable, and copy buttons exist for whole messages, code blocks and error
-  banners. A drag cannot span two separate Markdown blocks or an off-screen row
-  in the virtualized feed; use the message/code copy controls for those cases.
+- **Selection spans one feed row or Markdown body.** Output, source and errors
+  are selectable, and copy buttons exist for whole messages, code blocks and
+  error banners. A drag can cross adjacent blocks in the same row, but not an
+  off-screen row in the virtualized feed; use the message/code copy controls
+  for that case.
 - **Restored transcripts are previews.** Settings caps the replayed text at
   4,000 characters; the TUI Agent panel is the full interactive transcript.
   A session whose daemon stopped before recording an ACP id remains `loading`

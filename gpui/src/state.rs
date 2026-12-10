@@ -3670,6 +3670,11 @@ impl ClientState {
         // must not leave a hidden dialog targeting it.
         self.task_confirm = None;
         self.workflow_confirm = None;
+        if self.active_route != route {
+            // Selections belong to the surface's rendered document; a stale
+            // region must not join a drag on the new route.
+            self.clear_read_only_selection();
+        }
         self.active_route = route;
         self.detail_open = false;
         if route == Route::Tasks {
@@ -5532,8 +5537,8 @@ impl ClientState {
         self.read_only_selection.extend(key, offset);
     }
 
-    pub(crate) fn end_read_only_selection_drag(&mut self, key: u64) {
-        self.read_only_selection.end_drag(key);
+    pub(crate) fn end_read_only_selection_drag(&mut self) {
+        self.read_only_selection.end_drag();
     }
 
     pub(crate) fn sync_read_only_selection_text(&mut self, key: u64, text: &str) {
