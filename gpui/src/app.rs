@@ -65,6 +65,49 @@ enum ListJump {
     PageDown,
 }
 
+/// What Escape does once no modal, sheet, search field or confirmation consumed
+/// it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum EscapeFallback {
+    /// Release the follow-up composer (its picker first, then focus).
+    Composer,
+    /// Dismiss the narrow session drawer and return focus to its toggle.
+    SessionDrawer,
+    /// A docked session panel is persistent, so Escape closes nothing.
+    DockedSessionPanel,
+    /// Leave a pushed detail page.
+    DetailPage,
+    /// Nothing owns the key.
+    None,
+}
+
+/// Decide the post-overlay Escape fallback.
+///
+/// The session panel belongs to the Agent surface. Only its narrow drawer is a
+/// topmost layer; the docked panel is persistent and must never consume Escape
+/// from a composer, a pushed page or another route (issue #602). The composer
+/// comes before the pushed detail so `Esc` releases the picker/composer before
+/// it steps back (docs/guide/desktop-client.md).
+fn escape_fallback(
+    route: Route,
+    layout: LayoutMode,
+    session_panel_open: bool,
+    composer_active: bool,
+    detail_open: bool,
+) -> EscapeFallback {
+    if session_panel_open && route == Route::Agent && layout == LayoutMode::Narrow {
+        EscapeFallback::SessionDrawer
+    } else if composer_active {
+        EscapeFallback::Composer
+    } else if detail_open {
+        EscapeFallback::DetailPage
+    } else if session_panel_open && route == Route::Agent {
+        EscapeFallback::DockedSessionPanel
+    } else {
+        EscapeFallback::None
+    }
+}
+
 /// The route entities, created once with the shell.
 struct RouteViews {
     inbox: Entity<InboxView>,
@@ -398,46 +441,81 @@ impl RootView {
         cx.notify();
     }
 
-    /// Escape closes the topmost overlay; with no overlay it clears the Tasks
-    /// search, then acts as Back out of a pushed detail page (docs §1).
-    fn close_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Escape closes the topmost transient overlay: the quick picker, palette,
+    /// shortcut sheet, repo picker, confirmation, route editor/search field or
+    /// focused Settings control. Returns whether it consumed the key, so the
+    /// caller can then fall back to the composer, session panel or pushed
+    /// detail page.
+    fn close_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.state.read(cx).quick_tasks_open() {
             self.close_quick_tasks(window, cx);
+            true
         } else if self.palette.is_open() {
             self.close_palette(window, cx);
+            true
         } else if self.shortcuts_open {
             self.shortcuts_open = false;
             window.focus(&self.root_focus);
             cx.notify();
+            true
         } else if self.state.read(cx).repo_picker_open() {
             self.close_repo_picker(window, cx);
+            true
         } else {
-            self.state.update(cx, |state, cx| {
-                if state.task_confirm().is_some() {
+            let consumed = self.state.update(cx, |state, cx| {
+                let consumed = if state.task_confirm().is_some() {
                     state.cancel_task_confirm();
+                    true
                 } else if state.workflow_confirm().is_some() {
                     state.cancel_workflow_confirm();
+                    true
                 } else if state.active_route() == Route::Schedules
                     && state.schedule_confirm().is_some()
                 {
                     state.cancel_schedule_confirm();
+                    true
                 } else if state.active_route() == Route::Tasks && state.clear_tasks_search() {
-                    // Esc is consumed by the search field; a second Esc steps
-                    // back from a pushed detail.
+                    // Esc is consumed by the search field; a later Esc can
+                    // release the composer or step back from a pushed detail.
+                    true
                 } else if state.active_route() == Route::Catalog && state.close_catalog_overlay() {
                     // The launch sheet, then the one-shot sheet, then the
                     // search field consume Esc in that order.
+                    true
                 } else if state.active_route() == Route::Schedules && state.schedule_editor_open() {
                     state.close_schedule_editor();
+                    true
                 } else if state.active_route() == Route::Settings && state.settings_blur() {
                     // Esc leaves the focused connection field first.
+                    true
                 } else {
-                    state.close_detail();
-                }
+                    false
+                };
                 cx.notify();
+                consumed
             });
+            if consumed {
+                window.focus(&self.root_focus);
+            }
+            consumed
+        }
+    }
+
+    /// Escape steps back from a pushed detail page. Returns whether one was
+    /// open.
+    fn close_detail_page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let closed = self.state.update(cx, |state, cx| {
+            let open = state.is_detail_open();
+            if open {
+                state.close_detail();
+                cx.notify();
+            }
+            open
+        });
+        if closed {
             window.focus(&self.root_focus);
         }
+        closed
     }
 
     fn on_jump(&mut self, action: &dyn gpui::Action, window: &mut Window, cx: &mut Context<Self>) {
@@ -3146,34 +3224,65 @@ impl Render for RootView {
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &CloseOverlay, window, cx| {
-                if this.state.read(cx).agent_sessions_menu_open() {
-                    // A docked panel is persistent: Esc only dismisses the
-                    // narrow drawer, and focus returns to its toggle.
-                    if container_query(window.viewport_size().width) == LayoutMode::Narrow {
+                // Modals and other transient overlays always win. Only when
+                // they leave the key alone does the shell consider the
+                // composer, the session panel or a pushed detail page.
+                if this.close_overlay(window, cx) {
+                    return;
+                }
+                let (route, panel_open, composer_active, detail_open) = {
+                    let state = this.state.read(cx);
+                    (
+                        state.active_route(),
+                        state.agent_sessions_menu_open(),
+                        state.detail_prompt_active(),
+                        state.is_detail_open(),
+                    )
+                };
+                match escape_fallback(
+                    route,
+                    container_query(window.viewport_size().width),
+                    panel_open,
+                    composer_active,
+                    detail_open,
+                ) {
+                    EscapeFallback::SessionDrawer => {
                         this.state.update(cx, |state, _cx| {
                             state.close_agent_sessions_menu();
                         });
                         this.views.agent.read(cx).focus_sessions_button(window);
+                        cx.stop_propagation();
                     }
-                    cx.stop_propagation();
-                    return;
-                }
-                if this.state.read(cx).detail_prompt_active() {
-                    let closed_picker = this.state.update(cx, |state, cx| {
-                        let closed = state.close_detail_prompt_picker();
-                        if !closed {
-                            state.blur_detail_prompt();
+                    EscapeFallback::Composer => {
+                        let closed_picker = this.state.update(cx, |state, cx| {
+                            let closed = state.close_detail_prompt_picker();
+                            if !closed {
+                                state.blur_detail_prompt();
+                            }
+                            cx.notify();
+                            closed
+                        });
+                        if !closed_picker {
+                            window.focus(&this.root_focus);
                         }
-                        cx.notify();
-                        closed
-                    });
-                    if !closed_picker {
+                        cx.stop_propagation();
+                    }
+                    EscapeFallback::DockedSessionPanel => {
+                        // A docked panel is persistent: Esc only dismisses the
+                        // narrow drawer, and the composer/detail were handled
+                        // above. Consume the key on its own surface.
+                        cx.stop_propagation();
+                    }
+                    EscapeFallback::DetailPage => {
+                        this.close_detail_page(window, cx);
+                        cx.stop_propagation();
+                    }
+                    EscapeFallback::None => {
+                        // Nothing was open; keep the shell focus predictable
+                        // (the pre-overlay behaviour always returned it here).
                         window.focus(&this.root_focus);
                     }
-                    cx.stop_propagation();
-                    return;
                 }
-                this.close_overlay(window, cx);
             }))
             .on_action(cx.listener(|this, _: &ToggleShortcuts, window, cx| {
                 this.toggle_shortcuts(window, cx);
@@ -3683,5 +3792,63 @@ mod tests {
         assert_eq!(after.size, size(px(1400.0), px(900.0)));
         assert_eq!(after_list.size.width, px(1160.0));
         assert!(after_list.size.width > before_list.size.width);
+    }
+
+    #[test]
+    fn a_docked_session_panel_never_swallows_escape_on_another_route() {
+        // The panel's visibility survives route changes, but it is only drawn
+        // on the Agent surface. On Tasks it must not consume Esc ahead of a
+        // composer, a pushed detail page or the shell.
+        assert_eq!(
+            escape_fallback(Route::Tasks, LayoutMode::Wide, true, false, false),
+            EscapeFallback::None
+        );
+        assert_eq!(
+            escape_fallback(Route::Tasks, LayoutMode::Wide, true, true, false),
+            EscapeFallback::Composer
+        );
+        assert_eq!(
+            escape_fallback(Route::Tasks, LayoutMode::Wide, true, false, true),
+            EscapeFallback::DetailPage
+        );
+    }
+
+    #[test]
+    fn the_docked_agent_panel_leaves_the_composer_and_detail_page_alone() {
+        // A docked panel is persistent, but it must not outrank the composer
+        // or a pushed page. With neither open it consumes Esc without hiding.
+        assert_eq!(
+            escape_fallback(Route::Agent, LayoutMode::Wide, true, true, false),
+            EscapeFallback::Composer
+        );
+        assert_eq!(
+            escape_fallback(Route::Agent, LayoutMode::Wide, true, false, true),
+            EscapeFallback::DetailPage
+        );
+        assert_eq!(
+            escape_fallback(Route::Agent, LayoutMode::Wide, true, false, false),
+            EscapeFallback::DockedSessionPanel
+        );
+        assert_eq!(
+            escape_fallback(Route::Agent, LayoutMode::Wide, false, false, false),
+            EscapeFallback::None
+        );
+    }
+
+    #[test]
+    fn the_narrow_session_drawer_precedes_the_composer() {
+        // On narrow windows the drawer is an overlay, so it dismisses first.
+        assert_eq!(
+            escape_fallback(Route::Agent, LayoutMode::Narrow, true, true, false),
+            EscapeFallback::SessionDrawer
+        );
+        assert_eq!(
+            escape_fallback(Route::Agent, LayoutMode::Narrow, true, false, false),
+            EscapeFallback::SessionDrawer
+        );
+        assert_eq!(
+            escape_fallback(Route::Agent, LayoutMode::Narrow, false, true, false),
+            EscapeFallback::Composer
+        );
     }
 }
