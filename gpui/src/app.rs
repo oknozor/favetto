@@ -229,7 +229,7 @@ impl RootView {
             inbox: cx.new(|cx| InboxView::new(state.clone(), cx)),
             tasks: cx.new(|cx| TasksView::new(state.clone(), cx)),
             agent: cx.new(|cx| AgentView::new(state.clone(), window, cx)),
-            catalog: cx.new(|cx| CatalogView::new(state.clone(), cx)),
+            catalog: cx.new(|cx| CatalogView::new(state.clone(), window, cx)),
             workflows: cx.new(|cx| WorkflowsView::new(state.clone(), cx)),
             schedules: cx.new(|cx| SchedulesView::new(state.clone(), cx)),
             settings: cx.new(|cx| SettingsView::new(state.clone(), cx)),
