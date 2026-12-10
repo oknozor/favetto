@@ -10,6 +10,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
+use std::ops::Range;
 use std::rc::Rc;
 
 use favetto_wire::model::{
@@ -2111,7 +2112,7 @@ impl ConversationPanel {
             }
             self.markdown.begin_refresh();
             let markdown = &mut self.markdown;
-            let rows = feed
+            let rows: Vec<FeedRow> = feed
                 .into_iter()
                 .map(|item| {
                     let body = match &item {
@@ -2125,15 +2126,39 @@ impl ConversationPanel {
                 .collect();
             self.markdown.end_refresh();
 
+            let previous_key = self.events_feed_key.replace(key);
+            let source_changed =
+                previous_key
+                    .as_ref()
+                    .is_none_or(|(previous_target, previous_source, _)| {
+                        previous_target != &target || *previous_source != source_key
+                    });
+            let update = if source_changed {
+                FeedListUpdate::Reset
+            } else {
+                feed_list_update(&self.events_feed, &rows)
+            };
             self.events_feed = Rc::new(rows);
-            self.events_feed_key = Some(key);
 
-            let follow = self.state.read(cx).detail_follow();
-            let len = self.events_feed.len();
-            let top = (!follow).then(|| self.events_list.logical_scroll_top());
-            self.events_list.reset(len);
-            if let Some(top) = top {
-                self.events_list.scroll_to(top);
+            match update {
+                FeedListUpdate::Reset => {
+                    let follow = self.state.read(cx).detail_follow();
+                    let len = self.events_feed.len();
+                    let top = (!follow).then(|| self.events_list.logical_scroll_top());
+                    self.events_list.reset(len);
+                    if let Some(top) = top {
+                        self.events_list.scroll_to(top);
+                    }
+                }
+                FeedListUpdate::Splice(ranges) => {
+                    // Replacing only the changed rows keeps every other cached
+                    // height (and the Bottom alignment's tail pin) intact. A
+                    // streaming reasoning row therefore reveals its new text
+                    // without re-measuring the whole visible window.
+                    for (range, count) in ranges {
+                        self.events_list.splice(range, count);
+                    }
+                }
             }
         }
         self.events_feed.clone()
@@ -3046,6 +3071,60 @@ struct FeedRow {
     body: Option<Rc<MarkdownDoc>>,
 }
 
+/// How the virtualized list should be reconciled with a rebuilt feed.
+#[derive(Debug, PartialEq, Eq)]
+enum FeedListUpdate {
+    /// A new source or a material change: drop every measured height.
+    Reset,
+    /// Replace only these `(old range, new row count)` spans. Rows outside the
+    /// ranges keep their measured heights and the current scroll anchor.
+    Splice(Vec<(Range<usize>, usize)>),
+}
+
+/// Above this many changed rows, and at least half the shared prefix, a rebuild
+/// is treated as material: splicing that many spans would re-measure most of
+/// the visible feed anyway, so a reset is cheaper and more predictable.
+const MAX_SPLICE_ROWS: usize = 32;
+
+/// Diff a rebuilt feed against the previous one, ignoring the cached Markdown
+/// bodies (they are derived from the [`FeedItem`] text). A content-only delta
+/// usually rewrites just the trailing streaming row, so only that row is
+/// spliced and the list keeps the heights of every unrelated row.
+fn feed_list_update(old: &[FeedRow], new: &[FeedRow]) -> FeedListUpdate {
+    // A shorter feed means rows disappeared (a new attempt, a trim at the
+    // retention cap, or the source falling back). Its old indices can no longer
+    // be trusted, so reset.
+    if new.len() < old.len() {
+        return FeedListUpdate::Reset;
+    }
+
+    let changed = old
+        .iter()
+        .zip(new)
+        .filter(|(old, new)| old.item != new.item)
+        .count();
+    if changed > MAX_SPLICE_ROWS && changed * 2 > old.len() {
+        return FeedListUpdate::Reset;
+    }
+
+    let mut ranges = Vec::new();
+    let mut run_start = None;
+    for (index, (old, new)) in old.iter().zip(new).enumerate() {
+        if old.item != new.item {
+            run_start.get_or_insert(index);
+        } else if let Some(start) = run_start.take() {
+            ranges.push((start..index, index - start));
+        }
+    }
+    if let Some(start) = run_start {
+        ranges.push((start..old.len(), old.len() - start));
+    }
+    if new.len() > old.len() {
+        ranges.push((old.len()..old.len(), new.len() - old.len()));
+    }
+    FeedListUpdate::Splice(ranges)
+}
+
 /// A stable fingerprint for a durable summary, so the grouped feed is rebuilt
 /// only when the persisted log actually changes.
 fn summary_revision(summary: &RunSummary) -> u64 {
@@ -3913,6 +3992,101 @@ mod tests {
             other => panic!("expected a message, got {other:?}"),
         }
         assert!(row.body.is_none());
+    }
+
+    fn feed_row(item: FeedItem) -> FeedRow {
+        FeedRow { item, body: None }
+    }
+
+    fn message_row(text: &str) -> FeedRow {
+        feed_row(FeedItem::Message {
+            role: MessageRole::Assistant,
+            text: text.to_string(),
+        })
+    }
+
+    fn reasoning_row(id: u64, text: &str, streaming: bool) -> FeedRow {
+        feed_row(FeedItem::Reasoning {
+            id,
+            text: text.to_string(),
+            streaming,
+        })
+    }
+
+    #[test]
+    fn a_streaming_delta_splices_only_the_trailing_reasoning_row() {
+        let old = vec![message_row("hello"), reasoning_row(2, "thinking", true)];
+        let new = vec![
+            message_row("hello"),
+            reasoning_row(2, "thinking harder", true),
+        ];
+        assert_eq!(
+            feed_list_update(&old, &new),
+            FeedListUpdate::Splice(vec![(1..2, 1)])
+        );
+    }
+
+    #[test]
+    fn appended_events_only_splice_the_new_tail() {
+        let old = vec![message_row("hello"), reasoning_row(2, "why", false)];
+        let new = vec![
+            message_row("hello"),
+            reasoning_row(2, "why", false),
+            message_row("there"),
+        ];
+        assert_eq!(
+            feed_list_update(&old, &new),
+            FeedListUpdate::Splice(vec![(2..2, 1)])
+        );
+    }
+
+    #[test]
+    fn a_revised_middle_row_keeps_the_other_rows_measured() {
+        let old = vec![
+            message_row("one"),
+            message_row("two"),
+            message_row("three"),
+            message_row("four"),
+            message_row("five"),
+        ];
+        let new = vec![
+            message_row("one"),
+            message_row("TWO"),
+            message_row("three"),
+            message_row("FOUR"),
+            message_row("five"),
+        ];
+        assert_eq!(
+            feed_list_update(&old, &new),
+            FeedListUpdate::Splice(vec![(1..2, 1), (3..4, 1)])
+        );
+    }
+
+    #[test]
+    fn an_unchanged_rebuild_does_not_touch_the_list() {
+        let feed = vec![message_row("hello"), reasoning_row(2, "why", false)];
+        assert_eq!(
+            feed_list_update(&feed, &feed),
+            FeedListUpdate::Splice(Vec::new())
+        );
+    }
+
+    #[test]
+    fn a_shorter_feed_resets_the_list() {
+        let old = vec![message_row("one"), message_row("two")];
+        let new = vec![message_row("one")];
+        assert_eq!(feed_list_update(&old, &new), FeedListUpdate::Reset);
+    }
+
+    #[test]
+    fn a_materially_replaced_feed_resets_the_list() {
+        let old: Vec<FeedRow> = (0..40)
+            .map(|index| message_row(&format!("old {index}")))
+            .collect();
+        let new: Vec<FeedRow> = (0..40)
+            .map(|index| message_row(&format!("new {index}")))
+            .collect();
+        assert_eq!(feed_list_update(&old, &new), FeedListUpdate::Reset);
     }
 
     #[test]
