@@ -23,7 +23,7 @@ use favetto_wire::model::{
     AgentActivity, AgentCommand, AgentPlanEntry, AgentSessionHistoryEntry, AgentSessionState,
     AgentStateEvent, AgentUsage, AwaitingInputKind, ContentRole, IdleOutcome, InputRequest,
     MessageContent, MessageRole, RunStatus, RunSummary, Task, TaskRun, TaskStatus, ToolCallDetail,
-    ToolCallStatus,
+    ToolCallStatus, ToolKind,
 };
 use favetto_wire::rpc::{AgentAttachResult, AgentEventPush, RpcCall, TasksEventsParams};
 use favetto_wire::Timestamp;
@@ -343,16 +343,8 @@ pub enum ToolStatus {
 }
 
 impl ToolStatus {
-    /// The chip label.
-    pub fn label(self) -> &'static str {
-        match self {
-            ToolStatus::Running => "running",
-            ToolStatus::Ok => "ok",
-            ToolStatus::Error => "error",
-        }
-    }
-
-    /// The chip glyph.
+    /// The status glyph. The icon alone carries the state, so colour is never
+    /// the only signal.
     pub fn icon(self) -> &'static str {
         match self {
             ToolStatus::Running => "◐",
@@ -929,6 +921,59 @@ pub fn compact_json(value: &serde_json::Value) -> Option<String> {
         cut.push('…');
         Some(cut)
     }
+}
+
+/// The output line for a tool card.
+///
+/// ACP `rawOutput` is transport metadata for shell/execute calls, not command
+/// output: it carries `status`, `truncated`, `exit` and similar fields that the
+/// card's status icon already conveys. Hide it for execute tools and for any
+/// output value that is only transport metadata. Other tools may still have a
+/// meaningful legacy output (for example a read result), which stays visible.
+pub fn tool_output_line(
+    name: &str,
+    detail: Option<&ToolCallDetail>,
+    output: Option<&serde_json::Value>,
+) -> Option<String> {
+    let output = output?;
+    if is_execute_tool(name, detail) || is_transport_metadata(output) {
+        return None;
+    }
+    compact_json(output)
+}
+
+/// Whether this tool runs commands, falling back to its name for legacy events
+/// that carry no [`ToolCallDetail`].
+fn is_execute_tool(name: &str, detail: Option<&ToolCallDetail>) -> bool {
+    detail.is_some_and(|detail| detail.kind == Some(ToolKind::Execute))
+        || ["shell", "bash", "execute"]
+            .iter()
+            .any(|tool| name.trim().eq_ignore_ascii_case(tool))
+}
+
+/// Whether an output value is only ACP transport metadata. A tool-specific
+/// object with any other key is not hidden.
+fn is_transport_metadata(value: &serde_json::Value) -> bool {
+    const METADATA_KEYS: [&str; 9] = [
+        "metadata",
+        "status",
+        "completed",
+        "truncated",
+        "exit",
+        "exit_code",
+        "exitCode",
+        "duration",
+        "duration_ms",
+    ];
+    let Some(object) = value.as_object() else {
+        return false;
+    };
+    !object.is_empty()
+        && object.keys().all(|key| {
+            METADATA_KEYS
+                .iter()
+                .any(|metadata| key.eq_ignore_ascii_case(metadata))
+        })
 }
 
 /// Keys that carry the actual command/argv of a tool invocation, in preference
@@ -2294,6 +2339,67 @@ mod tests {
             tool_summary(None, &serde_json::json!({ "command": "ls" })).as_deref(),
             Some("ls")
         );
+    }
+
+    #[test]
+    fn shell_tool_metadata_never_becomes_an_output_line() {
+        let metadata = serde_json::json!({
+            "metadata": {
+                "status": "completed",
+                "truncated": false,
+                "exit": 0,
+            }
+        });
+        let execute = ToolCallDetail {
+            kind: Some(favetto_wire::model::ToolKind::Execute),
+            output: Some(metadata.clone()),
+            ..Default::default()
+        };
+        // An execute kind hides rawOutput even if it carries more than metadata.
+        assert!(tool_output_line("shell", Some(&execute), execute.output.as_ref()).is_none());
+        // Legacy events without a detail fall back to the tool name.
+        assert!(tool_output_line("bash", None, Some(&metadata)).is_none());
+        assert!(tool_output_line("shell", None, Some(&metadata)).is_none());
+        // A bare metadata object is hidden for any tool, never just shells.
+        assert!(tool_output_line(
+            "read",
+            None,
+            Some(&serde_json::json!({
+                "status": "completed",
+                "truncated": false,
+                "exit": 0,
+            })),
+        )
+        .is_none());
+        // A meaningful non-execute output is unaffected.
+        assert_eq!(
+            tool_output_line("read", None, Some(&serde_json::json!("file contents")),).as_deref(),
+            Some("file contents")
+        );
+        assert!(tool_output_line("shell", None, Some(&serde_json::Value::Null)).is_none());
+    }
+
+    #[test]
+    fn shell_card_still_shows_its_command_summary() {
+        let detail = ToolCallDetail {
+            name: Some("shell".to_string()),
+            title: Some("Run tests".to_string()),
+            kind: Some(favetto_wire::model::ToolKind::Execute),
+            input: Some(serde_json::json!({ "command": "cargo test -p favetto" })),
+            output: Some(serde_json::json!({
+                "metadata": {
+                    "status": "completed",
+                    "truncated": false,
+                    "exit": 0,
+                }
+            })),
+            ..Default::default()
+        };
+        assert_eq!(
+            tool_summary(Some(&detail), &serde_json::Value::Null).as_deref(),
+            Some("cargo test -p favetto")
+        );
+        assert!(tool_output_line("shell", Some(&detail), detail.output.as_ref()).is_none());
     }
 
     #[test]

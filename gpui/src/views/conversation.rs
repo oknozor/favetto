@@ -3455,47 +3455,38 @@ fn feed_item(
             detail_style.font_family = "monospace".into();
             detail_style.font_size = px(theme.font.xs).into();
             detail_style.color = Hsla::from(theme.colors.muted);
-            let mut card = div()
-                .flex()
-                .flex_col()
-                .gap(px(2.0))
-                .px(px(theme.spacing.s2))
-                .py(px(theme.spacing.s1))
-                .rounded(px(theme.radii.r4))
-                .border_1()
-                .border_color(Hsla::from(border).opacity(0.45))
-                .bg(Hsla::from(border).opacity(0.06))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(theme.spacing.s1))
-                        .child(components::animated_icon(
-                            status.icon(),
-                            *status == ToolStatus::Running,
-                            color,
-                            theme.font.xs,
-                            components::motion_id("tool-spinner", id),
-                        ))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .child(markdown_view::plain_selectable(
+            let mut card =
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.0))
+                    .px(px(theme.spacing.s2))
+                    .py(px(theme.spacing.s1))
+                    .rounded(px(theme.radii.r4))
+                    .border_1()
+                    .border_color(Hsla::from(border).opacity(0.45))
+                    .bg(Hsla::from(border).opacity(0.06))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(theme.spacing.s1))
+                            .child(components::animated_icon(
+                                status.icon(),
+                                *status == ToolStatus::Running,
+                                color,
+                                theme.font.xs,
+                                components::motion_id("tool-spinner", id),
+                            ))
+                            .child(div().flex_1().min_w_0().child(
+                                markdown_view::plain_selectable(
                                     &mut paint,
                                     plain_key(8),
                                     name.to_string(),
                                     &name_style,
-                                )),
-                        )
-                        .child(
-                            div()
-                                .flex_shrink_0()
-                                .text_size(px(theme.font.xs))
-                                .text_color(color)
-                                .child(status.label()),
-                        ),
-                );
+                                ),
+                            )),
+                    );
             if let Some(summary) = detail::tool_summary(tool_detail.as_deref(), input) {
                 card = card.child(markdown_view::plain_selectable(
                     &mut paint,
@@ -3504,7 +3495,9 @@ fn feed_item(
                     &detail_style,
                 ));
             }
-            if let Some(output) = output.as_ref().and_then(detail::compact_json) {
+            if let Some(output) =
+                detail::tool_output_line(name, tool_detail.as_deref(), output.as_ref())
+            {
                 let mut output_style = detail_style.clone();
                 output_style.color = Hsla::from(if *status == ToolStatus::Error {
                     theme.colors.danger
