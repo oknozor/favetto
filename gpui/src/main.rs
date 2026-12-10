@@ -22,6 +22,7 @@ mod layout;
 mod markdown;
 mod motion;
 mod palette;
+mod quick_tasks;
 mod repos;
 mod resize;
 mod routes;

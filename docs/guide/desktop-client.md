@@ -102,6 +102,7 @@ startup seeds.
 | Shortcut | Action |
 |----------|--------|
 | `⌘K` / `Ctrl+K` | Command palette |
+| `⌘P` / `Ctrl+P` | Quick-launch a task (active repo + global tasks) |
 | `g i`, `g t`, `g a`, `g c`, `g w`, `g s` | Jump to Inbox, Tasks, Agent, Catalog, Workflows, Schedules |
 | `⌘,` / `Ctrl+,` | Settings |
 | `?` | Shortcut sheet |

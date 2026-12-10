@@ -23,19 +23,20 @@ use crate::actions::{
     ElicitationEdit, ElicitationLeft, ElicitationNext, ElicitationPrev, ElicitationRight,
     ElicitationToggle, FocusNext, FocusPrev, GoAgent, GoCatalog, GoInbox, GoSchedules, GoSettings,
     GoTasks, GoWorkflows, ListDown, ListEnd, ListHome, ListOpen, ListPageDown, ListPageUp, ListUp,
-    PaletteConfirm, PaletteDown, PaletteUp, Refresh, RepoPickerConfirm, RepoPickerDown,
-    RepoPickerUp, ScheduleDelete, ScheduleEdit, ScheduleFieldNext, ScheduleFieldPrev, ScheduleNew,
-    ScheduleSubmit, ScheduleToggleEnabled, SettingsActivate, SettingsFieldNext, SettingsFieldPrev,
-    SettingsSave, SettingsTest, TaskCancel, TaskConfirmAccept, TaskConfirmReject,
-    TaskDismissLaunch, TaskFilterNext, TaskFilterPrev, TaskRetry, TaskSearch, TextBackspace,
-    TextCopy, TextCut, TextDelete, TextDeleteWordBackward, TextDeleteWordForward, TextMoveDown,
-    TextMoveEnd, TextMoveHome, TextMoveLeft, TextMoveRight, TextMoveUp, TextMoveWordLeft,
-    TextMoveWordRight, TextNewline, TextPaste, TextSelectAll, TextSelectDown, TextSelectEnd,
-    TextSelectHome, TextSelectLeft, TextSelectRight, TextSelectUp, TextSelectWordLeft,
-    TextSelectWordRight, TogglePalette, ToggleShortcuts, WorkflowCancelRoot, WorkflowOpenInTasks,
-    WorkflowRetryInstance, WorkflowRootNext, WorkflowRootPrev,
+    PaletteConfirm, PaletteDown, PaletteUp, QuickLaunchTask, QuickTaskConfirm, QuickTaskDown,
+    QuickTaskUp, Refresh, RepoPickerConfirm, RepoPickerDown, RepoPickerUp, ScheduleDelete,
+    ScheduleEdit, ScheduleFieldNext, ScheduleFieldPrev, ScheduleNew, ScheduleSubmit,
+    ScheduleToggleEnabled, SettingsActivate, SettingsFieldNext, SettingsFieldPrev, SettingsSave,
+    SettingsTest, TaskCancel, TaskConfirmAccept, TaskConfirmReject, TaskDismissLaunch,
+    TaskFilterNext, TaskFilterPrev, TaskRetry, TaskSearch, TextBackspace, TextCopy, TextCut,
+    TextDelete, TextDeleteWordBackward, TextDeleteWordForward, TextMoveDown, TextMoveEnd,
+    TextMoveHome, TextMoveLeft, TextMoveRight, TextMoveUp, TextMoveWordLeft, TextMoveWordRight,
+    TextNewline, TextPaste, TextSelectAll, TextSelectDown, TextSelectEnd, TextSelectHome,
+    TextSelectLeft, TextSelectRight, TextSelectUp, TextSelectWordLeft, TextSelectWordRight,
+    TogglePalette, ToggleShortcuts, WorkflowCancelRoot, WorkflowOpenInTasks, WorkflowRetryInstance,
+    WorkflowRootNext, WorkflowRootPrev,
 };
-use crate::catalog::OneShotFocus;
+use crate::catalog::{CatalogStatus, OneShotFocus};
 use crate::components;
 use crate::layout::{clamp_detail_width, container_query, shortcut_sheet_layout, LayoutMode};
 use crate::palette::{CommandKind, CommandPalette};
@@ -149,6 +150,7 @@ pub struct RootView {
     repo_button_focus: FocusHandle,
     repo_picker_focus: FocusHandle,
     repo_picker_was_open: bool,
+    quick_task_focus: FocusHandle,
     settings_button_focus: FocusHandle,
     shortcuts_button_focus: FocusHandle,
     reconnect_button_focus: FocusHandle,
@@ -198,6 +200,7 @@ impl RootView {
         let palette_button_focus = cx.focus_handle().tab_index(1).tab_stop(true);
         let repo_button_focus = cx.focus_handle().tab_index(2).tab_stop(true);
         let repo_picker_focus = cx.focus_handle().tab_index(100).tab_stop(true);
+        let quick_task_focus = cx.focus_handle().tab_index(100).tab_stop(true);
         let settings_button_focus = cx.focus_handle().tab_index(3).tab_stop(true);
         let nav_focus = Route::ALL
             .iter()
@@ -232,6 +235,7 @@ impl RootView {
             repo_button_focus,
             repo_picker_focus,
             repo_picker_was_open: false,
+            quick_task_focus,
             settings_button_focus,
             shortcuts_button_focus,
             reconnect_button_focus,
@@ -263,6 +267,7 @@ impl RootView {
         self.state.update(cx, |state, cx| {
             state.cancel_task_confirm();
             state.close_repo_picker();
+            state.close_quick_tasks();
             cx.notify();
         });
         self.palette.open();
@@ -283,6 +288,7 @@ impl RootView {
             self.state.update(cx, |state, cx| {
                 state.cancel_task_confirm();
                 state.close_repo_picker();
+                state.close_quick_tasks();
                 cx.notify();
             });
             window.focus(&self.shortcuts_close_focus);
@@ -302,6 +308,7 @@ impl RootView {
             if state.active_route() == Route::Schedules {
                 state.cancel_schedule_confirm();
             }
+            state.close_quick_tasks();
             state.open_repo_picker();
             cx.notify();
         });
@@ -332,10 +339,71 @@ impl RootView {
         });
     }
 
+    /// Open the Ctrl+P quick-launch picker from any surface.
+    fn open_quick_tasks(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.palette.close();
+        self.shortcuts_open = false;
+        self.state.update(cx, |state, cx| {
+            state.cancel_task_confirm();
+            state.close_repo_picker();
+            state.open_quick_tasks();
+            cx.notify();
+        });
+        window.focus(&self.quick_task_focus);
+        cx.notify();
+    }
+
+    fn close_quick_tasks(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.state.update(cx, |state, cx| {
+            state.close_quick_tasks();
+            cx.notify();
+        });
+        window.focus(&self.root_focus);
+        cx.notify();
+    }
+
+    fn toggle_quick_tasks(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.state.read(cx).quick_tasks_open() {
+            self.close_quick_tasks(window, cx);
+        } else {
+            self.open_quick_tasks(window, cx);
+        }
+    }
+
+    fn move_quick_task(&mut self, delta: isize, cx: &mut Context<Self>) {
+        self.state.update(cx, |state, cx| {
+            state.move_quick_task_selection(delta);
+            cx.notify();
+        });
+    }
+
+    /// Enter/click: open the Catalog launch sheet for the highlighted task.
+    fn accept_quick_task(
+        &mut self,
+        index: Option<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let opened = self.state.update(cx, |state, cx| {
+            if let Some(index) = index {
+                state.select_quick_task(index);
+            }
+            let opened = state.open_highlighted_quick_task(cx);
+            cx.notify();
+            opened
+        });
+        if opened {
+            window.focus(&self.root_focus);
+        }
+        cx.notify();
+    }
+
     /// Escape closes the topmost overlay; with no overlay it clears the Tasks
     /// search, then acts as Back out of a pushed detail page (docs §1).
     fn close_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.palette.is_open() {
+        if self.state.read(cx).quick_tasks_open() {
+            self.close_quick_tasks(window, cx);
+        } else if self.palette.is_open() {
             self.close_palette(window, cx);
         } else if self.shortcuts_open {
             self.shortcuts_open = false;
@@ -1489,7 +1557,7 @@ impl RootView {
             theme,
         );
 
-        let commands = [("Command palette", "⌘K")];
+        let commands = [("Command palette", "⌘K"), ("Quick-launch a task", "⌘P")];
         let navigation: [(&'static str, &'static str); 7] =
             Route::ALL.map(|route| (route.label(), route.shortcut()));
         let anywhere = [
@@ -2028,6 +2096,253 @@ impl RootView {
             .justify_center()
             .bg(Hsla::from(theme.colors.bg).opacity(0.86))
             .key_context("Confirm")
+            .child(panel)
+    }
+
+    /// The Ctrl+P quick-launch overlay: a scoped task list with the shared fuzzy
+    /// search. Confirming opens the Catalog launch sheet for the highlighted
+    /// definition, so there is one `LaunchForm` and one submit path.
+    fn quick_task_overlay(
+        &self,
+        theme: &Theme,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let (rows, selected, status, query_empty) = {
+            let state = self.state.read(cx);
+            (
+                state.quick_task_rows(),
+                state.quick_tasks().selected(),
+                state.catalog().status().clone(),
+                state.quick_tasks().query().trim().is_empty(),
+            )
+        };
+        let focused = self.quick_task_focus.is_focused(window);
+
+        let input = div()
+            .id("quick-task-input")
+            .flex()
+            .items_center()
+            .gap(px(theme.spacing.s2))
+            .h(px(48.0))
+            .px(px(theme.spacing.s3))
+            .border_2()
+            .border_color(if focused {
+                theme.colors.accent
+            } else {
+                theme.colors.border
+            })
+            .track_focus(&self.quick_task_focus)
+            .cursor_text()
+            .on_click(cx.listener(|this, _event, window, _cx| {
+                window.focus(&this.quick_task_focus);
+            }))
+            .child(
+                div()
+                    .text_color(theme.colors.accent)
+                    .text_size(px(theme.font.base))
+                    .child("⌕"),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_size(px(theme.font.base))
+                    .child(
+                        TextElement::new(
+                            self.state.clone(),
+                            TextTarget::QuickTaskPicker,
+                            self.quick_task_focus.clone(),
+                            theme,
+                        )
+                        .placeholder("Search tasks in this repo and global…"),
+                    ),
+            )
+            .child(components::keycap(theme, "esc"));
+
+        let mut list = div().flex().flex_col().gap(px(2.0)).p(px(theme.spacing.s2));
+
+        if let CatalogStatus::Failed { message } = &status {
+            list = list.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(theme.spacing.s2))
+                    .mx(px(theme.spacing.s1))
+                    .mb(px(theme.spacing.s1))
+                    .px(px(theme.spacing.s2))
+                    .py(px(theme.spacing.s1))
+                    .rounded(px(theme.radii.r4))
+                    .bg(Hsla::from(theme.colors.danger).opacity(0.12))
+                    .text_size(px(theme.font.xs))
+                    .text_color(theme.colors.danger)
+                    .child(message.clone())
+                    .child(
+                        div()
+                            .id("quick-task-retry")
+                            .px(px(theme.spacing.s2))
+                            .py(px(2.0))
+                            .rounded(px(theme.radii.r4))
+                            .border_1()
+                            .border_color(Hsla::from(theme.colors.danger).opacity(0.5))
+                            .cursor_pointer()
+                            .text_color(theme.colors.danger)
+                            .child("Retry")
+                            .on_click(cx.listener(|this, _event, _window, cx| {
+                                this.state.update(cx, |state, cx| {
+                                    state.refresh_catalog();
+                                    cx.notify();
+                                });
+                            })),
+                    ),
+            );
+        }
+
+        if rows.is_empty() {
+            let (title, detail) = if !query_empty {
+                (
+                    "No matching tasks".to_string(),
+                    "Try a shorter name or a different term.".to_string(),
+                )
+            } else {
+                match &status {
+                    CatalogStatus::Loading => (
+                        "Loading catalog…".to_string(),
+                        "Tasks appear as soon as the daemon answers.".to_string(),
+                    ),
+                    CatalogStatus::Failed { .. } => (
+                        "The catalog failed to load".to_string(),
+                        "Retry above, or reopen the picker with Ctrl+P.".to_string(),
+                    ),
+                    CatalogStatus::Loaded => (
+                        "No tasks in this repo".to_string(),
+                        "This repo and the global catalog have no definitions.".to_string(),
+                    ),
+                }
+            };
+            list = list.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(theme.spacing.s1))
+                    .px(px(theme.spacing.s3))
+                    .py(px(theme.spacing.s4))
+                    .child(
+                        div()
+                            .text_size(px(theme.font.sm))
+                            .text_color(theme.colors.text)
+                            .child(title),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(theme.font.xs))
+                            .text_color(theme.colors.muted)
+                            .child(detail),
+                    ),
+            );
+        } else {
+            let row_elements: Vec<AnyElement> = rows
+                .into_iter()
+                .enumerate()
+                .map(|(index, row)| {
+                    let is_selected = index == selected;
+                    let glyph = crate::catalog::entry_glyph(&row.kind);
+                    let hint = row.hint;
+                    div()
+                        .id(("quick-task-row", index))
+                        .flex()
+                        .items_center()
+                        .gap(px(theme.spacing.s2))
+                        .h(px(38.0))
+                        .px(px(theme.spacing.s2))
+                        .rounded(px(theme.radii.r4))
+                        .border_2()
+                        .border_color(if is_selected {
+                            theme.colors.accent
+                        } else {
+                            theme.colors.surface
+                        })
+                        .when(is_selected, |row| {
+                            row.bg(Hsla::from(theme.colors.accent).opacity(0.12))
+                        })
+                        .when(!is_selected, |row| {
+                            row.hover(|style| style.bg(theme.colors.bg))
+                        })
+                        .cursor_pointer()
+                        .child(
+                            div()
+                                .text_color(theme.colors.accent)
+                                .text_size(px(theme.font.xs))
+                                .child(glyph),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(px(theme.font.sm))
+                                .text_color(theme.colors.text)
+                                .child(row.label),
+                        )
+                        .when_some(hint, |row, hint| {
+                            row.child(
+                                div()
+                                    .flex_shrink_0()
+                                    .text_size(px(theme.font.xs))
+                                    .text_color(theme.colors.muted)
+                                    .child(hint),
+                            )
+                        })
+                        .on_click(cx.listener(move |this, _event, window, cx| {
+                            this.accept_quick_task(Some(index), window, cx);
+                        }))
+                        .into_any_element()
+                })
+                .collect();
+            list = list.children(row_elements);
+        }
+
+        let panel = div()
+            .w(px(560.0))
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .rounded(px(theme.radii.r12))
+            .border_1()
+            .border_color(theme.colors.border)
+            .bg(theme.colors.surface)
+            .shadow_lg()
+            .child(input)
+            .child(list)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(theme.spacing.s3))
+                    .px(px(theme.spacing.s3))
+                    .py(px(theme.spacing.s2))
+                    .border_t_1()
+                    .border_color(theme.colors.border)
+                    .text_size(px(theme.font.xs))
+                    .text_color(theme.colors.muted)
+                    .child("↑↓")
+                    .child("move")
+                    .child("↵")
+                    .child("launch")
+                    .child("esc")
+                    .child("close"),
+            );
+
+        div()
+            .absolute()
+            .inset_0()
+            .flex()
+            .flex_col()
+            .items_center()
+            .pt(px(96.0))
+            .bg(Hsla::from(theme.colors.bg).opacity(0.86))
+            .key_context("QuickTaskPicker")
             .child(panel)
     }
 
@@ -2643,6 +2958,7 @@ impl Render for RootView {
             detail_prompt_active,
             detail_elicitation_active,
             agent_sessions_open,
+            quick_tasks_open,
         ) = {
             let state = self.state.read(cx);
             (
@@ -2661,6 +2977,7 @@ impl Render for RootView {
                 state.detail_prompt_active(),
                 state.detail_elicitation().is_some(),
                 state.agent_sessions_menu_open(),
+                state.quick_tasks_open(),
             )
         };
         let mut key_context = String::from("Root");
@@ -2732,6 +3049,11 @@ impl Render for RootView {
             // The form modal owns typed text and every navigation key.
             key_context.push_str(" Elicitation Search");
         }
+        if quick_tasks_open {
+            // The global quick-launch picker owns typed text; `Search` keeps
+            // the single-key route jumps from firing mid-query.
+            key_context.push_str(" QuickTaskPicker Search");
+        }
 
         // The text-editing bindings are registered last in `actions.rs`; the
         // `TextField`/`Multiline` contexts make which surface wins explicit.
@@ -2763,6 +3085,18 @@ impl Render for RootView {
                 } else {
                     this.open_palette(window, cx);
                 }
+            }))
+            .on_action(cx.listener(|this, _: &QuickLaunchTask, window, cx| {
+                this.toggle_quick_tasks(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &QuickTaskUp, _window, cx| {
+                this.move_quick_task(-1, cx);
+            }))
+            .on_action(cx.listener(|this, _: &QuickTaskDown, _window, cx| {
+                this.move_quick_task(1, cx);
+            }))
+            .on_action(cx.listener(|this, _: &QuickTaskConfirm, window, cx| {
+                this.accept_quick_task(None, window, cx);
             }))
             .on_action(cx.listener(|_this, _: &FocusNext, window, cx| {
                 window.focus_next();
@@ -3199,6 +3533,9 @@ impl Render for RootView {
             let mut root = root;
             if let Some(toast) = &toast {
                 root = root.child(self.toast_overlay(theme, toast, cx));
+            }
+            if quick_tasks_open {
+                root = root.child(self.quick_task_overlay(theme, window, cx));
             }
             if repo_picker_open {
                 root = root.child(self.repo_overlay(theme, window, cx, cx.entity()));

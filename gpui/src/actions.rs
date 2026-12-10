@@ -19,6 +19,14 @@ actions!(
     [
         /// Open or close the command palette (`⌘K` / `Ctrl+K`).
         TogglePalette,
+        /// Open or close the Ctrl+P quick-launch picker.
+        QuickLaunchTask,
+        /// Move the quick-launch picker selection up.
+        QuickTaskUp,
+        /// Move the quick-launch picker selection down.
+        QuickTaskDown,
+        /// Open the launcher for the highlighted quick-launch task.
+        QuickTaskConfirm,
         /// Move keyboard focus to the next tab stop (Tab).
         FocusNext,
         /// Move keyboard focus to the previous tab stop (Shift+Tab).
@@ -247,6 +255,18 @@ actions!(
 pub fn bindings() -> Vec<KeyBinding> {
     vec![
         KeyBinding::new("secondary-k", TogglePalette, Some("Root")),
+        // The quick-launch picker is a global overlay. It must not open on top
+        // of another modal (palette, sheet, repo picker, confirmation, ACP
+        // form, catalog launch/one-shot sheet). The picker's own `secondary-p`
+        // binding is registered later and wins while it is open, so the chord
+        // toggles it shut.
+        KeyBinding::new(
+            "secondary-p",
+            QuickLaunchTask,
+            Some(
+                "Root && !Palette && !Shortcuts && !Confirm && !RepoPicker && !Launch && !Oneshot && !Sheet && !Elicitation",
+            ),
+        ),
         // GPUI does not traverse tab stops by itself. This is the shell-wide
         // binding; the palette/sheet/settings bindings are registered later and
         // therefore win inside their modal scope.
@@ -600,6 +620,16 @@ pub fn bindings() -> Vec<KeyBinding> {
         KeyBinding::new("tab", RepoPickerDown, Some("RepoPicker")),
         KeyBinding::new("shift-tab", RepoPickerUp, Some("RepoPicker")),
         KeyBinding::new("enter", RepoPickerConfirm, Some("RepoPicker")),
+        // The Ctrl+P quick-launch picker owns the keyboard while it is open.
+        // These are registered after the generic list bindings so Enter and
+        // the arrows win inside the overlay; the second `secondary-p` binding
+        // makes the chord toggle the picker shut.
+        KeyBinding::new("up", QuickTaskUp, Some("QuickTaskPicker")),
+        KeyBinding::new("down", QuickTaskDown, Some("QuickTaskPicker")),
+        KeyBinding::new("tab", QuickTaskDown, Some("QuickTaskPicker")),
+        KeyBinding::new("shift-tab", QuickTaskUp, Some("QuickTaskPicker")),
+        KeyBinding::new("enter", QuickTaskConfirm, Some("QuickTaskPicker")),
+        KeyBinding::new("secondary-p", QuickLaunchTask, Some("QuickTaskPicker")),
         // Detail follow-up composer. The composer is always visible; the
         // prompt-scoped bindings are registered last so they win over list
         // navigation and generic Enter while it owns the keyboard.
@@ -828,6 +858,95 @@ mod tests {
                 "{action} must be reachable outside the palette"
             );
         }
+    }
+
+    #[test]
+    fn quick_task_shortcuts_are_scoped_to_the_picker() {
+        for (action, key) in [
+            ("QuickTaskUp", "up"),
+            ("QuickTaskDown", "down"),
+            ("QuickTaskConfirm", "enter"),
+        ] {
+            let matches: Vec<_> = bindings()
+                .into_iter()
+                .filter(|binding| {
+                    binding.action().name().ends_with(action)
+                        && binding
+                            .keystrokes()
+                            .iter()
+                            .any(|stroke| stroke.key() == key)
+                })
+                .collect();
+            assert_eq!(matches.len(), 1, "{action} must have one binding");
+            assert!(
+                matches[0]
+                    .predicate()
+                    .is_some_and(|predicate| predicate.to_string().contains("QuickTaskPicker")),
+                "{action} must only fire while the quick picker is open"
+            );
+        }
+
+        // `secondary-p` opens the picker from any surface but not on top of a
+        // modal, and a second binding toggles it shut while it owns the
+        // keyboard.
+        let opens: Vec<_> = bindings()
+            .into_iter()
+            .filter(|binding| {
+                binding.action().name().ends_with("QuickLaunchTask")
+                    && binding
+                        .keystrokes()
+                        .iter()
+                        .any(|stroke| stroke.key() == "p")
+            })
+            .collect();
+        assert_eq!(opens.len(), 2, "open and toggle bindings");
+        let root = opens
+            .iter()
+            .find(|binding| {
+                binding
+                    .predicate()
+                    .is_some_and(|predicate| predicate.to_string().contains("Root"))
+            })
+            .expect("the root binding");
+        let predicate = root.predicate().expect("root predicate").to_string();
+        for context in [
+            "!Palette",
+            "!Shortcuts",
+            "!Confirm",
+            "!RepoPicker",
+            "!Launch",
+            "!Oneshot",
+            "!Sheet",
+            "!Elicitation",
+        ] {
+            assert!(
+                predicate.contains(context),
+                "the root quick-launch binding must exclude {context}"
+            );
+        }
+        assert!(opens.iter().any(|binding| binding
+            .predicate()
+            .is_some_and(|predicate| predicate.to_string().contains("QuickTaskPicker"))));
+
+        // Registered after the generic list bindings so Enter and the arrows
+        // win inside the picker.
+        let order: Vec<_> = bindings()
+            .iter()
+            .filter(|binding| binding.keystrokes().iter().any(|key| key.key() == "enter"))
+            .map(|binding| {
+                binding
+                    .action()
+                    .name()
+                    .rsplit("::")
+                    .next()
+                    .unwrap_or_default()
+                    .to_string()
+            })
+            .collect();
+        let list_open = order.iter().position(|name| name == "ListOpen");
+        let confirm = order.iter().position(|name| name == "QuickTaskConfirm");
+        assert!(list_open.is_some() && confirm.is_some());
+        assert!(confirm > list_open);
     }
 
     #[test]

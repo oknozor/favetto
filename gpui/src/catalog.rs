@@ -58,7 +58,7 @@ pub struct CatalogEntryView {
 }
 
 impl CatalogEntryView {
-    fn new(entry: &CatalogEntry) -> Self {
+    pub(crate) fn new(entry: &CatalogEntry) -> Self {
         let (namespace, path) = split_name(&entry.name, entry.repo.as_deref());
         let folder = path
             .rsplit_once('/')
@@ -1168,7 +1168,7 @@ fn split_name(name: &str, repo: Option<&str>) -> (String, String) {
     ("global".to_string(), name.to_string())
 }
 
-fn namespace_label(namespace: &str) -> String {
+pub(crate) fn namespace_label(namespace: &str) -> String {
     if namespace == "global" {
         "Global".to_string()
     } else {
