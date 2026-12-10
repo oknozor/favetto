@@ -169,11 +169,17 @@ conversation on wide windows and shown as an overlay drawer on narrow ones. It
 opens by default on wide layouts; **Sessions** (`s`) and **Hide sessions** show
 and hide it, and the choice survives route changes for the client session. The
 panel lists live/retained sessions under **Live** first, then durable Favetto
-history newest first under **History**, without showing the raw session id. A
-row shows the agent/title, lifecycle (`running`, `awaiting input`, `ended`,
-`loading`, `failed` or `cannot load`), cwd, any linked task and the durable
-record's updated-time hint; the current session is marked and cannot be
-selected. Choosing a live row sends `agents.attach`, choosing an ended loadable
+history newest first under **History**, without showing the raw session id. An
+always-visible title filter sits beneath the panel header: `/` focuses it while
+the panel is focused (a click works too), and typed text narrows both groups by
+a case-insensitive literal substring of the displayed title, including the
+`agent · repo` fallback. It never matches ids, cwd, task names or transcripts,
+and an empty or whitespace-only query shows every row in its existing order.
+The headings count only the visible rows, an empty group disappears, and a
+zero-match query names the query with a **Clear search** action. A row shows
+the agent/title, lifecycle (`running`, `awaiting input`, `ended`, `loading`,
+`failed` or `cannot load`), cwd, any linked task and the durable record's
+updated-time hint; the current session is marked and cannot be selected. Choosing a live row sends `agents.attach`, choosing an ended loadable
 row sends `agents.load`, and failed or unsupported rows explain why they are
 disabled. A row that is still `loading` stays non-selectable but shows a neutral
 spinner hint instead of an error, and while a restore is in flight the
@@ -186,10 +192,14 @@ draft. History refreshes when the panel is shown, on `r`, and after a start,
 close, exit or finished load; the previous rows stay visible while the new read
 is in flight, and a failed read offers **Retry** inline. Drag the panel divider
 to resize it; the width is clamped so the conversation stays usable and the
-navigation rail is never covered. While the panel or one of its rows has focus,
-`↑`/`↓`, `Home`/`End`, `PageUp`/`PageDown` move the highlight and `Enter` opens the
-row. `Esc` dismisses the narrow drawer but never hides the docked panel; `n`, `i`
-and `x` keep their usual meaning while the panel is visible but unfocused.
+navigation rail is never covered. While the panel, one of its rows, or the title
+filter has focus, `↑`/`↓`, `Home`/`End`, `PageUp`/`PageDown` move the highlight
+and `Enter` opens the row. Clicking a row keeps the filter visible but hands the
+keyboard back to the list. The query survives a history refresh while the panel
+stays open and is cleared when the panel is closed, so reopening never starts
+filtered. `Esc` clears a non-empty query first; only then does it dismiss the
+narrow drawer, and it never hides the docked panel. `n`, `i` and `x` keep their
+usual meaning while the panel is visible but unfocused.
 
 A finished run's detail header also offers **Delete run**, which permanently
 removes the run, its recorded attempts and its dependency edges after a

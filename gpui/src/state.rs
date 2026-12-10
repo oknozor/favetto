@@ -3480,14 +3480,49 @@ impl ClientState {
         &self.standalone.session_menu
     }
 
-    /// The merged live + durable-history rows shown by the panel.
+    /// The merged live + durable-history rows shown by the panel, narrowed by
+    /// the title filter when one is set.
     pub fn agent_session_rows(&self) -> Vec<SessionMenuRow> {
-        session_menu::merge_rows(
+        let rows = session_menu::merge_rows(
             &self.sessions,
             &self.standalone.session_menu.history,
             &self.tasks,
             self.standalone.session_id.as_deref(),
-        )
+        );
+        session_menu::filter_rows(rows, self.standalone.session_menu.search_query())
+    }
+
+    /// Whether typed characters currently go to the panel's title filter.
+    pub fn agent_session_search_active(&self) -> bool {
+        self.standalone.session_menu.is_search_active()
+    }
+
+    /// `/` on the focused panel: take typed characters from the composer and
+    /// land the highlight on the first selectable visible row.
+    pub fn focus_agent_session_search(&mut self) {
+        if !self.standalone.session_menu.is_open() {
+            return;
+        }
+        self.blur_detail_prompt();
+        self.standalone.session_menu.activate_search();
+        let rows = self.agent_session_rows();
+        self.standalone.session_menu.after_search_edit(&rows);
+    }
+
+    /// Leave the filter without clearing it, so list shortcuts work again.
+    pub fn deactivate_agent_session_search(&mut self) {
+        self.standalone.session_menu.deactivate_search();
+    }
+
+    /// Clear the panel's title filter. Returns whether anything changed so
+    /// `Esc` only closes the drawer when the field is already empty.
+    pub fn clear_agent_session_search(&mut self) -> bool {
+        let changed = self.standalone.session_menu.clear_search();
+        if changed {
+            let rows = self.agent_session_rows();
+            self.standalone.session_menu.ensure_highlight(&rows);
+        }
+        changed
     }
 
     /// Whether the conversation surface should show the session restore loader.
@@ -3611,6 +3646,9 @@ impl ClientState {
             }
             return;
         }
+        // Keep the visible filter but hand the keyboard back to the list, as
+        // the Tasks surface does after a row click/Enter.
+        self.standalone.session_menu.deactivate_search();
         if self.runtime.is_none() {
             self.standalone.switch_error =
                 Some("The transport is not running, so the session was not opened.".to_string());
@@ -4537,7 +4575,10 @@ impl ClientState {
                 Some(SettingsFocus::DaemonRaw) => Some(TextTarget::SettingsDaemonRaw),
                 _ => None,
             },
-            Route::Inbox | Route::Workflows | Route::Agent => None,
+            Route::Agent => (self.standalone.session_menu.is_open()
+                && self.standalone.session_menu.is_search_active())
+            .then_some(TextTarget::AgentSessionSearch),
+            Route::Inbox | Route::Workflows => None,
         }
     }
 
@@ -4562,6 +4603,7 @@ impl ClientState {
             TextTarget::RepoPicker => Some(self.repo_picker.input()),
             TextTarget::QuickTaskPicker => Some(self.quick_tasks.input()),
             TextTarget::TasksSearch => Some(&self.tasks_query),
+            TextTarget::AgentSessionSearch => Some(self.standalone.session_menu.search_input()),
             TextTarget::CatalogSearch => Some(self.catalog.search_input()),
             TextTarget::CatalogLaunchVar(_) | TextTarget::CatalogLaunchModel => {
                 self.catalog.launch_text_input(target)
@@ -4595,6 +4637,7 @@ impl ClientState {
             TextTarget::RepoPicker => Some(self.repo_picker.input_mut()),
             TextTarget::QuickTaskPicker => Some(self.quick_tasks.input_mut()),
             TextTarget::TasksSearch => Some(&mut self.tasks_query),
+            TextTarget::AgentSessionSearch => Some(self.standalone.session_menu.search_input_mut()),
             TextTarget::CatalogSearch => Some(self.catalog.search_input_mut()),
             TextTarget::CatalogLaunchVar(_) | TextTarget::CatalogLaunchModel => {
                 self.catalog.launch_text_input_mut(target)
@@ -4629,6 +4672,7 @@ impl ClientState {
         match target {
             TextTarget::Palette | TextTarget::RepoPicker | TextTarget::QuickTaskPicker => {}
             TextTarget::TasksSearch => self.activate_tasks_search(),
+            TextTarget::AgentSessionSearch => self.focus_agent_session_search(),
             TextTarget::CatalogSearch => self.activate_catalog_search(),
             TextTarget::CatalogLaunchVar(index) => self.focus_catalog_field(index),
             TextTarget::CatalogLaunchModel => self.focus_catalog_model(),
@@ -4675,6 +4719,10 @@ impl ClientState {
                     .after_edit(self.catalog.entries(), self.active_repo.as_deref());
             }
             TextTarget::TasksSearch => self.tasks_selected_index = 0,
+            TextTarget::AgentSessionSearch => {
+                let rows = self.agent_session_rows();
+                self.standalone.session_menu.after_search_edit(&rows);
+            }
             TextTarget::CatalogSearch => {
                 if let Some(name) = self.catalog.after_search_edit() {
                     self.load_catalog_preview(&name);
@@ -5707,6 +5755,8 @@ impl ClientState {
         if !self.detail_prompt_enabled() {
             return;
         }
+        // Only one field owns text at a time; the panel keeps its filter.
+        self.deactivate_agent_session_search();
         self.clear_read_only_selection();
         if self.active_route != Route::Agent {
             if let Some(detail) = self.detail.as_mut() {
@@ -6917,6 +6967,20 @@ mod tests {
         }
     }
 
+    fn titled_history(
+        id: &str,
+        title: &str,
+        state: favetto_wire::model::AgentSessionState,
+        loadable: bool,
+    ) -> favetto_wire::model::AgentSessionHistoryEntry {
+        favetto_wire::model::AgentSessionHistoryEntry {
+            title: Some(title.to_string()),
+            state,
+            loadable,
+            ..menu_history(id)
+        }
+    }
+
     #[gpui::test]
     fn explicit_session_selection_emits_only_attach_or_load(cx: &mut gpui::TestAppContext) {
         let (runtime, commands) = Runtime::test_handle();
@@ -6996,6 +7060,163 @@ mod tests {
             !state.agent_session_restoring(),
             "the loader disappears as soon as the session is ready"
         );
+    }
+
+    #[test]
+    fn agent_session_rows_apply_the_title_filter_to_live_and_history() {
+        let mut state = test_state();
+        state.sessions = vec![menu_session("ses_live", true)];
+        state.standalone.session_menu.set_history(vec![
+            titled_history(
+                "ses_live",
+                "Release the Agent panel",
+                favetto_wire::model::AgentSessionState::Active,
+                true,
+            ),
+            titled_history(
+                "ses_past",
+                "Release notes cleanup",
+                favetto_wire::model::AgentSessionState::Ended,
+                true,
+            ),
+            titled_history(
+                "ses_other",
+                "Unrelated session",
+                favetto_wire::model::AgentSessionState::Ended,
+                true,
+            ),
+        ]);
+
+        let all = state.agent_session_rows();
+        assert_eq!(all.len(), 3);
+
+        state
+            .standalone
+            .session_menu
+            .search_input_mut()
+            .set_value("  RELEASE ".to_string());
+        let ids: Vec<_> = state
+            .agent_session_rows()
+            .into_iter()
+            .map(|row| row.id)
+            .collect();
+        assert_eq!(ids, ["ses_live", "ses_past"]);
+    }
+
+    #[gpui::test]
+    fn a_filtered_out_agent_session_cannot_be_opened(cx: &mut gpui::TestAppContext) {
+        let (runtime, commands) = Runtime::test_handle();
+        let state = cx.update(|cx| {
+            cx.new(|_cx| {
+                let mut state = test_state();
+                state.runtime = Some(runtime);
+                state
+            })
+        });
+
+        state.update(cx, |state, cx| {
+            state.active_route = Route::Agent;
+            state.sessions = vec![menu_session("ses_live", true)];
+            state.standalone.session_menu.set_history(vec![
+                titled_history(
+                    "ses_live",
+                    "Live reference",
+                    favetto_wire::model::AgentSessionState::Active,
+                    true,
+                ),
+                titled_history(
+                    "ses_past",
+                    "Past reference",
+                    favetto_wire::model::AgentSessionState::Ended,
+                    true,
+                ),
+            ]);
+            state.standalone.session_menu.set_open(true);
+            state.focus_agent_session_search();
+            state
+                .standalone
+                .session_menu
+                .search_input_mut()
+                .set_value("live".to_string());
+
+            state.choose_agent_session("ses_past", cx);
+            assert!(
+                commands.try_recv().is_err(),
+                "a filtered-out id cannot be chosen by index or id"
+            );
+
+            state
+                .standalone
+                .session_menu
+                .search_input_mut()
+                .set_value("nothing matches".to_string());
+            state.open_highlighted_agent_session(cx);
+            assert!(
+                commands.try_recv().is_err(),
+                "Enter cannot open a row the filter hides"
+            );
+        });
+    }
+
+    #[test]
+    fn the_agent_search_and_composer_take_the_keyboard_from_each_other() {
+        let mut state = test_state();
+        state.active_route = Route::Agent;
+        state.standalone.session_menu.set_open(true);
+        state.standalone.session_id = Some("ses_live".to_string());
+        state.standalone.conversation = Conversation::for_session("ses_live".to_string());
+        state.standalone.conversation.prompt_focused = true;
+        assert!(state.detail_prompt_active());
+
+        state.focus_agent_session_search();
+        assert!(state.agent_session_search_active());
+        assert!(!state.standalone.conversation.prompt_focused);
+        assert_eq!(
+            state.active_text_target(),
+            Some(TextTarget::AgentSessionSearch)
+        );
+
+        state.focus_detail_prompt();
+        assert!(!state.agent_session_search_active());
+        assert!(state.standalone.conversation.prompt_focused);
+        assert_eq!(state.active_text_target(), Some(TextTarget::DetailPrompt));
+    }
+
+    #[test]
+    fn editing_the_agent_search_moves_the_highlight_to_the_first_selectable_visible_row() {
+        let mut state = test_state();
+        state.active_route = Route::Agent;
+        state.standalone.session_menu.set_open(true);
+        state.standalone.session_menu.activate_search();
+        state.standalone.session_menu.set_history(vec![
+            titled_history(
+                "ses_current",
+                "ses current",
+                favetto_wire::model::AgentSessionState::Ended,
+                true,
+            ),
+            titled_history(
+                "ses_failed",
+                "ses failed",
+                favetto_wire::model::AgentSessionState::Failed,
+                false,
+            ),
+            titled_history(
+                "ses_past",
+                "ses past",
+                favetto_wire::model::AgentSessionState::Ended,
+                true,
+            ),
+        ]);
+        state.standalone.session_id = Some("ses_current".to_string());
+        state
+            .standalone
+            .session_menu
+            .search_input_mut()
+            .set_value("ses".to_string());
+
+        state.after_text_edit(TextTarget::AgentSessionSearch);
+        assert_eq!(state.agent_session_menu().highlighted(), 2);
     }
 
     #[gpui::test]

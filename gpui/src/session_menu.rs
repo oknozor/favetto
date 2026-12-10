@@ -14,6 +14,7 @@ use favetto_wire::model::{
 use favetto_wire::Timestamp;
 
 use crate::inbox::elapsed_since;
+use crate::text_input::TextInput;
 
 /// The lifecycle label shown for one menu row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -312,6 +313,23 @@ pub fn merge_rows(
     rows
 }
 
+/// Narrow the merged rows to a literal, case-insensitive title substring.
+///
+/// The match runs against [`SessionMenuRow::display_title`], so a row with no
+/// agent-reported title stays searchable by the same fallback it renders.
+/// Whitespace-only queries keep every row, and the input order/grouping is
+/// preserved exactly.
+pub fn filter_rows(rows: Vec<SessionMenuRow>, query: &str) -> Vec<SessionMenuRow> {
+    let query = query.trim();
+    if query.is_empty() {
+        return rows;
+    }
+    let needle = query.to_lowercase();
+    rows.into_iter()
+        .filter(|row| row.display_title().to_lowercase().contains(&needle))
+        .collect()
+}
+
 /// The persistent Agent session history panel state.
 ///
 /// `open` is the user's remembered choice for this client session. The view
@@ -328,6 +346,10 @@ pub struct SessionMenu {
     pub history_loading: bool,
     /// The last history failure, shown inline.
     pub history_error: Option<String>,
+    /// The literal title filter.
+    search: TextInput,
+    /// Whether typed characters currently go to the search field.
+    search_active: bool,
 }
 
 impl Default for SessionMenu {
@@ -341,6 +363,8 @@ impl Default for SessionMenu {
             history: Vec::new(),
             history_loading: false,
             history_error: None,
+            search: TextInput::default(),
+            search_active: false,
         }
     }
 }
@@ -352,8 +376,61 @@ impl SessionMenu {
     }
 
     /// Set the user's remembered visibility without touching the live session.
+    ///
+    /// Closing also clears the filter, so reopening never starts on a stale
+    /// query.
     pub fn set_open(&mut self, open: bool) {
         self.open = open;
+        if !open {
+            self.clear_search();
+        }
+    }
+
+    /// The current title filter.
+    pub fn search_query(&self) -> &str {
+        self.search.value()
+    }
+
+    /// The filter's shared text buffer.
+    pub fn search_input(&self) -> &TextInput {
+        &self.search
+    }
+
+    /// Mutable access for the shared text element.
+    pub fn search_input_mut(&mut self) -> &mut TextInput {
+        &mut self.search
+    }
+
+    /// Whether typed characters go to the search field.
+    pub fn is_search_active(&self) -> bool {
+        self.search_active
+    }
+
+    /// Route typed characters to the filter without clearing it.
+    pub fn activate_search(&mut self) {
+        self.search_active = true;
+    }
+
+    /// Leave search mode but keep the query and its visible filter.
+    pub fn deactivate_search(&mut self) {
+        self.search_active = false;
+    }
+
+    /// Clear the query and leave search mode. Returns whether anything changed,
+    /// so `Esc` only falls through when the field is already empty.
+    pub fn clear_search(&mut self) -> bool {
+        let changed = self.search_active || !self.search.is_empty();
+        self.search_active = false;
+        self.search.set_value(String::new());
+        changed
+    }
+
+    /// After an edit, put the highlight on the first selectable visible row.
+    pub fn after_search_edit(&mut self, rows: &[SessionMenuRow]) {
+        self.highlighted = rows
+            .iter()
+            .position(SessionMenuRow::selectable)
+            .unwrap_or(0);
     }
 
     /// The highlighted row index.
@@ -369,7 +446,7 @@ impl SessionMenu {
 
     /// Close the panel without changing the conversation.
     pub fn close(&mut self) {
-        self.open = false;
+        self.set_open(false);
     }
 
     /// Begin a history read while keeping any previous rows visible.
@@ -736,5 +813,139 @@ mod tests {
         assert!(rows[0].current);
         assert!(!rows[0].selectable());
         assert_eq!(rows[0].action, SessionMenuAction::Load);
+    }
+
+    fn titled_history(id: &str, title: Option<&str>) -> AgentSessionHistoryEntry {
+        history(id, AgentSessionState::Ended, true, title, None)
+    }
+
+    fn titles(rows: &[SessionMenuRow]) -> Vec<&str> {
+        rows.iter().map(|row| row.id.as_str()).collect()
+    }
+
+    #[test]
+    fn filtering_is_a_case_insensitive_literal_title_substring() {
+        let live = vec![session("live-a", true, None)];
+        let history = vec![
+            titled_history("live-a", Some("Refactor the Agent panel")),
+            titled_history("past-b", Some("Release notes")),
+            titled_history("past-c", Some("agent cleanup")),
+        ];
+        let rows = merge_rows(&live, &history, &[], None);
+
+        let matches = filter_rows(rows.clone(), "AGENT");
+        assert_eq!(titles(&matches), ["live-a", "past-c"]);
+        assert_eq!(matches[0].group, SessionMenuGroup::Live);
+        assert_eq!(matches[1].group, SessionMenuGroup::History);
+        assert_eq!(
+            titles(&filter_rows(rows.clone(), "elease no")),
+            ["past-b"],
+            "matching runs anywhere inside the title"
+        );
+        assert!(
+            filter_rows(rows, "ep").is_empty(),
+            "a non-contiguous subsequence is not a literal match"
+        );
+    }
+
+    #[test]
+    fn filtering_matches_the_fallback_title_but_not_ids_or_paths() {
+        let history = vec![titled_history("past-c", None)];
+        let rows = merge_rows(&[], &history, &[], None);
+        assert_eq!(rows[0].display_title(), "opencode · past-c");
+
+        assert_eq!(
+            titles(&filter_rows(rows.clone(), "PAST-C")),
+            ["past-c"],
+            "the rendered fallback stays searchable"
+        );
+        assert!(
+            filter_rows(rows.clone(), "/code/past-c").is_empty(),
+            "the cwd is not a search field"
+        );
+        assert!(
+            filter_rows(rows, "opencode · past-c").len() == 1,
+            "the fallback is matched as one literal string"
+        );
+    }
+
+    #[test]
+    fn empty_and_whitespace_queries_keep_every_row_in_order() {
+        let live = vec![session("live-a", true, None)];
+        let history = vec![
+            titled_history("past-b", Some("Second")),
+            titled_history("past-c", Some("Third")),
+        ];
+        let rows = merge_rows(&live, &history, &[], None);
+        assert_eq!(
+            titles(&filter_rows(rows.clone(), "")),
+            ["live-a", "past-b", "past-c"]
+        );
+        assert_eq!(
+            titles(&filter_rows(rows, "  \t ")),
+            ["live-a", "past-b", "past-c"]
+        );
+    }
+
+    #[test]
+    fn a_query_with_no_matches_yields_an_empty_list() {
+        let history = vec![titled_history("past-b", Some("Release notes"))];
+        let rows = merge_rows(&[], &history, &[], None);
+        assert!(filter_rows(rows, "nothing here").is_empty());
+    }
+
+    #[test]
+    fn the_query_survives_a_history_refresh_and_clears_when_reopened() {
+        let mut menu = SessionMenu::default();
+        menu.open();
+        menu.activate_search();
+        menu.search_input_mut().set_value("release".to_string());
+
+        menu.set_history(vec![titled_history("past-b", Some("Release notes"))]);
+        assert_eq!(menu.search_query(), "release");
+        assert!(menu.is_search_active());
+        assert!(!menu.history_loading);
+
+        assert!(menu.clear_search(), "a query was present");
+        assert_eq!(menu.search_query(), "");
+        assert!(!menu.is_search_active());
+        assert!(!menu.clear_search(), "a second clear changes nothing");
+
+        menu.search_input_mut().set_value("release".to_string());
+        menu.close();
+        assert_eq!(menu.search_query(), "", "closing clears the filter");
+        menu.open();
+        assert_eq!(menu.search_query(), "", "reopening never starts filtered");
+    }
+
+    #[test]
+    fn after_an_edit_the_highlight_moves_to_the_first_selectable_visible_row() {
+        let history = vec![
+            history(
+                "current",
+                AgentSessionState::Ended,
+                true,
+                Some("Alpha current"),
+                None,
+            ),
+            history(
+                "failed",
+                AgentSessionState::Failed,
+                false,
+                Some("Alpha failed"),
+                None,
+            ),
+            history(
+                "past",
+                AgentSessionState::Ended,
+                true,
+                Some("Alpha past"),
+                None,
+            ),
+        ];
+        let rows = merge_rows(&[], &history, &[], Some("current"));
+        let mut menu = SessionMenu::default();
+        menu.after_search_edit(&rows);
+        assert_eq!(menu.highlighted(), 2);
     }
 }

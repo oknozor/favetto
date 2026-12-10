@@ -78,18 +78,24 @@ windows, open by default, and drawn over it on narrow ones. `s` or the
 **Sessions**/**Hide sessions** button toggles it, and the choice survives route
 changes. Live `agents.list` rows come first under **Live**, durable
 `agents.history` rows follow newest first under **History**, counts are shown in
-the headings, and the current session is marked. A row shows its title or a
-fallback, lifecycle, agent, cwd, linked task and updated-time hint; a live row
-attaches with `agents.attach`; an ended loadable row restores with
-`agents.load`; failed or unsupported rows are disabled with their reason.
-Switching never starts, closes or replaces a session, and the panel stays open —
-only `n` starts a new one — while a bounded per-session cache keeps each visited
-feed, activity and composer draft. History refreshes on first show, on `r`, and
-after start/close/exit; the divider drag is clamped so neither the conversation
-nor the navigation rail is squeezed. `↑`/`↓`, `Home`/`End`, `PageUp`/`PageDown`
-and `Enter` act on the panel only while it has focus, `Esc` dismisses only the
-narrow drawer, and `n`/`i`/`x` keep working while the panel is visible but
-unfocused. With `repo: global` active the surface asks you to select a
+the headings, and the current session is marked. An always-visible title filter
+under the header narrows both groups: `/` (or a click) focuses it, matching is a
+case-insensitive literal substring of the displayed title (including the
+agent/repo fallback), and ids, cwd, tasks and transcripts are not searched. The
+headings count the visible rows, empty groups disappear, and a zero-match query
+names the query with **Clear search**. A row shows its title or a fallback,
+lifecycle, agent, cwd, linked task and updated-time hint; a live row attaches
+with `agents.attach`; an ended loadable row restores with `agents.load`; failed
+or unsupported rows are disabled with their reason. Switching never starts,
+closes or replaces a session, and the panel stays open — only `n` starts a new
+one — while a bounded per-session cache keeps each visited feed, activity and
+composer draft. History refreshes on first show, on `r`, and after
+start/close/exit; the query survives those refreshes and is cleared when the
+panel closes. The divider drag is clamped so neither the conversation nor the
+navigation rail is squeezed. `↑`/`↓`, `Home`/`End`, `PageUp`/`PageDown` and
+`Enter` act on the panel (or its active filter) while either has focus, `Esc`
+clears the query before dismissing only the narrow drawer, and `n`/`i`/`x` keep
+working while the panel is visible but unfocused. With `repo: global` active the surface asks you to select a
 repository first. Model, thinking level
 and build/plan mode come from the agent's advertised session options rather than
 a hardcoded selector. Clicking one opens a list of every advertised value

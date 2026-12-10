@@ -16,25 +16,25 @@ use gpui::{
 };
 
 use crate::actions::{
-    self, AgentClose, AgentInterrupt, AgentNewSession, AgentSessions, CatalogChoiceNext,
-    CatalogChoicePrev, CatalogFieldNext, CatalogFieldPrev, CatalogLaunchSubmit, CatalogNewOneshot,
-    CatalogSearch, CatalogToggleFolder, CloseOverlay, DetailPromptComplete, DetailPromptNext,
-    DetailPromptPrev, DetailPromptSend, ElicitationCancel, ElicitationConfirm, ElicitationDecline,
-    ElicitationEdit, ElicitationLeft, ElicitationNext, ElicitationPrev, ElicitationRight,
-    ElicitationToggle, FocusNext, FocusPrev, GoAgent, GoCatalog, GoInbox, GoSchedules, GoSettings,
-    GoTasks, GoWorkflows, ListDown, ListEnd, ListHome, ListOpen, ListPageDown, ListPageUp, ListUp,
-    PaletteConfirm, PaletteDown, PaletteUp, QuickLaunchTask, QuickTaskConfirm, QuickTaskDown,
-    QuickTaskUp, Refresh, RepoPickerConfirm, RepoPickerDown, RepoPickerUp, ScheduleDelete,
-    ScheduleEdit, ScheduleFieldNext, ScheduleFieldPrev, ScheduleNew, ScheduleSubmit,
-    ScheduleToggleEnabled, SettingsActivate, SettingsFieldNext, SettingsFieldPrev, SettingsSave,
-    SettingsTest, TaskCancel, TaskConfirmAccept, TaskConfirmReject, TaskDismissLaunch,
-    TaskFilterNext, TaskFilterPrev, TaskRetry, TaskSearch, TextBackspace, TextCopy, TextCut,
-    TextDelete, TextDeleteWordBackward, TextDeleteWordForward, TextMoveDown, TextMoveEnd,
-    TextMoveHome, TextMoveLeft, TextMoveRight, TextMoveUp, TextMoveWordLeft, TextMoveWordRight,
-    TextNewline, TextPaste, TextSelectAll, TextSelectDown, TextSelectEnd, TextSelectHome,
-    TextSelectLeft, TextSelectRight, TextSelectUp, TextSelectWordLeft, TextSelectWordRight,
-    TogglePalette, ToggleShortcuts, WorkflowCancelRoot, WorkflowOpenInTasks, WorkflowRetryInstance,
-    WorkflowRootNext, WorkflowRootPrev,
+    self, AgentClose, AgentInterrupt, AgentNewSession, AgentSessionSearch, AgentSessions,
+    CatalogChoiceNext, CatalogChoicePrev, CatalogFieldNext, CatalogFieldPrev, CatalogLaunchSubmit,
+    CatalogNewOneshot, CatalogSearch, CatalogToggleFolder, CloseOverlay, DetailPromptComplete,
+    DetailPromptNext, DetailPromptPrev, DetailPromptSend, ElicitationCancel, ElicitationConfirm,
+    ElicitationDecline, ElicitationEdit, ElicitationLeft, ElicitationNext, ElicitationPrev,
+    ElicitationRight, ElicitationToggle, FocusNext, FocusPrev, GoAgent, GoCatalog, GoInbox,
+    GoSchedules, GoSettings, GoTasks, GoWorkflows, ListDown, ListEnd, ListHome, ListOpen,
+    ListPageDown, ListPageUp, ListUp, PaletteConfirm, PaletteDown, PaletteUp, QuickLaunchTask,
+    QuickTaskConfirm, QuickTaskDown, QuickTaskUp, Refresh, RepoPickerConfirm, RepoPickerDown,
+    RepoPickerUp, ScheduleDelete, ScheduleEdit, ScheduleFieldNext, ScheduleFieldPrev, ScheduleNew,
+    ScheduleSubmit, ScheduleToggleEnabled, SettingsActivate, SettingsFieldNext, SettingsFieldPrev,
+    SettingsSave, SettingsTest, TaskCancel, TaskConfirmAccept, TaskConfirmReject,
+    TaskDismissLaunch, TaskFilterNext, TaskFilterPrev, TaskRetry, TaskSearch, TextBackspace,
+    TextCopy, TextCut, TextDelete, TextDeleteWordBackward, TextDeleteWordForward, TextMoveDown,
+    TextMoveEnd, TextMoveHome, TextMoveLeft, TextMoveRight, TextMoveUp, TextMoveWordLeft,
+    TextMoveWordRight, TextNewline, TextPaste, TextSelectAll, TextSelectDown, TextSelectEnd,
+    TextSelectHome, TextSelectLeft, TextSelectRight, TextSelectUp, TextSelectWordLeft,
+    TextSelectWordRight, TogglePalette, ToggleShortcuts, WorkflowCancelRoot, WorkflowOpenInTasks,
+    WorkflowRetryInstance, WorkflowRootNext, WorkflowRootPrev,
 };
 use crate::catalog::{CatalogStatus, OneShotFocus};
 use crate::components;
@@ -534,7 +534,8 @@ impl RootView {
         let route = self.state.read(cx).active_route();
         let session_panel_active = route == Route::Agent
             && self.state.read(cx).agent_sessions_menu_open()
-            && self.views.agent.read(cx).session_panel_focused(window, cx);
+            && (self.state.read(cx).agent_session_search_active()
+                || self.views.agent.read(cx).session_panel_focused(window, cx));
         match route {
             Route::Inbox => self.state.update(cx, |state, cx| {
                 state.move_inbox_selection(delta);
@@ -593,7 +594,8 @@ impl RootView {
         let route = self.state.read(cx).active_route();
         if route == Route::Agent {
             let panel_active = self.state.read(cx).agent_sessions_menu_open()
-                && self.views.agent.read(cx).session_panel_focused(window, cx);
+                && (self.state.read(cx).agent_session_search_active()
+                    || self.views.agent.read(cx).session_panel_focused(window, cx));
             if panel_active {
                 self.state.update(cx, |state, cx| {
                     match jump {
@@ -650,7 +652,8 @@ impl RootView {
         // whenever the panel or one of its rows owns focus.
         if route == Route::Agent
             && self.state.read(cx).agent_sessions_menu_open()
-            && self.views.agent.read(cx).session_panel_focused(window, cx)
+            && (self.state.read(cx).agent_session_search_active()
+                || self.views.agent.read(cx).session_panel_focused(window, cx))
         {
             self.state.update(cx, |state, cx| {
                 state.open_highlighted_agent_session(cx);
@@ -674,7 +677,8 @@ impl RootView {
             }),
             Route::Agent => {
                 let panel_active = self.state.read(cx).agent_sessions_menu_open()
-                    && self.views.agent.read(cx).session_panel_focused(window, cx);
+                    && (self.state.read(cx).agent_session_search_active()
+                        || self.views.agent.read(cx).session_panel_focused(window, cx));
                 self.state.update(cx, |state, cx| {
                     if panel_active {
                         state.open_highlighted_agent_session(cx);
@@ -1718,6 +1722,7 @@ impl RootView {
         let agent = [
             ("New session", "n"),
             ("Switch live / history session", "s"),
+            ("Search session titles", "/"),
             ("Interrupt the turn", "i"),
             ("Close the session", "x"),
             ("Send the prompt", "↵"),
@@ -3074,6 +3079,7 @@ impl Render for RootView {
             detail_prompt_active,
             detail_elicitation_active,
             quick_tasks_open,
+            agent_session_search_active,
         ) = {
             let state = self.state.read(cx);
             (
@@ -3092,6 +3098,7 @@ impl Render for RootView {
                 state.detail_prompt_active(),
                 state.detail_elicitation().is_some(),
                 state.quick_tasks_open(),
+                state.agent_session_search_active(),
             )
         };
         let mut key_context = String::from("Root");
@@ -3109,7 +3116,8 @@ impl Render for RootView {
             // The session panel is persistent, so it must not suppress the
             // Agent's `n`/`i`/`x` shortcuts merely because it is visible. Its
             // own `Sessions` context is attached to the focused panel element.
-            if detail_prompt_active {
+            // A focused search field, like the composer, owns typed text.
+            if detail_prompt_active || agent_session_search_active {
                 key_context.push_str(" Search");
             }
         } else if route == Route::Workflows {
@@ -3236,6 +3244,21 @@ impl Render for RootView {
                         state.is_detail_open(),
                     )
                 };
+                if route == Route::Agent && panel_open {
+                    // The title filter consumes Esc before the drawer/route
+                    // does, mirroring the Tasks search field.
+                    let cleared = this.state.update(cx, |state, cx| {
+                        let changed = state.clear_agent_session_search();
+                        if changed {
+                            cx.notify();
+                        }
+                        changed
+                    });
+                    if cleared {
+                        cx.stop_propagation();
+                        return;
+                    }
+                }
                 match escape_fallback(
                     route,
                     container_query(window.viewport_size().width),
@@ -3471,6 +3494,14 @@ impl Render for RootView {
                     state.toggle_agent_sessions_menu(cx);
                     cx.notify();
                 });
+            }))
+            .on_action(cx.listener(|this, _: &AgentSessionSearch, window, cx| {
+                this.state.update(cx, |state, cx| {
+                    state.focus_agent_session_search();
+                    cx.notify();
+                });
+                window.focus(&this.root_focus);
+                cx.notify();
             }))
             .on_action(cx.listener(|this, _: &AgentInterrupt, _window, cx| {
                 this.state.update(cx, |state, cx| {

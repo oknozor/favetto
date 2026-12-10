@@ -45,6 +45,8 @@ actions!(
         AgentNewSession,
         /// Open or close the Agent panel's live + history session switcher (`s`).
         AgentSessions,
+        /// Focus the Agent panel's session title filter (`/`).
+        AgentSessionSearch,
         /// Interrupt the standalone agent's current turn (`i`).
         AgentInterrupt,
         /// Close the standalone agent session (`x`).
@@ -310,6 +312,13 @@ pub fn bindings() -> Vec<KeyBinding> {
             "s",
             AgentSessions,
             Some("Agent && !Palette && !Shortcuts && !Search && !Confirm && !TextField"),
+        ),
+        // Scoped to the panel element's own `Sessions` context, so the Agent
+        // composer keeps its `/` slash-command behaviour.
+        KeyBinding::new(
+            "/",
+            AgentSessionSearch,
+            Some("Sessions && !Palette && !Shortcuts && !Search && !Confirm && !TextField"),
         ),
         KeyBinding::new(
             "i",
@@ -1341,6 +1350,36 @@ mod tests {
                     "{action} must not fire while the session switcher is open"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn the_agent_session_search_is_scoped_to_the_sessions_panel() {
+        let matches: Vec<_> = bindings()
+            .into_iter()
+            .filter(|binding| {
+                binding.action().name().ends_with("AgentSessionSearch")
+                    && binding
+                        .keystrokes()
+                        .iter()
+                        .any(|stroke| stroke.key() == "/")
+            })
+            .collect();
+        assert_eq!(
+            matches.len(),
+            1,
+            "the session filter needs exactly one `/` binding"
+        );
+        let predicate = matches[0]
+            .predicate()
+            .expect("the session search binding has a context")
+            .to_string();
+        assert!(predicate.contains("Sessions"), "scoped to the panel");
+        for excluded in ["!Search", "!TextField", "!Palette", "!Confirm"] {
+            assert!(
+                predicate.contains(excluded),
+                "the session filter must exclude {excluded}"
+            );
         }
     }
 
