@@ -85,16 +85,40 @@ impl SelectableTextLayout {
         if range.is_empty() {
             return Vec::new();
         }
+        let max_x = self.bounds.size.width.max(Pixels::ZERO);
         let mut quads = Vec::new();
         for line in &self.lines {
-            let selected_start = range.start.clamp(line.start, line.end);
-            let selected_end = range.end.clamp(line.start, line.end);
-            if selected_start >= selected_end {
+            // A line only contributes when the selection reaches its text or
+            // the newline that terminates it.
+            if range.start > line.end || range.end < line.start {
                 continue;
             }
             for row in 0..line.rows() {
-                let start_byte = selected_start.max(line.row_starts[row]);
-                let end_byte = selected_end.min(line.row_end(row));
+                let row_start = line.row_starts[row];
+                let row_end = line.row_end(row);
+                let top = self.bounds.top() + self.line_height * (line.first_row + row) as f32;
+
+                // A fully covered row paints the whole layout width, including
+                // trailing whitespace and the line-break area. Zero-length
+                // (blank) rows need the selection to cross their newline.
+                let full_width = if row_start == row_end {
+                    range.start <= row_start && range.end > row_start
+                } else {
+                    range.start <= row_start && range.end >= row_end
+                };
+                if full_width {
+                    quads.push(fill(
+                        Bounds::from_corners(
+                            point(self.bounds.left(), top),
+                            point(self.bounds.left() + max_x, top + self.line_height),
+                        ),
+                        color,
+                    ));
+                    continue;
+                }
+
+                let start_byte = range.start.max(row_start);
+                let end_byte = range.end.min(row_end);
                 if start_byte >= end_byte {
                     continue;
                 }
@@ -108,10 +132,8 @@ impl SelectableTextLayout {
                     .position_for_index(end_byte - line.start, self.line_height)
                     .map(|position| position.x)
                     .unwrap_or(Pixels::ZERO);
-                let max_x = self.bounds.size.width.max(Pixels::ZERO);
                 let x_start = x_start.max(Pixels::ZERO).min(max_x);
                 let x_end = x_end.max(x_start).min(max_x);
-                let top = self.bounds.top() + self.line_height * (line.first_row + row) as f32;
                 quads.push(fill(
                     Bounds::from_corners(
                         point(self.bounds.left() + x_start, top),
@@ -194,8 +216,9 @@ impl SelectableText {
         });
 
         let drag_state = self.state.clone();
+        let drag_text = self.text.clone();
         window.on_mouse_event(move |event: &MouseMoveEvent, _phase, _window, cx| {
-            if !event.dragging() {
+            if !event.dragging() || !bounds.contains(&event.position) {
                 return;
             }
             let offset = drag_state
@@ -206,11 +229,9 @@ impl SelectableText {
                 return;
             };
             drag_state.update(cx, |state, cx| {
-                if state.read_only_selection_dragging() != Some(key) {
-                    return;
+                if state.extend_read_only_selection(key, &drag_text, offset) {
+                    cx.notify();
                 }
-                state.extend_read_only_selection(key, offset);
-                cx.notify();
             });
         });
 
@@ -220,10 +241,14 @@ impl SelectableText {
             if event.button != MouseButton::Left {
                 return;
             }
-            let offset = up_state
-                .read(cx)
-                .selectable_layout(key)
-                .map(|layout| layout.index_for_position(event.position));
+            let offset = if bounds.contains(&event.position) {
+                up_state
+                    .read(cx)
+                    .selectable_layout(key)
+                    .map(|layout| layout.index_for_position(event.position))
+            } else {
+                None
+            };
             up_state.update(cx, |state, _cx| {
                 state.end_read_only_selection_drag(key);
             });
@@ -340,20 +365,25 @@ impl Element for SelectableText {
             total_rows,
         };
 
-        let selection = self
-            .state
-            .read(cx)
-            .read_only_selection(self.key)
-            .cloned()
-            .unwrap_or_default();
+        let selection = {
+            let state = self.state.clone();
+            let key = self.key;
+            let text = self.text.clone();
+            state.update(cx, |state, _| {
+                state.sync_read_only_selection_text(key, &text);
+            });
+            self.state
+                .read(cx)
+                .read_only_selection(self.key)
+                .cloned()
+                .unwrap_or_default()
+        };
         let quads = layout.selection_quads(&selection, self.selection_color);
 
         let state = self.state.clone();
         let key = self.key;
-        let text = self.text.clone();
         state.update(cx, |state, _| {
             state.set_selectable_layout(key, layout);
-            state.sync_read_only_selection_text(key, &text);
         });
         quads
     }
@@ -521,6 +551,62 @@ mod tests {
         assert_eq!(quads.len(), layout.total_rows);
     }
 
+    #[gpui::test]
+    fn fully_selected_rows_paint_the_full_layout_width(cx: &mut TestAppContext) {
+        let width = 200.0;
+        let (layout, len) = layout_for(cx, "first\n\nsecond", width);
+        assert_eq!(layout.lines.len(), 3, "the blank line is shaped");
+        assert_eq!(layout.total_rows, 3);
+
+        let quads = layout.selection_quads(&TextSelection::new(0, len), gpui::black());
+        assert_eq!(quads.len(), 3, "the blank line gets a quad");
+        for quad in &quads {
+            assert_eq!(quad.bounds.size.width, px(width));
+            assert_eq!(quad.bounds.size.height, px(16.0));
+        }
+        assert_eq!(
+            quads[0].bounds.origin.y + quads[0].bounds.size.height,
+            quads[1].bounds.origin.y
+        );
+        assert_eq!(
+            quads[1].bounds.origin.y + quads[1].bounds.size.height,
+            quads[2].bounds.origin.y
+        );
+    }
+
+    #[gpui::test]
+    fn a_partial_row_is_not_painted_full_width(cx: &mut TestAppContext) {
+        let width = 200.0;
+        let (layout, _) = layout_for(cx, "one two\nthree four", width);
+        let quads = layout.selection_quads(&TextSelection::new(0, 3), gpui::black());
+        assert_eq!(quads.len(), 1);
+        assert!(quads[0].bounds.size.width < px(width));
+        assert!(quads[0].bounds.size.width > Pixels::ZERO);
+    }
+
+    #[gpui::test]
+    fn a_selection_crossing_a_line_break_covers_the_break_area(cx: &mut TestAppContext) {
+        let width = 200.0;
+        let (layout, _) = layout_for(cx, "one two\nthree four", width);
+        let quads = layout.selection_quads(&TextSelection::new(0, 12), gpui::black());
+        assert_eq!(quads.len(), 2);
+        assert_eq!(quads[0].bounds.size.width, px(width));
+        assert_eq!(
+            quads[0].bounds.origin.y + quads[0].bounds.size.height,
+            quads[1].bounds.origin.y
+        );
+        assert!(quads[1].bounds.size.width < px(width));
+    }
+
+    #[gpui::test]
+    fn a_blank_line_inside_the_range_is_highlighted(cx: &mut TestAppContext) {
+        let (layout, _) = layout_for(cx, "a\n\nb", 200.0);
+        assert_eq!(layout.lines.len(), 3);
+        let quads = layout.selection_quads(&TextSelection::new(2, 3), gpui::black());
+        assert_eq!(quads.len(), 1);
+        assert_eq!(quads[0].bounds.size.width, px(200.0));
+    }
+
     struct SelectionProbe {
         state: gpui::Entity<crate::state::ClientState>,
     }
@@ -595,5 +681,162 @@ mod tests {
             .expect("the drag started a selection");
         assert!(!selection.is_empty());
         assert!(cx.update(|_window, cx| state.read(cx).selectable_layout(7).is_some()));
+    }
+
+    struct CrossRegionProbe {
+        state: gpui::Entity<crate::state::ClientState>,
+    }
+
+    impl Render for CrossRegionProbe {
+        fn render(
+            &mut self,
+            _window: &mut Window,
+            _cx: &mut gpui::Context<Self>,
+        ) -> impl IntoElement {
+            let theme = crate::theme::Theme::for_appearance(gpui::WindowAppearance::Dark);
+            let style = TextStyle {
+                font_size: px(14.0).into(),
+                color: gpui::white(),
+                ..TextStyle::default()
+            };
+            let first = "hello world".to_string();
+            let second = "second line".to_string();
+            div()
+                .size_full()
+                .p(px(8.0))
+                .flex()
+                .flex_col()
+                .gap(px(4.0))
+                .child(
+                    div()
+                        .debug_selector(|| "region-a".to_string())
+                        .child(SelectableText::new(
+                            &self.state,
+                            1,
+                            first.clone(),
+                            vec![style.to_run(first.len())],
+                            &style,
+                            theme,
+                        )),
+                )
+                .child(
+                    div()
+                        .debug_selector(|| "region-b".to_string())
+                        .child(SelectableText::new(
+                            &self.state,
+                            2,
+                            second.clone(),
+                            vec![style.to_run(second.len())],
+                            &style,
+                            theme,
+                        )),
+                )
+        }
+    }
+
+    fn cross_region_window(
+        cx: &mut TestAppContext,
+    ) -> (
+        gpui::Entity<crate::state::ClientState>,
+        gpui::VisualTestContext,
+    ) {
+        let state = cx.update(|cx| cx.new(|_| crate::state::ClientState::test_instance()));
+        let probe = cx.update(|cx| {
+            let state = state.clone();
+            cx.new(|_| CrossRegionProbe { state })
+        });
+        let window = cx.update(|cx| {
+            let probe = probe.clone();
+            cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(gpui::WindowBounds::Windowed(Bounds::new(
+                        point(px(0.0), px(0.0)),
+                        size(px(400.0), px(200.0)),
+                    ))),
+                    ..Default::default()
+                },
+                |_window, _cx| probe,
+            )
+            .expect("opening the test window")
+        });
+        let cx = VisualTestContext::from_window(*window, cx);
+        for _ in 0..3 {
+            cx.run_until_parked();
+        }
+        (state, cx)
+    }
+
+    #[gpui::test]
+    fn a_drag_extends_into_the_next_region_of_the_same_scope(cx: &mut TestAppContext) {
+        let (state, mut cx) = cross_region_window(cx);
+        let first = cx.debug_bounds("region-a").expect("region-a is laid out");
+        let second = cx.debug_bounds("region-b").expect("region-b is laid out");
+        let start = point(first.left() + px(2.0), first.top() + px(2.0));
+        let end = point(second.left() + px(60.0), second.top() + px(2.0));
+        cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_move(end, MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::default());
+        cx.run_until_parked();
+
+        cx.update(|_window, cx| {
+            let state = state.read(cx);
+            assert!(
+                state
+                    .read_only_selection(1)
+                    .is_some_and(|selection| !selection.is_empty()),
+                "the anchor region keeps its half of the range"
+            );
+            assert!(
+                state
+                    .read_only_selection(2)
+                    .is_some_and(|selection| !selection.is_empty()),
+                "the adjacent region receives the extended range"
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn a_shift_click_extends_into_the_next_region_of_the_same_scope(cx: &mut TestAppContext) {
+        let (state, mut cx) = cross_region_window(cx);
+        let first = cx.debug_bounds("region-a").expect("region-a is laid out");
+        let second = cx.debug_bounds("region-b").expect("region-b is laid out");
+        let start = point(first.left() + px(2.0), first.top() + px(2.0));
+        let end = point(second.left() + px(60.0), second.top() + px(2.0));
+        cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_up(start, MouseButton::Left, Modifiers::default());
+        cx.run_until_parked();
+        cx.simulate_mouse_down(
+            end,
+            MouseButton::Left,
+            Modifiers {
+                shift: true,
+                ..Modifiers::default()
+            },
+        );
+        cx.simulate_mouse_up(
+            end,
+            MouseButton::Left,
+            Modifiers {
+                shift: true,
+                ..Modifiers::default()
+            },
+        );
+        cx.run_until_parked();
+
+        cx.update(|_window, cx| {
+            let state = state.read(cx);
+            assert!(
+                state
+                    .read_only_selection(1)
+                    .is_some_and(|selection| !selection.is_empty()),
+                "shift-click keeps the anchor region"
+            );
+            assert!(
+                state
+                    .read_only_selection(2)
+                    .is_some_and(|selection| !selection.is_empty()),
+                "shift-click extends into the adjacent region"
+            );
+        });
     }
 }

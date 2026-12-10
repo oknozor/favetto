@@ -5622,8 +5622,13 @@ impl ClientState {
             .begin(key, text, offset, click_count, shift);
     }
 
-    pub(crate) fn extend_read_only_selection(&mut self, key: u64, offset: usize) {
-        self.read_only_selection.extend(key, offset);
+    pub(crate) fn extend_read_only_selection(
+        &mut self,
+        key: u64,
+        text: &str,
+        offset: usize,
+    ) -> bool {
+        self.read_only_selection.extend(key, text, offset)
     }
 
     pub(crate) fn end_read_only_selection_drag(&mut self, key: u64) {
