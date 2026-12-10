@@ -329,7 +329,7 @@
       }
     },
     "ReposSettings": {
-      "description": "Repo-local task catalog settings (`[repos]`).\n\n`known` seeds the daemon's persisted known-repos registry at startup (the\nregistry survives config edits); `active` selects the daemon-wide active repo\nby name at startup. `base_dir`, when set, is scanned for repositories so\ncloned checkouts register themselves without a config edit. Repo task files\nlive in `<repo>/.favetto/tasks/`.",
+      "description": "Repo-local task catalog settings (`[repos]`).\n\n`known` seeds the daemon's persisted known-repos registry at startup (the\nregistry survives config edits); `active` selects the daemon-wide active repo\nby name at startup. `base_dir`, when set, is scanned for repositories so\ncloned checkouts register themselves without a config edit. Repo task files\nlive in `<repo>/.favetto/tasks/`. Checkouts that share a git origin load\ntheir catalog once, preferring a pinned (`manual`) repo, then the active\nrepo, then the first by name; ignored duplicates are logged.",
       "type": "object",
       "properties": {
         "known": {
