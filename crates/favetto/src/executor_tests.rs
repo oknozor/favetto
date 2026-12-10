@@ -2038,6 +2038,99 @@ async fn join_waits_for_all_siblings_then_fires_once() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Two registered checkouts can load the same catalog under different repo
+/// names. A repo-qualified fan-in must start the dependent from the repo named
+/// by the `needs` source only, even when the duplicate comes first in the
+/// catalog.
+#[tokio::test]
+async fn duplicate_repo_catalog_fan_in_starts_one_dependent() {
+    let dir = std::env::temp_dir().join(format!("favetto-join-duplicate-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let state = join_state(
+        &dir,
+        vec![
+            needs_def("repo:two/merge", "repo:one/target:all_finished"),
+            needs_def("repo:one/merge", "repo:one/target:all_finished"),
+        ],
+    )
+    .await;
+
+    let root = lineage_task("repo:one/root", TaskStatus::Succeeded, None, None);
+    db::insert_task(&state.db, &root).await.unwrap();
+    let target = lineage_task(
+        "repo:one/target",
+        TaskStatus::Succeeded,
+        Some(root.id),
+        Some(root.id),
+    );
+    db::insert_task(&state.db, &target).await.unwrap();
+
+    start_dependents(&state, &finished_event("repo:one/target", target.id)).await;
+
+    assert_eq!(pending_named(&state, "repo:one/merge").await.len(), 1);
+    assert!(
+        pending_named(&state, "repo:two/merge").await.is_empty(),
+        "a duplicate checkout started a second fan-in"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The duplicate collapse applies to per-instance `needs` kinds too, not just
+/// the `:all_finished` fan-in.
+#[tokio::test]
+async fn duplicate_repo_catalog_finished_dependency_fires_once() {
+    let dir = std::env::temp_dir().join(format!("favetto-needs-duplicate-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let state = join_state(
+        &dir,
+        vec![
+            needs_def("repo:two/follow", "repo:one/target:finished"),
+            needs_def("repo:one/follow", "repo:one/target:finished"),
+        ],
+    )
+    .await;
+
+    let target = lineage_task("repo:one/target", TaskStatus::Succeeded, None, None);
+    db::insert_task(&state.db, &target).await.unwrap();
+
+    start_dependents(&state, &finished_event("repo:one/target", target.id)).await;
+
+    assert_eq!(pending_named(&state, "repo:one/follow").await.len(), 1);
+    assert!(pending_named(&state, "repo:two/follow").await.is_empty());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A legitimately cross-repo dependent is still started when the source repo
+/// does not define a same-named task to prefer.
+#[tokio::test]
+async fn cross_repo_fan_in_still_fires_when_not_duplicated() {
+    let dir = std::env::temp_dir().join(format!("favetto-join-cross-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let state = join_state(
+        &dir,
+        vec![needs_def("repo:two/merge", "repo:one/target:all_finished")],
+    )
+    .await;
+
+    let root = lineage_task("repo:one/root", TaskStatus::Succeeded, None, None);
+    db::insert_task(&state.db, &root).await.unwrap();
+    let target = lineage_task(
+        "repo:one/target",
+        TaskStatus::Succeeded,
+        Some(root.id),
+        Some(root.id),
+    );
+    db::insert_task(&state.db, &target).await.unwrap();
+
+    start_dependents(&state, &finished_event("repo:one/target", target.id)).await;
+
+    assert_eq!(pending_named(&state, "repo:two/merge").await.len(), 1);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[tokio::test]
 async fn finished_dependency_bounds_large_output() {
     let dir = std::env::temp_dir().join(format!("favetto-needs-budget-{}", Uuid::new_v4()));
