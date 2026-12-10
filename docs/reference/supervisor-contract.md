@@ -244,44 +244,39 @@ for a cancelled root.
 
 ## Worked example
 
-A supervisor starts `plan_issue` as its own root, then — once the plan lands —
-spawns `implement_issue` as a child of that same root and waits for it.
+A supervisor starts a single `implement_issue` run as its own root and waits for
+it. The task investigates the issue, checks that it is actionable, and then
+implements, tests, commits, and opens the pull request in that same run — there
+is no separate planning root or child to sequence.
 
 1. **Observe.** On startup the supervisor has persisted `cursor = 4800`. It
-   subscribes from that cursor and starts a root:
+   subscribes from that cursor and starts a root with the triage manifest fields:
 
    ```json
    { "method": "events.subscribe", "params": { "last_event_id": 4800 } }
-   { "method": "tasks.start", "params": { "name": "plan_issue" } }
+   { "method": "tasks.start",
+     "params": { "name": "implement_issue",
+                 "input": { "repo": "oknozor/favetto", "issue_id": 152,
+                            "title": "…", "priority": 1, "reason": "…" } } }
    ```
 
    `tasks.start` replies with the task summary, whose `id` is the root id; a
-   follow-up `workflow.inspect { "root_id": "<id>" }` shows `plan_issue`
+   follow-up `workflow.inspect { "root_id": "<id>" }` shows `implement_issue`
    `running` and the other buckets empty.
 
-2. **Wait** for the plan to finish.
+2. **Wait** for the run to finish.
 
    ```json
-   { "action": "wait", "reason": "plan_issue is still running",
+   { "action": "wait", "reason": "implement_issue is still running",
      "cursor": 4800, "params": { "until": ["task_finished"] } }
    ```
 
-   The `task_finished` event for `plan_issue` arrives with `success: true`; the
-   cursor advances to `4821`.
+   The `task_finished` event for `implement_issue` arrives; the cursor advances
+   to `4821`.
 
-3. **Spawn** the implementer into the same root, deduped so a retry of this
-   decision cannot double-start it:
+3. **Inspect** again to read the terminal `state` and task result.
 
-   ```json
-   { "method": "workflow.spawn",
-     "params": { "root_id": "3f1c…", "name": "implement_issue",
-                 "input": { "issue": "152" },
-                 "dedupe_key": "implement:152" } }
-   ```
-
-4. **Inspect** again and **wait** until the root reaches a terminal state.
-
-5. **Complete** once `workflow.inspect` reports `state == "succeeded"`:
+4. **Complete** once `workflow.inspect` reports `state == "succeeded"`:
 
    ```json
    { "action": "complete", "reason": "implemented and tests passed",
@@ -290,7 +285,9 @@ spawns `implement_issue` as a child of that same root and waits for it.
 
    If instead the implementer ends `failed` with a `retryable` failure, the
    supervisor emits `retry`; a second failure with the policy exhausted becomes
-   `escalate`.
+   `escalate`. A run that stops because the issue is not actionable also ends
+   without a pull request; the supervisor records the reported reason and
+   escalates rather than retrying.
 
 This root had no catalog `needs` edges, so the supervisor drove the sequencing
 itself. When the catalog does declare `needs`, the daemon starts the successor

@@ -3,7 +3,7 @@
 # A read-only scout: it inspects the checkout, picks the single highest-value
 # non-feature improvement (refactoring, code quality, performance, tests, CI,
 # release, dependencies, security, docs consistency) and files one GitHub issue
-# for the existing triage -> plan -> implement pipeline. It never modifies the
+# for the existing triage -> implement pipeline. It never modifies the
 # repository and never proposes a feature. Scheduled unattended runs pass no
 # input, so `area` defaults to `auto`.
 agent = "opencode"
@@ -26,7 +26,7 @@ improve. That self-referential loop is intentional.
 
 Your job is to find and file **exactly one** high-value improvement issue in this
 run. You are not implementing anything: you produce a single, well-evidenced
-GitHub issue that the existing triage → plan → implement pipeline will pick up
+GitHub issue that the existing triage → implement pipeline will pick up
 later.
 
 Requested focus: `{{ input.area }}`. Treat an empty value (the scheduled

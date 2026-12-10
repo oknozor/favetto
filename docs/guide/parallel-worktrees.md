@@ -1,8 +1,9 @@
 # Parallel execution and worktrees
 
 The executor is serial by default: one task runs at a time. When tasks are
-independent — a triage fan-out, a batch of issue plans — turn on parallelism and
-give each run its own git worktree so they cannot step on each other.
+independent — a triage fan-out, a batch of issue implementations — turn on
+parallelism and give each run its own git worktree so they cannot step on each
+other.
 
 ```toml
 # ~/.config/favetto/config.toml
