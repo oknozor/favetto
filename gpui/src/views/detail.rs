@@ -143,22 +143,24 @@ impl DetailView {
             )
         });
 
-        let workflow = self.action_button(
-            theme,
-            "detail-workflow",
-            "View workflow",
-            false,
-            &self.workflow_focus,
-            cx.listener(|this, _event, _window, cx| {
-                let task_id = this.state.read(cx).selected_task_id();
-                if let Some(task_id) = task_id {
-                    this.state.update(cx, |state, cx| {
-                        state.open_workflow_for_task(task_id, cx);
-                        cx.notify();
-                    });
-                }
-            }),
-        );
+        let workflow = self.state.read(cx).task_has_workflow(task.id).then(|| {
+            self.action_button(
+                theme,
+                "detail-workflow",
+                "View workflow",
+                false,
+                &self.workflow_focus,
+                cx.listener(|this, _event, _window, cx| {
+                    let task_id = this.state.read(cx).selected_task_id();
+                    if let Some(task_id) = task_id {
+                        this.state.update(cx, |state, cx| {
+                            state.open_workflow_for_task(task_id, cx);
+                            cx.notify();
+                        });
+                    }
+                }),
+            )
+        });
         let cancel = self.action_button(
             theme,
             "detail-cancel",
@@ -291,7 +293,7 @@ impl DetailView {
                     .min_w_0()
                     .child(div().flex_1())
                     .when_some(interrupt, |row, interrupt| row.child(interrupt))
-                    .child(workflow)
+                    .when_some(workflow, |row, workflow| row.child(workflow))
                     .child(cancel)
                     .child(retry)
                     .child(copy)

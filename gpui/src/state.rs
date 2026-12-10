@@ -2097,6 +2097,22 @@ impl ClientState {
         workflow::roots(&self.tasks, &self.undismissed_launch_failures())
     }
 
+    /// Whether `task_id` belongs to a root the Workflows surface lists, i.e. a
+    /// root with more than one visible task instance.
+    pub fn task_has_workflow(&self, task_id: uuid::Uuid) -> bool {
+        let Some(root_id) = self
+            .tasks
+            .iter()
+            .find(|task| task.id == task_id)
+            .map(Task::root_or_self)
+        else {
+            return false;
+        };
+        self.workflow_roots()
+            .iter()
+            .any(|root| root.root_id == root_id)
+    }
+
     /// The selected root, falling back to the newest one so the surface is
     /// useful immediately.
     pub fn selected_workflow_root(&self) -> Option<uuid::Uuid> {
@@ -2177,36 +2193,50 @@ impl ClientState {
         }
     }
 
-    /// The "View workflow" action on a task: use `root_or_self` exactly like
-    /// the TUI, so a directly started run inspects its own single-node root.
+    /// The "View workflow" action on a task: open its root only when that root
+    /// is a multi-instance workflow. A lone direct run is not a workflow, so it
+    /// is refused with an explanation instead of revealing a hidden one-node
+    /// root.
     ///
     /// On the Workflows surface the graph is already mounted, so this selects
     /// the root in place and closes any node detail instead of reloading the
     /// route (the embedded detail's own action must not navigate away from it).
     pub fn open_workflow_for_task(&mut self, task_id: uuid::Uuid, cx: &mut Context<Self>) {
-        let root_id = self
+        let task = self
             .tasks
             .iter()
             .find(|task| task.id == task_id)
-            .map(Task::root_or_self)
-            .or_else(|| self.selected_task().map(Task::root_or_self));
-        match root_id {
-            Some(root_id) if self.active_route == Route::Workflows => {
-                self.select_workflow_root(root_id);
-            }
-            Some(root_id) => self.open_workflow_root(root_id),
-            None => self.show_toast(
+            .or_else(|| self.selected_task());
+        let Some(task) = task else {
+            self.show_toast(
                 ToastKind::Info,
                 "That run is no longer in the list, so its workflow cannot be opened.".to_string(),
                 cx,
-            ),
+            );
+            return;
+        };
+        let task_id = task.id;
+        let root_id = task.root_or_self();
+        if !self.task_has_workflow(task_id) {
+            self.show_toast(
+                ToastKind::Info,
+                "That run has no other tasks in its workflow yet, so there is no workflow to open."
+                    .to_string(),
+                cx,
+            );
+            return;
+        }
+        if self.active_route == Route::Workflows {
+            self.select_workflow_root(root_id);
+        } else {
+            self.open_workflow_root(root_id);
         }
     }
 
     /// Ask for a fresh inspect read (the surface's Refresh).
     pub fn refresh_workflow(&mut self) {
         self.refresh_snapshot();
-        if let Some(root_id) = self.workflow_root.or_else(|| self.selected_workflow_root()) {
+        if let Some(root_id) = self.selected_workflow_root() {
             self.load_workflow_inspect(root_id);
         }
     }
@@ -3929,8 +3959,7 @@ impl ClientState {
             Route::Catalog => self.refresh_catalog(),
             Route::Workflows => {
                 self.refresh_snapshot();
-                if let Some(root_id) = self.workflow_root.or_else(|| self.selected_workflow_root())
-                {
+                if let Some(root_id) = self.selected_workflow_root() {
                     self.load_workflow_inspect(root_id);
                 }
             }
@@ -6520,6 +6549,54 @@ mod tests {
 
     fn test_state() -> ClientState {
         ClientState::test_instance()
+    }
+
+    fn task_with_root(
+        id: u128,
+        root_id: Option<uuid::Uuid>,
+        parent_id: Option<uuid::Uuid>,
+    ) -> Task {
+        Task {
+            id: uuid::Uuid::from_u128(id),
+            name: format!("repo:demo/task{id}"),
+            status: TaskStatus::Succeeded,
+            attempt: 1,
+            input: serde_json::Value::Null,
+            output: None,
+            dedupe_key: None,
+            created_at: Timestamp::from_unix_timestamp(1_700_000_000).expect("timestamp"),
+            started_at: None,
+            finished_at: None,
+            error: None,
+            failure: None,
+            session_id: None,
+            session_title: None,
+            parent_id,
+            root_id,
+            interactive: false,
+            agent: None,
+            provider: None,
+            model: None,
+            latest_usage: None,
+        }
+    }
+
+    #[test]
+    fn a_task_has_a_workflow_only_when_its_root_has_another_instance() {
+        let mut state = test_state();
+        let root = uuid::Uuid::from_u128(1);
+        let child = uuid::Uuid::from_u128(2);
+        let lone = uuid::Uuid::from_u128(3);
+        state.tasks = vec![
+            task_with_root(1, None, None),
+            task_with_root(2, Some(root), Some(root)),
+            task_with_root(3, None, None),
+        ];
+
+        assert!(state.task_has_workflow(root));
+        assert!(state.task_has_workflow(child));
+        assert!(!state.task_has_workflow(lone));
+        assert!(!state.task_has_workflow(uuid::Uuid::from_u128(99)));
     }
 
     fn repo(name: &str, active: bool) -> RepoInfo {

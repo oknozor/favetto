@@ -220,11 +220,13 @@ opens the secondary sheet: an agent picker from `agents.list` plus an optional
 working directory, sent through `tasks.start_oneshot`. The resulting run is
 opened in the task detail immediately.
 
-The Workflows surface is reached with `g w` or from a run's **View workflow**
-button. It groups the current `tasks.list` snapshot by `root_or_self` and shows
-each root's `done / total` and a progress bar (counted from the instances the
-daemon returns, never estimated). Selecting a root loads `workflow.inspect` and
-draws its task instances as a left-to-right DAG: every node carries its display
+The Workflows surface is reached with `g w`, or from a run's **View workflow**
+button when that run belongs to a workflow. It groups the current `tasks.list`
+snapshot by `root_or_self` and lists only roots with more than one task
+instance, so ordinary single-task runs stay in Tasks and Inbox. Each listed
+workflow shows its `done / total` and a progress bar (counted from the instances
+the daemon returns, never estimated). Selecting a root loads `workflow.inspect`
+and draws its task instances as a left-to-right DAG: every node carries its display
 name, status icon + label, `attempt n`/failure summary where applicable, a
 `root` chip for the root instance and a dashed `blocked` outline for a pending
 instance waiting on a `needs` predecessor. Edges follow each instance's
@@ -237,9 +239,10 @@ edges between different parents do not cross. Edges are painted in window
 space with the canvas bounds origin added, so they stay on the cards while the
 graph scrolls or the window resizes. Parentless and unknown-parent
 instances are graph roots. A directly
-started run is its own root and carries a short explanation; when the snapshot
-has no roots at all the surface explains where roots come from instead of
-showing a blank panel.
+started run that has spawned or unblocked another task is its own root and
+carries a short explanation; a lone direct run is not listed. When the snapshot
+has no multi-task roots the surface explains where workflows come from instead
+of showing a blank panel.
 
 `↑`/`↓` move the node highlight in graph order (the selected node scrolls into
 view), `↵` reveals the task detail **in place** (wide windows add the detail
@@ -587,8 +590,11 @@ Deviations from the plan are recorded in this file as the chain progresses
 
 - **Roots come from the shared snapshot.** There is no `workflow.list` RPC, so
   the Workflows list groups the same `tasks.list` rows the Inbox and Tasks use
-  by `root_or_self`, newest root first. A root whose root task fell outside the
-  500-row window keeps working and is named after its first visible instance.
+  by `root_or_self`, newest root first, and keeps only groups with more than one
+  task instance. Single-instance roots stay in Tasks and Inbox; the task detail
+  hides **View workflow** and `open_workflow_for_task` refuses them. A root whose
+  root task fell outside the 500-row window keeps working and is named after its
+  first visible instance.
 - **The runtime graph replaces the bucket list.** One node per
   `workflow.inspect` instance is placed by longest distance from a graph root,
   then by a preorder walk of the parent/subtree forest with creation-time order
@@ -635,10 +641,10 @@ Deviations from the plan are recorded in this file as the chain progresses
   Tasks; `Esc` closes the panel, switching roots closes it, and `⇧↵` remains the
   explicit jump to the Tasks route.
 - **Direct starts explain themselves.** A run whose snapshot row has no
-  `root_id` is its own root (`root_or_self`); the surface keeps its single
-  instance visible and adds a banner explaining that spawned children appear
-  there. A snapshot with no roots shows the route's empty state, never a blank
-  panel.
+  `root_id` is its own root (`root_or_self`). When it has spawned or unblocked
+  another task the workflow is listed and a banner explains that the run is its
+  own root; a lone direct run is not a workflow. A snapshot with no multi-task
+  roots shows the route's empty state, never a blank panel.
 - **No embedded root graph renderer for the catalog.** The runtime instances are
   a drawn DAG; the catalog definition graph is not rendered in the Workflows
   surface. No Graphviz binary or DOT parser is embedded.
@@ -725,7 +731,7 @@ under keyboard-only use, failure, long lists and reduced-motion preferences.
 | Tasks | skeleton, previous rows stay | “No runs yet” vs “No matches” reset | full error panel / copyable banner; unauthorized names the token path |
 | Task detail | per-tab skeleton | terminal vs running output, empty feed, no attempts | per-tab error state with **Copy error** + Retry; a failed refresh keeps the older feed and shows a banner |
 | Catalog | skeleton | no definitions vs no search matches | full error panel / banner + preview error with **Copy error** + Retry |
-| Workflows | root-list skeleton + inspect skeleton | no roots vs root without instances | root-list error and inspect error with **Copy error** + Retry; a stale snapshot keeps the older roots |
+| Workflows | root-list skeleton + inspect skeleton | no multi-task workflows vs root without instances | root-list error and inspect error with **Copy error** + Retry; a stale snapshot keeps the older roots |
 | Schedules | skeleton | empty trigger state | table error panel / banner + **Copy error** + Retry; sheet and delete rejections stay attached and copyable |
 | Settings | agent roster/session-history loading line | explicit no-agents / no-persisted-sessions copy | connection pill + token path, reconnect/copyable connection notice, roster error with Retry, copyable test/save errors; past-session load failures stay inline and retryable |
 

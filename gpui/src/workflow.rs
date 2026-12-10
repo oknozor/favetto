@@ -740,13 +740,19 @@ pub fn state_kind(state: WorkflowState) -> StatusKind {
 ///
 /// There is no `workflow.list` RPC; the roots a user can inspect are exactly
 /// the roots whose tasks are in the 500-row snapshot the Inbox and Tasks share.
-/// `launch_failures` is the already-filtered derivation, so a dismissed warning
-/// disappears from the per-root count and banner too.
+/// A group with a single instance is an ordinary run, not a workflow, so it is
+/// deliberately excluded: the Workflows surface lists only groups with more
+/// than one visible task instance. `launch_failures` is the already-filtered
+/// derivation, so a dismissed warning disappears from the per-root count and
+/// banner too.
 pub fn roots(tasks: &[Task], launch_failures: &[LaunchFailure]) -> Vec<WorkflowRoot> {
     let mut groups: HashMap<Uuid, Vec<&Task>> = HashMap::new();
     for task in tasks {
         groups.entry(task.root_or_self()).or_default().push(task);
     }
+    // Single-instance roots are direct starts, one-shot sessions or lone
+    // catalog tasks; they remain in Tasks and Inbox but are not workflows.
+    groups.retain(|_, tasks| tasks.len() > 1);
     let mut launch_counts: HashMap<Uuid, usize> = HashMap::new();
     for failure in launch_failures {
         *launch_counts.entry(failure.root_id).or_insert(0) += 1;
@@ -951,17 +957,31 @@ mod tests {
     }
 
     #[test]
-    fn roots_sort_newest_first_and_include_direct_tasks() {
+    fn roots_sort_newest_first_and_exclude_single_task_runs() {
+        let lone = task(9, "lone", TaskStatus::Succeeded, None);
         let older = task(10, "older", TaskStatus::Succeeded, None);
-        let mut newer = task(11, "newer", TaskStatus::Failed, None);
+        let mut older_child = task(11, "older child", TaskStatus::Running, Some(older.id));
+        older_child.parent_id = Some(older.id);
+        older_child.created_at = at(20);
+        let mut newer = task(12, "newer", TaskStatus::Failed, None);
         newer.created_at = at(50);
-        let tasks = [older.clone(), newer.clone()];
+        let mut newer_child = task(13, "newer child", TaskStatus::Succeeded, Some(newer.id));
+        newer_child.parent_id = Some(newer.id);
+        newer_child.created_at = at(51);
+
+        let tasks = [lone, older.clone(), older_child, newer.clone(), newer_child];
         let roots = roots(&tasks, &launch::launch_failures(&tasks));
         assert_eq!(roots.len(), 2);
         assert_eq!(roots[0].root_id, newer.id);
         assert_eq!(roots[0].state, WorkflowState::Failed);
         assert_eq!(roots[1].root_id, older.id);
-        assert_eq!(roots[1].state, WorkflowState::Succeeded);
+        assert_eq!(roots[1].state, WorkflowState::Running);
+    }
+
+    #[test]
+    fn a_lone_direct_task_is_not_a_workflow() {
+        let tasks = [task(1, "repo:demo/build", TaskStatus::Succeeded, None)];
+        assert!(roots(&tasks, &launch::launch_failures(&tasks)).is_empty());
     }
 
     #[test]
