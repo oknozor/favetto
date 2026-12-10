@@ -152,8 +152,8 @@ impl WorkflowsView {
             )
     }
 
-    /// The roots list is the Workflows surface's own index: one row per root in
-    /// the shared `tasks.list` snapshot, newest first.
+    /// The roots list is the Workflows surface's own index: one row per
+    /// multi-task root in the shared `tasks.list` snapshot, newest first.
     fn roots_panel(
         &self,
         theme: &Theme,
@@ -178,7 +178,7 @@ impl WorkflowsView {
                     .p(px(theme.spacing.s2))
                     .text_size(px(theme.font.xs))
                     .text_color(theme.colors.muted)
-                    .child("No roots in the current task list."),
+                    .child("No multi-task workflows yet."),
             );
         } else {
             for (index, root) in roots.iter().enumerate() {
@@ -1090,9 +1090,9 @@ impl WorkflowsView {
                 theme,
                 Route::Workflows.icon(),
                 "WORKFLOWS",
-                "No workflows yet",
-                "The Workflows list shows the roots in the current task list. Start a task from the Catalog, or spawn one from a run, and its DAG appears here.",
-                "Open a run from Tasks (g t)",
+                "No multi-task workflows yet",
+                "Workflows appear here once a run has more than one task. Start a multi-step pipeline from the Catalog, or spawn a task from a run, and its DAG appears here.",
+                "Single runs stay in Tasks (g t)",
             ))
     }
 
