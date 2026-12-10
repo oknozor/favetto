@@ -2,7 +2,7 @@
 
 The TUI is a client of the daemon. This page covers its tabs, keybindings, and
 client-side behaviours (theme, sound, the Ctrl+P palette and the Ctrl+X leader).
-For the Agent panel's focus and mouse handling see [Embedded agents](./agents).
+For the Agent panel's focus and mouse handling see [Agents (ACP)](./agents).
 
 ![favetto TUI — Catalog tab](/screenshots/tui-catalog.png)
 
@@ -12,9 +12,9 @@ For the Agent panel's focus and mouse handling see [Embedded agents](./agents).
 
 *The Tasks tab: recent runs with their repo, kind, status, started time, duration, and session title.*
 
-ACP sessions report an agent-side session id, but session titles are not
-surfaced yet, so the `SESSION` cell stays blank. The id is still recorded on the
-task row.
+A live or restored ACP session shows the title the agent reported (if any) in
+the `SESSION` column; a session that never reported one leaves it blank. The
+agent-side session id is also recorded on the task row.
 
 When a session asks for tool permission it reports `awaiting_input`; open it with
 **Enter** and answer with **Ctrl+R**. (The task row stays `running` until the
@@ -245,39 +245,29 @@ opens its variable form first — and **Esc** closes the picker.
 
 ### One-shot wizard
 
-The wizard lists agents from the config, then providers and models from the
-`favetto-providers` catalog: providers are the ones authenticated with opencode
-(read from `~/.local/share/opencode/auth.json`) and their models come from the
-models.dev catalog (`https://models.dev/api.json`, overridable with
-`OPENCODE_MODELS_URL`). Provider discovery is **agent-scoped**: `providers.list`
-takes an `agent` and returns an empty list for an agent without a provider
-source, and the daemon caches each agent's catalog for its lifetime.
+The wizard lists agents from the config, then asks the daemon for the agent's
+`providers.list` catalog. Today that catalog is empty: ACP agents expose model
+choices through their session options rather than a provider catalog, so the
+wizard skips the provider and model steps and goes straight to the directory.
+The directory step is prefilled with the daemon's working directory.
 
-The wizard is capability-driven: it sends the selected agent's name and skips the
-provider and model steps for an agent without a provider catalog (for example
-`pi`, `claude`, or `vibe`). Catalog tasks for those agents can still select a
-model through the task's `provider`/`model` header keys, which render
-`run_args`. The directory step is prefilled with the daemon's working
-directory. On completion favetto creates a task row (the input carries the inline
-definition — no `.md` file), emits `task_idle`/`task_started`, and opens an
-interactive session using the agent's `interactive_model_args`. The task is
-marked completed/failed when that session exits.
+On completion favetto creates a task row (the input carries the inline definition
+— no `.md` file), emits `task_idle`/`task_started`, and opens an interactive ACP
+session with no seeded prompt. The session stays open for follow-up prompts and
+the task is marked completed/failed when it exits.
 
-A catalog task started with **Enter** on the Catalog tab runs the same way: the
-daemon launches the agent's real TUI (seeded with the rendered prompt) and the
-Agent panel attaches to it live and writable. The task is marked
-completed/failed as soon as the agent finishes the seeded turn, so a `spawn` or
-`needs` pipeline continues without you having to quit the CLI; the TUI is then
-left open so you can still inspect it or keep working by hand. Agents whose
-interactive mode exits on its own are completed/failed when the session exits
-instead. Only programmatic runs (schedules, `needs`, `spawn`) stay headless and
-finish on their own.
+A catalog task started with **Enter** on the Catalog tab runs exactly one ACP
+prompt turn on the daemon: the rendered prompt is sent as `session/prompt`, and
+the task is marked completed/failed as soon as the turn ends. A `spawn` or
+`needs` pipeline therefore continues immediately. The Agent panel attaches to
+that same live session (it never starts a second one), so you can inspect the
+conversation or send a follow-up prompt after the task itself has finished.
 
 Opening the Agent panel on a running task never starts a second ACP session:
 the daemon attaches to that task's existing live session, and the panel backfills
 its structured feed from `tasks.events` so the conversation so far is visible.
 An ordinary headless run is shown read-only; a run blocked on a user answer stays
-writable so the answer can reach it. **N** still creates a deliberately new
+writable so the answer can reach it. **Ctrl+N** still creates a deliberately new
 session. Once the run has finished, opening the task loads or resumes the
 persisted session as usual.
 

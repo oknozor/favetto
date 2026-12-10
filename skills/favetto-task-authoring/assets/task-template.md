@@ -4,9 +4,11 @@
 
 # agent = "opencode"              # an [agents.*] entry; overrides the default
 # provider = "my-provider"        # model provider; only used with `model`
-# model = "my-model"              # model id; switches to the agent's run_args
+# model = "my-model"              # model id; selects the agent's ACP model option
 # cwd = "/path/to/checkout"       # working directory for the run
 # kind = "action"                 # "action" runs a built-in step; no agent/session
+# mcp = ["files"]                 # MCP servers to forward (absent = all approved)
+# permission = "ask"              # "ask" | "allow" | "deny" for tool requests
 # schedule = "0 0 8 * * *"        # recurring (mutually exclusive with `needs`)
 # needs = "other/task:finished"   # dependency (mutually exclusive with `schedule`)
 # spawn = "other/child"           # enqueue children from `spawn_file`

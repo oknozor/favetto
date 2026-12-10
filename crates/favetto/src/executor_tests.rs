@@ -1189,17 +1189,17 @@ async fn run_one_stops_retrying_once_the_attempt_budget_is_spent() {
 /// `run_one` emits the enriched `TaskFinished` event on success too. With no
 /// agent output the synthesized envelope summary is blank, so it is omitted.
 #[cfg(unix)]
-/// A user-started task (`interactive = true`) runs the agent's real TUI: the
-/// rendered prompt goes through the interactive `prompt_args`, not
-/// `headless_args`, and the retained session is not marked headless so the
-/// Agent panel attaches to it writable.
+/// A user-started task (`interactive = true`) runs an interactive ACP session:
+/// the prompt is sent as a `session/prompt` turn, and the retained session is
+/// not marked headless so the Agent panel attaches to it writable.
 #[cfg(unix)]
-/// Regression: a user-started interactive task whose TUI never exits must still
-/// complete once the agent finishes the seeded turn, so its `spawn` successors
-/// are launched. The fake `opencode` stays alive for the TUI but answers the
-/// turn-completion probe with a terminal `idle` message.
-/// A programmatic task (`interactive = false`) keeps running headless with the
-/// `headless_args`, preserving structured output / unattended completion.
+/// Regression: a user-started interactive task whose session never exits must
+/// still complete once the agent finishes the seeded turn, so its `spawn`
+/// successors are launched. The fake agent stays alive for the interactive
+/// session but answers the turn-completion probe with a terminal `idle`
+/// message.
+/// A programmatic task (`interactive = false`) keeps running one headless ACP
+/// turn, preserving structured output / unattended completion.
 #[cfg(unix)]
 /// Regression: an isolated run reads its `spawn_file` from the worktree
 /// *before* reclaiming it. The worktree used to be removed before the

@@ -24,11 +24,11 @@ If there is no `---`, the whole file is the TOML header and the prompt is empty.
 
 | Key | Type | Required | Description |
 |-----|------|----------|-------------|
-| `kind` | `"agent"` \| `"action"` | no | How the task runs. `"agent"` (default) launches an external agent CLI; `"action"` runs a built-in in-daemon step. See [Action tasks](#action-tasks-kind-action). |
+| `kind` | `"agent"` \| `"action"` | no | How the task runs. `"agent"` (default) runs through an ACP agent session; `"action"` runs a built-in in-daemon step. See [Action tasks](#action-tasks-kind-action). |
 | `action` | table | for `kind = "action"` | The `[action]` table naming and configuring the built-in step. Required with `kind = "action"`; rejected otherwise. |
 | `agent` | string | no | Name of an `[agents.*]` config entry. Overrides the global default. A task with no agent anywhere fails to start. |
-| `provider` | string | no | Model provider, substituted as `{provider}`. Ignored unless `model` is also set. |
-| `model` | string | no | Model id, substituted as `{model}`. When set, the agent's `run_args` template is used instead of `headless_args`. |
+| `provider` | string | no | Model provider. With `model`, selects `provider/model` through the agent's ACP model config option. Ignored unless `model` is also set. |
+| `model` | string | no | Model id. Selects the agent's ACP model config option; when `provider` is set it is sent as `provider/model`. The run fails clearly if the agent does not offer it. |
 | `cwd` | string | no | Working directory the agent runs in. Precedence: per-run `input.cwd` → this key → the agent's configured `cwd`. |
 | `schedule` | string | no | A cron expression that makes the task recurring. Mutually exclusive with `needs`. |
 | `needs` | string | no | Dependency on another task; see [`templating-and-graph.md`](templating-and-graph.md). Mutually exclusive with `schedule`. |
@@ -36,6 +36,8 @@ If there is no `---`, the whole file is the TOML header and the prompt is empty.
 | `spawn_file` | string | no | Path of the JSON handoff file consumed by `spawn`; rendered as a template at run time and read as a JSON array. |
 | `spawn_new_root` | bool | no | When true, each `spawn` child becomes its own workflow root instead of a descendant. Requires `spawn`; default `false`. |
 | `sign` | `"off"` \| `"ssh"` \| `"gpg"` | no | Per-task override of `[git] signing`. Most specific wins: task → `[agents.<name>.git]` → `[git]`. |
+| `mcp` | string[] | no | MCP server names forwarded to this task's ACP session. Absent means every enabled + approved definition; `[]` sends none. |
+| `permission` | `"ask"` \| `"allow"` \| `"deny"` | no | How this task's ACP session answers tool-permission requests. Overrides the agent entry's `permission`; absent inherits it, then `ask`. |
 | `worktree` | bool | no | `false` runs the task directly in its base directory (serialized per directory) and never creates a `favetto/*` branch or worktree. `true`/absent inherit `[executor].worktree`, except a `kind = "action"` task defaults to `false`. Set `false` on read-only tasks. |
 | `[[vars]]` | array of tables | no | Manual input variables; see below. |
 

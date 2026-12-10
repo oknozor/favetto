@@ -1,5 +1,10 @@
 # Durable workflow orchestration
 
+> **Historical snapshot.** This design record predates the ACP cutover.
+> References to the embedded terminal, PTY fixtures, and agent CLIs below
+> describe the state at the time of writing; the current implementation is
+> ACP-only.
+
 Design and implementation plan for turning favetto's existing task graph into a
 durable, inspectable execution substrate that an external controller (human or
 LLM) can safely drive.

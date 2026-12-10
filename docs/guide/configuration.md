@@ -32,7 +32,7 @@ Where to read next:
 
 - [Configuration reference](../reference/config) — every section, field, type,
   default, and enum value, generated from the source.
-- [Embedded agents](./agents) — configuring agent invocations.
+- [Agents (ACP)](./agents) — configuring ACP agents.
 - [Parallel execution and worktrees](./parallel-worktrees) — `[executor]`.
 - [Git and commit signing](./git-signing) — `[git]`.
 - [Catalog](./catalog) — repo-local task catalogs (`[repos]`).

@@ -37,7 +37,7 @@ favetto 0.1.0
 ::: tip No configuration required to start
 The four built-in agents (opencode, claude, pi, vibe) are always registered, so
 an empty config exposes them. Add a `[agents.*]` section only when you want to
-override an invocation — see [Embedded agents](./agents).
+override an invocation — see [Agents (ACP)](./agents).
 :::
 
 ## Run as a systemd user service

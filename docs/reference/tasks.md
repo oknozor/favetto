@@ -29,11 +29,11 @@ examples.
 
 | Key | Type | Required | Description |
 |-----|------|----------|-------------|
-| `kind` | `"agent"` \| `"action"` | no | How the task runs. `"agent"` (default) launches an external agent CLI; `"action"` runs a built-in in-daemon step. See [Action tasks](#action-tasks-kind-action). |
+| `kind` | `"agent"` \| `"action"` | no | How the task runs. `"agent"` (default) runs through an ACP agent session; `"action"` runs a built-in in-daemon step. See [Action tasks](#action-tasks-kind-action). |
 | `action` | table | for `kind = "action"` | The `[action]` table naming and configuring the built-in step. Required with `kind = "action"`; rejected otherwise. |
 | `agent` | string | no | Name of an `[agents.*]` entry. Overrides `[agent].default`. A task with neither fails to start. |
-| `provider` | string | no | Model provider, substituted as `{provider}`. Ignored unless `model` is also set. |
-| `model` | string | no | Model id, substituted as `{model}`. When set, the agent's `run_args` template is used instead of `headless_args`. |
+| `provider` | string | no | Model provider. With `model`, selects `provider/model` through the agent's ACP model config option. Ignored unless `model` is also set. |
+| `model` | string | no | Model id. Selects the agent's ACP model config option; when `provider` is set it is sent as `provider/model`. The run fails with a clear error if the agent does not offer that model. |
 | `cwd` | string | no | Working directory the agent runs in. Takes precedence over the agent's configured `cwd`; a per-run `input.cwd` wins over both. |
 | `schedule` | string | no | A cron expression that makes this a recurring task. Mutually exclusive with `needs`. |
 | `needs` | string | no | Dependency on another task: `<task>:finished` (or its alias `<task>:terminal`) auto-starts once per finished `<task>` run on **either** outcome, while `<task>:succeeded` / `<task>:failed` start only on that outcome; each attaches the result as <span v-pre>`{{ prev.* }}`</span>. `<task>:all_finished` is the root-scoped fan-in: auto-start once after **every** `<task>` run of this workflow root is terminal, with an aggregate <span v-pre>`{{ prev.tasks }}`</span>. Mutually exclusive with `schedule`. |
@@ -41,12 +41,15 @@ examples.
 | `spawn_file` | string | no | Path of the JSON handoff file consumed by `spawn`. Rendered as a template at run time; read as a JSON array, one child per element. |
 | `spawn_new_root` | bool | no | When true, each `spawn` child is enqueued as **its own workflow root** instead of a descendant of this task. Lets a pipeline restart itself so the child's own fan-in is not deduped against the root that already fired it. Requires `spawn`; default `false`. |
 | `sign` | `"off"` \| `"ssh"` \| `"gpg"` | no | Per-task override of the `[git] signing` mode. Most specific level: task → `[agents.<name>.git]` → `[git]`. |
+| `mcp` | string[] | no | MCP server names to forward to this task's ACP session. Absent means every enabled + approved definition; `[]` sends none. An unknown explicit name is an error. |
+| `permission` | `"ask"` \| `"allow"` \| `"deny"` | no | How this task's ACP session answers tool-permission requests. Overrides the agent entry's `permission`; absent inherits it, then `ask`. |
 | `worktree` | bool | no | Per-task opt-out of `[executor].worktree` isolation. `false` runs the task directly in its base directory, serialized per directory, and never creates a `favetto/*` branch or linked worktree — set it on read-only tasks (triage, review, planning). `true`/absent inherit the global setting; a `kind = "action"` task defaults to `false` instead. |
 | `[[vars]]` | array of tables | no | Manual input variables; see below. |
 
-An unknown or invalid key makes the whole file fail to parse, and the running
-daemon keeps the previous definition of that task (a half-written edit never
-drops a task).
+Unknown header keys are **silently ignored**. Invalid values (malformed TOML, a
+bad `needs` suffix, an invalid `[[vars]]` entry) make the whole file fail to
+parse, and the running daemon keeps the previous definition of that task (a
+half-written edit never drops a task).
 
 ## Action tasks (`kind = "action"`)
 

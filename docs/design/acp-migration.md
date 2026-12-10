@@ -1,5 +1,10 @@
 # ACP migration plan
 
+> **Historical snapshot.** This design record describes the migration to the
+> ACP-only runtime. Statements marked "current" below describe the pre-cutover
+> state at the time of writing; see `docs/guide/agents.md` for the current
+> contract.
+
 Status: implemented (ACP cutover complete)
 Scope: Favetto daemon, agent runtime, wire API, and clients.
 Goal: retain MessagePack for Favetto daemon interactions while replacing
@@ -46,11 +51,11 @@ and continue to use the existing MessagePack RPC.
 
 ## 2. Current state and target
 
-Favetto currently starts configured CLIs in PTYs. `AgentManager` owns the
-process, `vt100` screen, input writer, and output frames. The daemon sends
-base64-encoded terminal frames to clients through `agent.output`; clients send
-raw bytes through `agents.input`. A parallel state-source seam normalizes
-structured observations into `AgentStateEvent`s.
+At the start of the migration, Favetto started configured CLIs in PTYs.
+`AgentManager` owned the process, `vt100` screen, input writer, and output
+frames. The daemon sent base64-encoded terminal frames to clients through
+`agent.output`; clients sent raw bytes through `agents.input`. A parallel
+state-source seam normalized structured observations into `AgentStateEvent`s.
 
 The target architecture is:
 
@@ -81,7 +86,7 @@ should be removed once the ACP client and task workflows have cut over.
 | RPC types and method registry | `crates/favetto-wire/src/rpc/` |
 | RPC dispatch and pushes | `crates/favetto/src/server.rs` |
 | Headless task execution | `crates/favetto/src/executor.rs` |
-| Existing adapter plan | `docs/design/agent-state-adapters.md` |
+| Existing adapter plan | removed with the PTY runtime |
 
 The existing `AgentStateEvent` and `agent.event` push already cover several
 useful concepts, including text deltas, tool activity, usage, input requests,

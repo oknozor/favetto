@@ -29,7 +29,7 @@ export default defineConfig({
           items: [
             { text: "Catalog", link: "/guide/catalog" },
             { text: "Variables & prompts", link: "/guide/variables-and-prompts" },
-            { text: "Embedded agents", link: "/guide/agents" },
+            { text: "Agents (ACP)", link: "/guide/agents" },
             {
               text: "Schedules & dependencies",
               link: "/guide/schedules-and-dependencies",

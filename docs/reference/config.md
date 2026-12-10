@@ -13,7 +13,7 @@ Every section is optional; favetto falls back to built-in defaults for anything 
 | `daemon` | DaemonSettings | `{"listen":null,"socket":null,"tasks_dir":null,"data_dir":null,"retention":{"days":30,"min_tasks":1000,"vacuum":true}}` | no | Daemon defaults (overridable by CLI flags). |
 | `repos` | ReposSettings | `{"known":[],"depth":1}` | no | Repo-local task catalogs: the known-repos registry seed, the active repo, and the optional base directory scanned for repositories. Ignored by clients; the daemon persists changes in SQLite. |
 | `mcp` | McpSettings | `{"servers":[]}` | no | MCP servers Favetto may forward to ACP agents. The daemon persists edits in SQLite; this section only seeds the registry at startup. |
-| `executor` | ExecutorSettings | `{"parallel":false,"max_concurrency":4,"worktree":true,"worktree_retention":{"days":30,"min_worktrees":0},"keep_worktree":false,"max_output_bytes":262144,"detect_awaiting_input":true,"awaiting_input_quiet_ms":8000,"stale_run":"fail","retry":{"max_attempts":1,"backoff":"exponential","initial_ms":5000,"max_ms":300000,"retry_on":["infrastructure","timeout"]}}` | no | Task executor concurrency / isolation. |
+| `executor` | ExecutorSettings | `{"parallel":false,"max_concurrency":4,"worktree":true,"worktree_retention":{"days":30,"min_worktrees":0},"keep_worktree":false,"max_output_bytes":262144,"stale_run":"fail","retry":{"max_attempts":1,"backoff":"exponential","initial_ms":5000,"max_ms":300000,"retry_on":["infrastructure","timeout"]}}` | no | Task executor concurrency / isolation. |
 | `git` | GitSettings | `{}` | no | Non-interactive git provisioning for agent processes. Defaults to `signing = "off"`, which forces `commit.gpgsign = false` so an agent commit can never block on an interactive pinentry/askpass prompt. |
 | `tui` | TuiSettings | `{"sound":{"enabled":true,"player":"auto","min_interval_ms":400,"only_when_unfocused":false,"events":{"attention":"none","awaiting_input":"attention","task_failed":"failure","task_finished":"success","task_started":"none"}},"theme":"opencode","theme_mode":"system","show_header":true,"show_footer":true}` | no | Client-side TUI settings. Ignored by the daemon, which reads the same file. |
 | `auth` | AuthSettings | `{"login_rate_limit":5,"login_window_secs":300,"require_tls":false}` | no | Authentication settings for the username/password login policy. |
@@ -25,9 +25,6 @@ Every section is optional; favetto falls back to built-in defaults for anything 
 | `default` | string (optional) | — | no | Name of the default external agent (a key in `[agents.*]`). When set, catalog tasks run through this agent unless a task names its own. |
 
 ## AgentConfig
-
-How an agent's live state is observed (see
-`docs/design/agent-state-adapters.md`).
 
 An external agent, launched as an Agent Client Protocol (ACP) server.
 
@@ -206,8 +203,6 @@ serialized per working directory.
 | `worktree_retention` | WorktreeRetentionSettings | `{"days":30,"min_worktrees":0}` | no | Retention policy for worktrees left on disk. |
 | `keep_worktree` | boolean | `false` | no | Keep worktrees after the task finishes (default false) so a completed task cleans up after itself. Set true to keep the agent's branch/changes for inspection; the retention sweep still reclaims kept worktrees after `worktree_retention.days`. |
 | `max_output_bytes` | integer | `262144` | no | Cap on the stored `task.output` blob, in bytes (default 256 KiB). Longer output is truncated head+tail and flagged. |
-| `detect_awaiting_input` | boolean | `true` | no | Detect when a running agent is blocked waiting for user input and surface it as `awaiting_input` on the task (default true). |
-| `awaiting_input_quiet_ms` | integer | `8000` | no | How long the PTY must be quiet (ms) before the generic prompt detector fires (default 8000). Agent-specific detectors ignore this. |
 | `stale_run` | StaleRunPolicy | `fail` | no | Startup policy for a task left in flight by a previous daemon: `"fail"` (default) marks it failed, `"retry"` re-enqueues it for a fresh attempt. |
 | `retry` | RetrySettings | `{"max_attempts":1,"backoff":"exponential","initial_ms":5000,"max_ms":300000,"retry_on":["infrastructure","timeout"]}` | no | Automatic retry policy for retryable failures. Disabled by default. |
 

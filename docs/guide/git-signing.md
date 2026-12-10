@@ -1,9 +1,9 @@
 # Git and commit signing
 
-Agent CLIs run in favetto-owned PTYs. If your git config has
+Agent processes run as ACP servers under the daemon. If your git config has
 `commit.gpgsign = true`, a `git commit` made by an agent would invoke gpg or ssh
-and wait for a pinentry/askpass prompt nobody can answer — an interactive
-session stalls and a headless run hangs until it is torn down.
+and wait for a pinentry/askpass prompt nobody can answer — a headless run hangs
+until it is torn down.
 
 The `[git]` section makes agent commits **prompt-free by default** and lets you
 opt into signed agent commits:

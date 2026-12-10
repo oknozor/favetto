@@ -5,7 +5,7 @@
 //! kind = "agent"                         # optional — "agent" (default) or "action"
 //! agent = "opencode"                     # optional — external agent
 //! provider = "jev"                       # optional — model provider
-//! model = "1.13"                         # optional — model id (uses run_args)
+//! model = "1.13"                         # optional — model id (sent to the ACP model option)
 //! cwd = "/path/to/repo"                  # optional — working directory
 //! schedule = "0 0 * * * *"               # optional — makes this a recurring task
 //! needs = "another_task:finished"        # optional — start when `another_task` ends (either outcome)
@@ -46,9 +46,9 @@ pub use favetto_wire::task_var::{TaskVar, VarType};
 
 /// How a catalog task runs.
 ///
-/// `agent` (the default) launches an external agent CLI through the executor;
+/// `agent` (the default) runs through the ACP session runtime;
 /// `action` runs a built-in, deterministic in-daemon step (e.g. `http.request`)
-/// and never starts an agent or a PTY session.
+/// and never starts an agent session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum TaskKind {
@@ -176,10 +176,12 @@ pub struct TaskDef {
     pub action: Option<ActionDef>,
     /// Optional external agent name from `[agents.*]`. Overrides the global default.
     pub agent: Option<String>,
-    /// Optional model provider (e.g. `"jev"`), substituted as `{provider}`.
+    /// Optional model provider (e.g. `"jev"`), sent to the agent's ACP model
+    /// config option together with [`Self::model`].
     pub provider: Option<String>,
-    /// Optional model id (e.g. `"1.13"`), substituted as `{model}`. When set, the
-    /// agent's `run_args` template is used; otherwise `headless_args`.
+    /// Optional model id (e.g. `"1.13"`). When set with `provider`, the run
+    /// selects `provider/model` through the agent's ACP model config option and
+    /// fails with a clear error if the agent does not offer it.
     pub model: Option<String>,
     /// Optional working directory the agent runs in (e.g. a repo checkout).
     pub cwd: Option<String>,

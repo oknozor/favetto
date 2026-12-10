@@ -1717,7 +1717,6 @@ fn default_bool(path: &str) -> bool {
     matches!(
         path,
         "executor.worktree"
-            | "executor.detect_awaiting_input"
             | "daemon.retention.vacuum"
             | "tui.show_header"
             | "tui.show_footer"

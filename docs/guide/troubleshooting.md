@@ -30,12 +30,12 @@ injects `commit.gpgsign = false` and prevents this. If you opted into `ssh` or
 `gpg` signing, use a passphrase-less key (or one held by `ssh-agent`), or provide
 a passphrase source. See [Git and commit signing](./git-signing).
 
-If a prompt does appear, the task no longer silently stays `running`: it flips to
-**awaiting input**, the TUI plays the attention cue, and a `task_awaiting_input`
-event fires. Select the task and press **Enter** to open the Agent panel and
-answer the prompt in the live session. The task returns to `running` once the
-agent continues. Detection is configurable under `[executor]`
-(`detect_awaiting_input`, `awaiting_input_quiet_ms`).
+If a prompt does appear, the task no longer silently stays `running`: the
+session reports `awaiting_input`, the TUI plays the attention cue, and a
+`task_awaiting_input` event fires. Select the task and press **Enter** to open the
+Agent panel and answer the prompt with **Ctrl+R**. The turn resumes once the agent
+continues. Permission requests are surfaced from the ACP protocol itself, so
+there is no prompt-detection setting to tune.
 
 ## A catalog edit seems ignored
 

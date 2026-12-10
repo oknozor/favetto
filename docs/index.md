@@ -21,7 +21,7 @@ hero:
 
 features:
   - title: Agents as workers
-    details: favetto orchestrates; the coding loop is an external agent CLI embedded as a live PTY session that can be attached, reattached, and keystroke-driven from the TUI.
+    details: favetto orchestrates; the coding loop is an external agent driven over the Agent Client Protocol (ACP), with structured messages, tool calls and permission requests surfaced in the TUI and desktop clients.
   - title: Remote-TUI-first
     details: The TUI and the native GPUI desktop client are decoupled from the daemon over a single wire protocol; local attach is just a special case of remote attach.
   - title: Declarative tasks
@@ -71,7 +71,7 @@ step.
 - **Guide** — [Installation](/guide/installation),
   [Your first task](/guide/first-task), [Catalog](/guide/catalog),
   [Variables & prompts](/guide/variables-and-prompts),
-  [Embedded agents](/guide/agents),
+  [Agents (ACP)](/guide/agents),
   [Schedules & dependencies](/guide/schedules-and-dependencies),
   [Remote access](/guide/remote-access),
   [TUI](/guide/tui), [GPUI desktop client](/guide/desktop-client).

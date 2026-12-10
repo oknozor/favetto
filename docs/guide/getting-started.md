@@ -85,13 +85,15 @@ See [Remote access](./remote-access) for the full flow.
 ## Appearance
 
 The TUI selects a dark or light theme from the terminal background (an OSC 11
-query, then `COLORFGBG`, then dark). Override it with `FAVETTO_THEME=dark` or
-`FAVETTO_THEME=light`; there is no theme file or picker.
+query, then `COLORFGBG`, then dark). Override the mode with `FAVETTO_THEME=dark`
+or `FAVETTO_THEME=light`, pick a named theme with `[tui].theme` /
+`FAVETTO_THEME_NAME`, or press **Ctrl+P → Change theme** to preview themes for the
+session. See [TUI → Theme](./tui#theme).
 
 ## Next steps
 
 - [Your first task](./first-task) — create a task and run it end to end.
 - [Catalog](./catalog) — how task files are discovered and started.
-- [Embedded agents](./agents) — configure the agent CLIs favetto drives.
+- [Agents (ACP)](./agents) — configure the ACP agents favetto drives.
 - [Agent skill](./agent-skill) — the bundled skill for authoring tasks with an agent.
 - [Configuration](./configuration) — daemon, executor, git, and sound settings.

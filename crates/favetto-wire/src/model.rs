@@ -192,7 +192,8 @@ pub struct TaskRun {
 pub enum FailureKind {
     /// The agent ran and reported failure (non-zero exit, rejected work, …).
     Agent,
-    /// The daemon could not start or supervise the run (spawn/PTY/daemon fault).
+    /// The daemon could not start or supervise the run (spawn/session/daemon
+    /// fault).
     Infrastructure,
     /// The run exceeded its deadline.
     Timeout,
@@ -587,8 +588,8 @@ pub struct AwaitingInputReason {
     /// The prompt text (the last visible lines), for context.
     pub message: String,
     /// Transport-specific correlation id, when the prompt can be answered
-    /// through a structured channel (`agents.reply`). Absent for screen-detected
-    /// prompts.
+    /// through a structured channel (`agents.reply`). Absent for prompts that
+    /// carry no protocol request id.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub request_id: Option<String>,
     /// Selectable options the prompt offers; empty means free-form text.
@@ -603,11 +604,15 @@ pub struct AwaitingInputReason {
 }
 
 /// How an agent session is driven.
+///
+/// New sessions are always [`Acp`](AgentBackend::Acp). [`Pty`](AgentBackend::Pty)
+/// is retained only so rows persisted by the pre-ACP runtime still deserialize;
+/// it is never selected for a new session.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum AgentBackend {
-    /// A CLI running in a PTY, observed through its rendered screen.
+    /// Legacy marker for a session recorded before the ACP-only cutover.
     #[default]
     Pty,
     /// An ACP server driven over JSON-RPC (structured messages and tool calls).
@@ -741,8 +746,9 @@ pub struct AgentSessionInfo {
     pub id: String,
     /// Name of the `[agents.*]` entry that launched it.
     pub agent: String,
-    /// Whether this session is PTY-backed or ACP-backed. Clients use it to pick
-    /// between terminal-frame rendering and structured event rendering.
+    /// The runtime that owns the session. New sessions are always
+    /// [`AgentBackend::Acp`]; [`AgentBackend::Pty`](AgentBackend::Pty) only
+    /// appears on legacy persisted rows.
     #[serde(default)]
     pub backend: AgentBackend,
     /// Catalog task this session is attached to, if any.
@@ -750,7 +756,7 @@ pub struct AgentSessionInfo {
     /// Whether the child process is still running.
     pub running: bool,
     /// Whether this is an unattended run (machine-readable output) rather than an
-    /// interactive TUI that can be attached.
+    /// interactive session that can be attached.
     #[serde(default)]
     pub headless: bool,
     /// The agent's own session id (e.g. opencode's), captured from its output.
@@ -923,7 +929,7 @@ pub struct ProviderSessionsResult {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct AgentCapabilities {
-    /// Can run an attachable interactive TUI (the Agent panel).
+    /// Can run an attached interactive session (the Agent panel).
     #[serde(default)]
     pub interactive: bool,
     /// Speaks the Agent Client Protocol, so prompts, tool calls and permissions
@@ -933,7 +939,7 @@ pub struct AgentCapabilities {
     /// Can run a task unattended (non-interactively).
     #[serde(default)]
     pub headless: bool,
-    /// Can reopen a previous session (`resume_args` / an agent session id).
+    /// Can reopen a previous session (`session/load` and an agent session id).
     #[serde(default)]
     pub resume: bool,
     /// Accepts a provider/model selection.

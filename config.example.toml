@@ -5,8 +5,8 @@
 # back to built-in defaults for anything you omit.
 
 # The default external agent. `default` names an entry from [agents] below and is
-# used for catalog tasks and new embedded-agent sessions unless the task names its
-# own agent.
+# used for catalog tasks and new ACP sessions unless the task names its own
+# agent.
 [agent]
 default = "opencode"
 
@@ -129,8 +129,6 @@ worktree = true            # when parallel and in a git repo, give each task its
 # worktree_dir = "~/.local/share/favetto/worktrees"  # absolute, ~-expanded, or repo-relative
 keep_worktree = false      # default false = remove the worktree when the task ends; true keeps it for inspection
 # max_output_bytes = 262144  # stored task output cap; longer output is truncated head+tail
-# detect_awaiting_input = true     # surface a blocked agent as `awaiting_input` + notify
-# awaiting_input_quiet_ms = 8000   # PTY quiet time before the generic detector fires
 # stale_run = "fail"         # startup recovery for a task left running by a crash: "fail" | "retry"
 
 # Worktree retention. At daemon start and every six hours, tracked worktrees
@@ -154,7 +152,7 @@ min_worktrees = 0  # always keep the newest N finished worktrees
 # retry_on = ["infrastructure", "timeout"]
 
 # Non-interactive git for agent sessions. favetto injects these into every agent
-# PTY through git's environment config only, never touching your real config.
+# process through git's environment config only, never touching your real config.
 # Default `signing = "off"` forces commit.gpgsign=false so an agent commit can
 # never block on pinentry/askpass. Opt into "ssh" (recommended) or "gpg" for
 # signed agent commits; prefer a passphrase-less key or one held by ssh-agent.

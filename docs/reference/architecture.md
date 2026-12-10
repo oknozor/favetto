@@ -8,14 +8,14 @@ adapters.
 
 ```
 ┌───────────────────────────────────────────────────────────────┐
-│                  TUI Client (ratatui)                         │
-│   local attach  ─► unix:///tmp/favetto.sock              │
+│        TUI (ratatui) · GPUI desktop client                    │
+│   local attach  ─► unix:///tmp/favetto.sock                   │
 │   remote attach ─► ws://host:7878/rpc?token=…                 │
 │   (same MessagePack wire protocol over both)                  │
 └───────────────────────────────────────────────────────────────┘
                              │
 ┌───────────────────────────────────────────────────────────────┐
-│                  Favetto Daemon                          │
+│                  Favetto Daemon                               │
 │   Scheduler ─► Task Queue ─► ACP Sessions ─► ACP agent servers │
 │   Event Bus · Notification Bus                                │
 │   Persistence (SQLite/sqlx) · Remote API (axum)               │
@@ -27,7 +27,7 @@ adapters.
 - **Agents as workers** — favetto orchestrates; the coding loop is an external
   ACP server that is launched as a child process and driven over JSON-RPC.
   Structured messages, tool calls and permission requests replace terminal
-  screens and keystrokes.
+  screens and raw keystrokes.
 - **Remote-TUI-first** — the TUI client and the daemon are decoupled over a single
   wire protocol; local attach is just a special case of remote attach.
 - **Event-driven core** — everything is a task, an event, or a workflow step.
@@ -41,16 +41,18 @@ adapters.
 
 ## Workspace layout
 
-```
+```text
 crates/
   favetto-wire/          platform-free shared wire + domain types (serde/MessagePack)
   favetto-core/          config/tasks/workflow; re-exports favetto-wire (no HTTP/DB/LLM)
+  favetto-cron/          cron-expression parser used by the scheduler
   favetto-providers/     provider/model catalog (opencode auth + models.dev)
   favetto-tui/           dependency-light terminal client binary
   favetto-mcp/           MCP supervisor server (stdio)
   favetto/               daemon binary + doc generator
-tasks/examples/                example tasks: `*.md` files with TOML header + prompt
-docs/                         VitePress site: guide + generated reference
+gpui/                    native GPUI desktop client, standalone workspace
+tasks/examples/          example tasks: `*.md` files with TOML header + prompt
+docs/                    VitePress site: guide + generated reference
 ```
 
 ## Features

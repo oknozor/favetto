@@ -10,9 +10,9 @@
 //! [agent]
 //! default = "opencode"                   # default external agent
 //!
-//! [agents.opencode]                      # external coding agents
+//! [agents.opencode]                      # external ACP agents
 //! command = "opencode"
-//! headless_args = ["run", "{prompt}"]    # unattended catalog-task runs
+//! args = ["acp"]                         # start the agent in ACP server mode
 //!
 //! [daemon]
 //! listen = "127.0.0.1:7878"
@@ -188,9 +188,6 @@ pub struct AgentSettings {
     pub default: Option<String>,
 }
 
-/// How an agent's live state is observed (see
-/// `docs/design/agent-state-adapters.md`).
-///
 /// An external agent, launched as an Agent Client Protocol (ACP) server.
 ///
 /// `command` and `args` must start the agent in its ACP mode (for example
@@ -508,10 +505,6 @@ fn default_max_concurrency() -> usize {
     4
 }
 
-fn default_awaiting_input_quiet_ms() -> u64 {
-    8000
-}
-
 fn default_retry_max_attempts() -> u32 {
     1
 }
@@ -654,14 +647,6 @@ pub struct ExecutorSettings {
     /// output is truncated head+tail and flagged.
     #[serde(default = "default_max_output_bytes")]
     pub max_output_bytes: usize,
-    /// Detect when a running agent is blocked waiting for user input and surface
-    /// it as `awaiting_input` on the task (default true).
-    #[serde(default = "default_true")]
-    pub detect_awaiting_input: bool,
-    /// How long the PTY must be quiet (ms) before the generic prompt detector
-    /// fires (default 8000). Agent-specific detectors ignore this.
-    #[serde(default = "default_awaiting_input_quiet_ms")]
-    pub awaiting_input_quiet_ms: u64,
     /// Startup policy for a task left in flight by a previous daemon: `"fail"`
     /// (default) marks it failed, `"retry"` re-enqueues it for a fresh attempt.
     #[serde(default)]
@@ -681,8 +666,6 @@ impl Default for ExecutorSettings {
             worktree_retention: WorktreeRetentionSettings::default(),
             keep_worktree: false,
             max_output_bytes: default_max_output_bytes(),
-            detect_awaiting_input: true,
-            awaiting_input_quiet_ms: default_awaiting_input_quiet_ms(),
             stale_run: StaleRunPolicy::default(),
             retry: RetrySettings::default(),
         }
@@ -1681,24 +1664,6 @@ mod tests {
         assert_eq!(git.signing_key.as_deref(), Some("~/.ssh/agent_ed25519.pub"));
         // The global section is untouched by the per-agent override.
         assert_eq!(cfg.git.effective_signing(), GitSigning::Off);
-    }
-
-    #[test]
-    fn awaiting_input_defaults_and_overrides() {
-        let cfg: FavettoConfig = toml::from_str("").unwrap();
-        assert!(cfg.executor.detect_awaiting_input);
-        assert_eq!(cfg.executor.awaiting_input_quiet_ms, 8000);
-
-        let overridden: FavettoConfig = toml::from_str(
-            r#"
-            [executor]
-            detect_awaiting_input = false
-            awaiting_input_quiet_ms = 250
-            "#,
-        )
-        .unwrap();
-        assert!(!overridden.executor.detect_awaiting_input);
-        assert_eq!(overridden.executor.awaiting_input_quiet_ms, 250);
     }
 
     #[test]

@@ -1,8 +1,9 @@
 # Your first task
 
-This walkthrough creates a task, runs it through an embedded agent, and watches
+This walkthrough creates a task, runs it through an ACP agent, and watches
 the result in the TUI. It assumes you have [installed favetto](./installation)
-and have an agent CLI (for example opencode) on your `PATH`.
+and have an agent CLI with an ACP server mode (for example opencode) on your
+`PATH`.
 
 ## 1. Write a task
 
@@ -16,10 +17,10 @@ Create a file named hello.txt containing the single line `hello from favetto`,
 then stop.
 ```
 
-`agent` names the CLI that will do the work. You can also set a global default
-in `~/.config/favetto/config.toml` with `[agent] default = "opencode"`, in which
-case the header can be omitted. See [Embedded agents](./agents) for how the
-agent is invoked.
+`agent` names the ACP agent that will do the work. You can also set a global
+default in `~/.config/favetto/config.toml` with `[agent] default = "opencode"`,
+in which case the header can be omitted. See [Agents (ACP)](./agents) for how
+the agent is launched and driven.
 
 ## 2. Start the daemon
 
@@ -68,15 +69,16 @@ Press `Enter` on the task. This is what happens:
 
 ## 5. Watch the agent
 
-The run opens in the **Agent** tab, which embeds the agent's live terminal.
+The run opens in the **Agent** tab, which shows the task's ACP session: streamed
+assistant text, reasoning, and tool calls.
 
 ![favetto TUI — Agent tab](/screenshots/tui-agent.png)
 
-*The Agent tab: the embedded agent session, seeded with the task prompt.*
+*The Agent tab: the task's ACP session, seeded with the task prompt.*
 
-While the panel has keyboard focus it forwards every key to the agent. Press
-`Ctrl+Y` to hand focus back to favetto, then `Ctrl+Q` to leave the panel without
-stopping the session on the daemon.
+While the panel has keyboard focus, printable keys compose a follow-up prompt and
+`Enter` sends it to the agent. Press `Ctrl+Y` to hand focus back to favetto, then
+`Ctrl+Q` to leave the panel without stopping the session on the daemon.
 
 ## 6. Confirm the result
 
