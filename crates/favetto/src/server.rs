@@ -1260,6 +1260,22 @@ async fn dispatch_method(state: &Arc<State>, req: &Request) -> Result<serde_json
             close_agent(state, &p.session_id).await.and_then(to_value)
         }
 
+        method::AGENTS_EVENTS => {
+            let p: AgentsEventsParams = parse_params(&req.method, &req.params)?;
+            let limit = p.limit.unwrap_or(500).min(2000) as usize;
+            let feed = state
+                .agents
+                .events_for_session(&p.session_id, p.after.unwrap_or(0), limit)
+                .await;
+            to_value(AgentsEventsResult {
+                session_id: feed.session_id,
+                events: feed.events,
+                next_cursor: feed.next_cursor,
+                plan: feed.plan,
+                commands: feed.commands,
+            })
+        }
+
         method::AGENTS_LIST => {
             let sessions = state.agents.sessions();
             let default = state

@@ -689,7 +689,7 @@ impl AgentManager {
                 .map(|session| (session.id.clone(), session.live.lock().clone()))
         };
         let (session_id, live) = match live {
-            Some((id, live)) => (Some(id), Some(live)),
+            Some((id, live)) => (id, Some(live)),
             None => {
                 let recorded = match &self.store {
                     Some(store) => {
@@ -707,21 +707,48 @@ impl AgentManager {
                     }
                     None => None,
                 };
+                let Some(recorded) = recorded else {
+                    return TaskFeed {
+                        session_id: None,
+                        events: Vec::new(),
+                        next_cursor: after,
+                        plan: None,
+                        commands: None,
+                    };
+                };
                 (recorded, None)
             }
         };
-        let Some(session_id) = session_id else {
-            return TaskFeed {
-                session_id: None,
-                events: Vec::new(),
-                next_cursor: after,
-                plan: None,
-                commands: None,
-            };
+        self.feed_for_session(&session_id, live, after, limit).await
+    }
+
+    /// The backfill feed for one Favetto-local session id.
+    ///
+    /// The stand-alone Agent panel has no task to resolve, so it pages the
+    /// durable log directly by session id. A live session supplies the current
+    /// plan/commands snapshot; an ended or restored one relies on the recorded
+    /// events alone.
+    pub async fn events_for_session(&self, session_id: &str, after: u64, limit: usize) -> TaskFeed {
+        let live = {
+            let sessions = self.sessions.lock();
+            sessions
+                .get(session_id)
+                .map(|session| session.live.lock().clone())
         };
+        self.feed_for_session(session_id, live, after, limit).await
+    }
+
+    /// Shared durable/ring backfill for one already-resolved session.
+    async fn feed_for_session(
+        &self,
+        session_id: &str,
+        live: Option<AgentLiveState>,
+        after: u64,
+        limit: usize,
+    ) -> TaskFeed {
         let events = match &self.store {
             Some(store) => {
-                match db::agent_events_after(store.pool(), &session_id, after, limit).await {
+                match db::agent_events_after(store.pool(), session_id, after, limit).await {
                     Ok(events) => events,
                     Err(error) => {
                         tracing::warn!(
@@ -735,7 +762,7 @@ impl AgentManager {
             }
             None => {
                 let sessions = self.sessions.lock();
-                let mut events: Vec<AgentEventPush> = match sessions.get(&session_id) {
+                let mut events: Vec<AgentEventPush> = match sessions.get(session_id) {
                     Some(session) => {
                         let feed = session.feed.lock();
                         feed.iter()
@@ -763,7 +790,7 @@ impl AgentManager {
             None => (None, None),
         };
         TaskFeed {
-            session_id: Some(session_id),
+            session_id: Some(session_id.to_string()),
             events,
             next_cursor,
             plan,

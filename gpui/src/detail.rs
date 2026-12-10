@@ -1246,16 +1246,6 @@ impl RestoredSession {
     pub fn has_transcript(&self) -> bool {
         !self.transcript.trim().is_empty()
     }
-
-    /// The lifecycle as a short label.
-    pub fn state_label(&self) -> &'static str {
-        match self.state {
-            AgentSessionState::Active => "live",
-            AgentSessionState::Loading => "loading",
-            AgentSessionState::Ended => "ended",
-            AgentSessionState::Failed => "failed",
-        }
-    }
 }
 
 /// Decode an `agents.load` replay into a bounded display transcript.

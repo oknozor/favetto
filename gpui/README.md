@@ -164,7 +164,11 @@ Output/Runs tabs and task-scoped restore; the Agent surface wraps it with a
 task-free header, the agent picker and cached, grouped model select start form,
 and a bounded per-session cache that survives route switches and explicit
 session changes. There is no second copy of the feed, composer, permission
-banner, elicitation modal or session-option logic.
+banner, elicitation modal or session-option logic. Both routes page the same
+durable `agent_events` log: the task route resolves its session through
+`tasks.events`, while the task-free Agent panel pages `agents.events` by session
+id, so a switched-to or restored session keeps its chronological structured
+history instead of falling back to a raw transcript.
 
 A blocked run pins a warning banner with the request message and its options;
 **Allow once**, **Always allow** (when the agent offers it) and **Reject** map to

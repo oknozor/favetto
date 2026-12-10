@@ -837,6 +837,34 @@ impl ClientState {
                         .fail_history(format!("Could not read session history: {error}."));
                 }
             },
+            Update::AgentEventsLoaded { session_id, result } => {
+                // A reply for a session the panel has switched away from is
+                // stale: the active conversation belongs to a different id.
+                if self.standalone.session_id.as_deref() != Some(session_id.as_str()) {
+                    return;
+                }
+                match result {
+                    Ok(page) => self.standalone.conversation.merge_events(
+                        page.session_id.clone().or(Some(session_id)),
+                        page.events,
+                        page.next_cursor,
+                        page.plan,
+                        page.commands,
+                        0,
+                    ),
+                    Err(error) => {
+                        if error.is_unauthorized() {
+                            self.connection = ConnectionState::Unauthorized {
+                                token_path: self.config.token_source.label(),
+                            };
+                        }
+                        self.standalone
+                            .conversation
+                            .fail_events(format!("Could not load the conversation: {error}."));
+                    }
+                }
+                cx.notify();
+            }
             Update::AgentProvidersLoaded { agent, result } => match result {
                 Ok(catalog) => self.standalone.catalog_loaded(&agent, catalog.providers),
                 Err(error) => {
@@ -857,6 +885,9 @@ impl ClientState {
                         if let Some(runtime) = &self.runtime {
                             runtime.close_agent(previous);
                         }
+                    }
+                    if let Some(session_id) = self.standalone.session_id.clone() {
+                        self.begin_standalone_events(session_id, cx);
                     }
                     let session = self.active_agent_session().cloned();
                     self.standalone.sync_status(session.as_ref());
@@ -3562,6 +3593,37 @@ impl ClientState {
         cx.notify();
     }
 
+    /// Start the durable structured backfill for the panel's active session.
+    ///
+    /// The Agent route has no task to pass to `tasks.events`, so it pages
+    /// `agents.events` by session id instead. A cached conversation keeps its
+    /// loaded state; only a never-watched session shows the loading surface.
+    fn begin_standalone_events(&mut self, session_id: String, cx: &mut Context<Self>) {
+        if self.standalone.session_id.as_deref() != Some(session_id.as_str()) {
+            return;
+        }
+        let conversation = &mut self.standalone.conversation;
+        conversation.events_loading = !conversation.events_loaded;
+        conversation.events_error = None;
+        if let Some(runtime) = &self.runtime {
+            runtime.load_agent_events(session_id, 0);
+        }
+        cx.notify();
+    }
+
+    /// Retry the Agent panel's structured backfill after a failure.
+    pub fn retry_standalone_events(&mut self, cx: &mut Context<Self>) {
+        let Some(session_id) = self.standalone.session_id.clone() else {
+            return;
+        };
+        self.standalone.conversation.events_loading = true;
+        self.standalone.conversation.events_error = None;
+        if let Some(runtime) = &self.runtime {
+            runtime.load_agent_events(session_id, 0);
+        }
+        cx.notify();
+    }
+
     /// Fold one explicit attach/load reply in, dropping stale targets.
     fn finish_agent_session_switch(
         &mut self,
@@ -3604,6 +3666,9 @@ impl ClientState {
                 });
                 self.standalone.switch_to(attached);
                 self.standalone.set_location(cwd, repo);
+                if let Some(session_id) = self.standalone.session_id.clone() {
+                    self.begin_standalone_events(session_id, cx);
+                }
                 let sessions = self.sessions.clone();
                 self.standalone.conversation.sync_elicitation(&sessions);
                 self.refresh_snapshot();

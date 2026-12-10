@@ -239,9 +239,8 @@ pub struct TasksEventsParams {
 
 /// `tasks.events` result: the task's structured feed, oldest-first. `session_id`
 /// is the resolved live (or most recent) session, `None` when the task has no
-/// structured state source. This buffer is in-memory only; after a reload a
-/// client renders the durable `RunSummary` persisted in `task.output` instead
-/// (and falls back to the plain output view when there is none).
+/// structured state source. The daemon pages this from the durable
+/// `agent_events` log; the live in-memory ring is only a cache.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct TasksEventsResult {
@@ -259,6 +258,23 @@ pub struct TasksEventsResult {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub commands: Option<Vec<AgentCommand>>,
 }
+
+/// `agents.events` params: page one session's durable normalized-event log.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct AgentsEventsParams {
+    /// The Favetto-local session id (never the provider's ACP id).
+    pub session_id: String,
+    #[serde(default, deserialize_with = "lenient")]
+    pub after: Option<u64>,
+    #[serde(default, deserialize_with = "lenient")]
+    pub limit: Option<u64>,
+}
+
+/// `agents.events` result: the session's structured feed, oldest-first. The
+/// shape mirrors [`TasksEventsResult`] so both routes can share the client
+/// merge path; `session_id` echoes the requested session.
+pub type AgentsEventsResult = TasksEventsResult;
 
 /// `tasks.session` result: the Favetto-created agent session associated with the
 /// task, or `None` when the task never launched one.
@@ -1340,6 +1356,8 @@ rpc_calls! {
     AgentsAttachCall => method::AGENTS_ATTACH, SessionIdParams, AgentAttachResult;
     /// Typed call for `agents.close`.
     AgentsCloseCall => method::AGENTS_CLOSE, SessionIdParams, AgentCloseResult;
+    /// Typed call for `agents.events`.
+    AgentsEventsCall => method::AGENTS_EVENTS, AgentsEventsParams, AgentsEventsResult;
     /// Typed call for `agents.reply`.
     AgentsReplyCall => method::AGENTS_REPLY, AgentReplyParams, AgentReplyResult;
     /// Typed call for `agents.reply_elicitation`.
@@ -1595,6 +1613,11 @@ pub const CLIENT_CALLS: &[RpcCallSpec] = &[
         method: method::AGENTS_CLOSE,
         params_schema: schema_of::<SessionIdParams>,
         result_schema: schema_of::<AgentCloseResult>,
+    },
+    RpcCallSpec {
+        method: method::AGENTS_EVENTS,
+        params_schema: schema_of::<AgentsEventsParams>,
+        result_schema: schema_of::<AgentsEventsResult>,
     },
     RpcCallSpec {
         method: method::AGENTS_REPLY,

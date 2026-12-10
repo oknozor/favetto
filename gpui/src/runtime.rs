@@ -32,14 +32,14 @@ use favetto_wire::rpc::{
     AgentCancelResult, AgentCloseResult, AgentElicitationReplyParams, AgentElicitationReplyResult,
     AgentLogoutParams, AgentLogoutResult, AgentOptionsResult, AgentPromptParams, AgentPromptResult,
     AgentReplyParams, AgentReplyResult, AgentSetModeParams, AgentSetOptionParams,
-    AgentsHistoryParams, AgentsHistoryResult, CatalogEntry, CatalogGetParams, ConfigGetCall,
-    ConfigGetResult, ConfigSetCall, ConfigSetParams, ConfigSetResult, EmptyParams, FilesListParams,
-    FilesListResult, PingParams, PingResult, ProvidersListParams, ProvidersListResult,
-    ReposActivateParams, ReposListResult, ScheduleDeleteParams, ScheduleUpsertParams,
-    SchedulesDeleteResult, SessionIdParams, SkillsListParams, SkillsListResult, StartAgentParams,
-    StartOneshotParams, StartOneshotResult, TaskIdParams, TasksDeleteResult, TasksEventsParams,
-    TasksListParams, TasksSessionResult, TasksStartParams, WorkflowCancelResultBody,
-    WorkflowInspectParams, WorkflowRetryParams,
+    AgentsEventsParams, AgentsEventsResult, AgentsHistoryParams, AgentsHistoryResult, CatalogEntry,
+    CatalogGetParams, ConfigGetCall, ConfigGetResult, ConfigSetCall, ConfigSetParams,
+    ConfigSetResult, EmptyParams, FilesListParams, FilesListResult, PingParams, PingResult,
+    ProvidersListParams, ProvidersListResult, ReposActivateParams, ReposListResult,
+    ScheduleDeleteParams, ScheduleUpsertParams, SchedulesDeleteResult, SessionIdParams,
+    SkillsListParams, SkillsListResult, StartAgentParams, StartOneshotParams, StartOneshotResult,
+    TaskIdParams, TasksDeleteResult, TasksEventsParams, TasksListParams, TasksSessionResult,
+    TasksStartParams, WorkflowCancelResultBody, WorkflowInspectParams, WorkflowRetryParams,
 };
 use favetto_wire::workflow::WorkflowInspect;
 use uuid::Uuid;
@@ -96,6 +96,9 @@ pub enum Command {
     CloseAgent { session_id: String },
     /// Fetch durable Favetto-local session history (`agents.history`).
     LoadAgentHistory,
+    /// Backfill one stand-alone session's durable structured feed
+    /// (`agents.events`), from `after` (zero on a switch, a cursor on retry).
+    LoadAgentEvents { session_id: String, after: u64 },
     /// Fetch one agent's pre-start provider/model catalog (`providers.list`).
     LoadAgentProviders { agent: String },
     /// Reattach a live/retained session by Favetto-local id (`agents.attach`).
@@ -253,6 +256,11 @@ pub enum Update {
     /// `agents.history` completed for the Agent panel's session switcher.
     AgentHistoryLoaded {
         result: Result<AgentsHistoryResult, ClientError>,
+    },
+    /// An `agents.events` backfill completed for one stand-alone session.
+    AgentEventsLoaded {
+        session_id: String,
+        result: Result<Box<AgentsEventsResult>, ClientError>,
     },
     /// `providers.list` completed for one agent's pre-start model picker.
     AgentProvidersLoaded {
@@ -655,6 +663,11 @@ impl Runtime {
         self.send(Command::LoadAgentSession { session_id });
     }
 
+    /// Backfill one stand-alone session's durable structured feed.
+    pub fn load_agent_events(&self, session_id: String, after: u64) {
+        self.send(Command::LoadAgentEvents { session_id, after });
+    }
+
     /// Change one advertised ACP config option.
     pub fn set_agent_option(
         &self,
@@ -865,6 +878,9 @@ async fn worker(config: ClientConfig, commands: Receiver<Command>, updates: Send
             }
             Command::LoadAgentHistory => {
                 spawn_agent_history(client.clone(), updates.clone());
+            }
+            Command::LoadAgentEvents { session_id, after } => {
+                spawn_agent_events_load(client.clone(), updates.clone(), session_id, after);
             }
             Command::LoadAgentProviders { agent } => {
                 spawn_agent_providers(client.clone(), updates.clone(), agent);
@@ -1556,6 +1572,80 @@ fn spawn_agent_load(client: Arc<RpcClient>, updates: Sender<Update>, session_id:
             .await
             .map(Box::new);
         let _ = updates.try_send(Update::AgentSessionLoaded { session_id, result });
+    });
+}
+
+/// Spawn the stand-alone Agent panel's structured-event backfill.
+///
+/// Mirrors the task-detail paging: the daemon caps one page at 2000 events and
+/// persists the full log, so page forward until a short page or a cursor that
+/// stops advancing. A partial failure keeps the pages already fetched.
+fn spawn_agent_events_load(
+    client: Arc<RpcClient>,
+    updates: Sender<Update>,
+    session_id: String,
+    after: u64,
+) {
+    tokio::spawn(async move {
+        const PAGE: u64 = 2000;
+        const MAX_PAGES: usize = 50;
+
+        let mut events = Vec::new();
+        let mut cursor = after;
+        let mut next_cursor = after;
+        let mut plan = None;
+        let mut commands = None;
+        let mut failure = None;
+
+        for _ in 0..MAX_PAGES {
+            let page = client
+                .agents_events(AgentsEventsParams {
+                    session_id: session_id.clone(),
+                    after: Some(cursor),
+                    limit: Some(PAGE),
+                })
+                .await;
+            match page {
+                Ok(page) => {
+                    if page.plan.is_some() {
+                        plan = page.plan.clone();
+                    }
+                    if page.commands.is_some() {
+                        commands = page.commands.clone();
+                    }
+                    next_cursor = next_cursor.max(page.next_cursor);
+                    let count = page.events.len();
+                    let last_seq = page.events.last().map(|event| event.seq);
+                    let advanced = page.next_cursor.max(last_seq.unwrap_or(cursor));
+                    events.extend(page.events);
+                    if count < PAGE as usize || advanced <= cursor {
+                        break;
+                    }
+                    cursor = advanced;
+                }
+                Err(error) => {
+                    failure = Some(error);
+                    break;
+                }
+            }
+        }
+
+        // A first-page failure is reported; a later one keeps the readable
+        // prefix and lets the next open/retry fill the rest.
+        let result = match failure {
+            Some(error) if events.is_empty() => Err(error),
+            _ => {
+                events.sort_by_key(|event| event.seq);
+                Ok(Box::new(AgentsEventsResult {
+                    session_id: Some(session_id.clone()),
+                    events,
+                    next_cursor,
+                    plan,
+                    commands,
+                }))
+            }
+        };
+        let _ = updates.try_send(Update::AgentEventsLoaded { session_id, result });
     });
 }
 

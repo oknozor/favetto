@@ -260,6 +260,8 @@ typed_calls! {
     agents_attach => AgentsAttachCall,
     /// `agents.close`.
     agents_close => AgentsCloseCall,
+    /// `agents.events`.
+    agents_events => AgentsEventsCall,
     /// `agents.load`.
     agents_load => AgentsLoadCall,
     /// `agents.prompt`.

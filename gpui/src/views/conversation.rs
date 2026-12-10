@@ -13,9 +13,9 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use favetto_wire::model::{
-    AgentAuthState, AgentAuthStatus, AgentPlanEntry, AgentPlanStatus, ContentRole,
-    InputReply, MessageRole, RunSummary, SessionConfigKind, SessionConfigOption,
-    SessionConfigValue, SessionModes,
+    AgentAuthState, AgentAuthStatus, AgentPlanEntry, AgentPlanStatus, ContentRole, InputReply,
+    MessageRole, RunSummary, SessionConfigKind, SessionConfigOption, SessionConfigValue,
+    SessionModes,
 };
 use gpui::{
     div, list, prelude::*, px, AnyElement, Bounds, Context, Div, Entity, FocusHandle, Hsla,
@@ -1502,22 +1502,18 @@ impl ConversationPanel {
                     OutputSource::Summary
                 )
             });
-        let structured_history = feed_readable || has_summary;
+        // A successful restore needs no banner: the structured feed (or the raw
+        // transcript fallback) speaks for itself. Only the in-flight and failure
+        // states get chrome.
+        if let SessionRestore::Restored(restored) = restore {
+            return self.restored_transcript(theme, restored, feed_readable, has_summary, cx);
+        }
         let (headline, color) = match restore {
             SessionRestore::Checking => ("Restoring conversation…".to_string(), theme.colors.muted),
             SessionRestore::Attaching { .. } => {
                 ("Restoring conversation…".to_string(), theme.colors.warning)
             }
-            SessionRestore::Restored(restored) => {
-                if restored.has_transcript() || structured_history {
-                    ("Restored conversation".to_string(), theme.colors.success)
-                } else {
-                    (
-                        "Conversation restored, but it has no readable text yet".to_string(),
-                        theme.colors.warning,
-                    )
-                }
-            }
+            SessionRestore::Restored(_) => unreachable!("handled above"),
             SessionRestore::Unavailable(_) => (
                 "No agent conversation to restore".to_string(),
                 theme.colors.muted,
@@ -1527,7 +1523,7 @@ impl ConversationPanel {
                 theme.colors.danger,
             ),
         };
-        let detail = restore_detail_text(restore, feed_readable, has_summary);
+        let detail = restore_detail_text(restore);
 
         let restoring = matches!(
             restore,
@@ -1540,7 +1536,7 @@ impl ConversationPanel {
             .map(|conversation| conversation.target.animation_key())
             .unwrap_or_else(|| "restore".to_string());
 
-        let mut panel = div()
+        let panel = div()
             .id("conversation-restore")
             .flex()
             .flex_col()
@@ -1574,54 +1570,91 @@ impl ConversationPanel {
                     .child(detail),
             );
 
-        if let SessionRestore::Restored(restored) = restore {
-            if show_raw_transcript(restored.has_transcript(), feed_readable, has_summary) {
-                // The transcript is a snapshot, so scroll it to the tail once
-                // per restored session/content size; the structured feed below
-                // carries anything newer.
-                let key = (restored.session_id.clone(), restored.transcript.len());
-                if self.restored_scroll_key.as_ref() != Some(&key) {
-                    self.restored_scroll_key = Some(key);
-                    let handle = self.restored_scroll.clone();
-                    cx.defer(move |_cx| handle.scroll_to_bottom());
-                }
-                let transcript_style = mono_text_style(theme.font.xs, theme.colors.text);
-                let transcript = {
-                    let mut paint = markdown_view::PaintContext {
-                        theme,
-                        base: &transcript_style,
-                        state: &self.state,
-                        focuses: &self.copy_focuses,
-                        cx,
-                    };
-                    markdown_view::plain_selectable(
-                        &mut paint,
-                        RESTORE_SELECTION_KEY,
-                        restored.transcript.clone(),
-                        &transcript_style,
-                    )
-                };
-                panel = panel.child(
+        Some(panel)
+    }
+
+    /// A restored session's raw transcript fallback, without restore chrome.
+    ///
+    /// The durable structured feed is the primary history. The transcript is
+    /// only painted when that feed has no readable prose (an old daemon, or a
+    /// session whose events were never recorded), so the user never loses the
+    /// text but also never sees an internal "restored" status banner.
+    fn restored_transcript(
+        &mut self,
+        theme: &Theme,
+        restored: &crate::detail::RestoredSession,
+        feed_readable: bool,
+        has_summary: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<Stateful<Div>> {
+        // While the durable feed is in flight, wait for it instead of flashing
+        // the raw transcript and replacing it a moment later.
+        let loading = self.agent_route(cx)
+            && self
+                .state
+                .read(cx)
+                .active_conversation()
+                .is_some_and(|conversation| {
+                    conversation.events_loading && !conversation.events_loaded
+                });
+        if loading {
+            return None;
+        }
+        if !show_raw_transcript(restored.has_transcript(), feed_readable, has_summary) {
+            return None;
+        }
+        // The transcript is a snapshot, so scroll it to the tail once per
+        // restored session/content size; a live feed carries anything newer.
+        let key = (restored.session_id.clone(), restored.transcript.len());
+        if self.restored_scroll_key.as_ref() != Some(&key) {
+            self.restored_scroll_key = Some(key);
+            let handle = self.restored_scroll.clone();
+            cx.defer(move |_cx| handle.scroll_to_bottom());
+        }
+        let transcript_style = mono_text_style(theme.font.xs, theme.colors.text);
+        let transcript = {
+            let mut paint = markdown_view::PaintContext {
+                theme,
+                base: &transcript_style,
+                state: &self.state,
+                focuses: &self.copy_focuses,
+                cx,
+            };
+            markdown_view::plain_selectable(
+                &mut paint,
+                RESTORE_SELECTION_KEY,
+                restored.transcript.clone(),
+                &transcript_style,
+            )
+        };
+        // gpui paints no scrollbar of its own, so the transcript pane gets the
+        // same overlay as the feed and the raw output.
+        let transcript_view = cx.entity().downgrade();
+        let scrollbar = components::vertical_scrollbar(
+            theme,
+            "conversation-restored-transcript-bar",
+            components::ScrollbarSource::Handle(self.restored_scroll.clone()),
+            &self.restored_scrollbar,
+            move |_window, cx| {
+                let _ = transcript_view.update(cx, |_this, cx| cx.notify());
+            },
+        );
+        Some(
+            div()
+                .id("conversation-restored-transcript-panel")
+                .flex()
+                .flex_col()
+                .gap(px(2.0))
+                .px(px(theme.spacing.s3))
+                .py(px(theme.spacing.s2))
+                .child(
                     div()
-                        .mt(px(theme.spacing.s1))
                         .text_size(px(theme.font.xs))
                         .font_weight(gpui::FontWeight::SEMIBOLD)
                         .text_color(theme.colors.muted)
                         .child("Raw agent transcript"),
-                );
-                // gpui paints no scrollbar of its own, so the transcript pane
-                // gets the same overlay as the feed and the raw output.
-                let transcript_view = cx.entity().downgrade();
-                let scrollbar = components::vertical_scrollbar(
-                    theme,
-                    "conversation-restored-transcript-bar",
-                    components::ScrollbarSource::Handle(self.restored_scroll.clone()),
-                    &self.restored_scrollbar,
-                    move |_window, cx| {
-                        let _ = transcript_view.update(cx, |_this, cx| cx.notify());
-                    },
-                );
-                panel = panel.child(
+                )
+                .child(
                     div()
                         .relative()
                         .child(
@@ -1641,18 +1674,8 @@ impl ConversationPanel {
                                 .child(transcript),
                         )
                         .when_some(scrollbar, |pane, bar| pane.child(bar)),
-                );
-            } else if structured_history {
-                panel = panel.child(
-                    div()
-                        .text_size(px(theme.font.xs))
-                        .text_color(theme.colors.muted)
-                        .child("The restored conversation is shown below."),
-                );
-            }
-        }
-
-        Some(panel)
+                ),
+        )
     }
 
     fn merged_output_content(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
@@ -1872,8 +1895,7 @@ impl ConversationPanel {
                     },
                     |this, cx| {
                         this.state.update(cx, |state, cx| {
-                            state.refresh_snapshot();
-                            cx.notify();
+                            state.retry_standalone_events(cx);
                         });
                     },
                     cx,
@@ -3702,7 +3724,7 @@ fn show_raw_transcript(has_transcript: bool, feed_readable: bool, has_summary: b
 
 /// The detail line under the restore banner. The session id is an internal
 /// routing key, so this never includes it.
-fn restore_detail_text(restore: &SessionRestore, feed_readable: bool, has_summary: bool) -> String {
+fn restore_detail_text(restore: &SessionRestore) -> String {
     match restore {
         SessionRestore::Checking => {
             "Looking up the agent session associated with this run.".to_string()
@@ -3711,18 +3733,8 @@ fn restore_detail_text(restore: &SessionRestore, feed_readable: bool, has_summar
             "Attaching to the {agent} session{}.",
             if *live { " · live" } else { "" }
         ),
-        SessionRestore::Restored(restored) => {
-            let identity = format!("{} · {}", restored.agent, restored.state_label());
-            if feed_readable {
-                format!("{identity} · the replay is shown in the structured feed below.")
-            } else if has_summary {
-                format!("{identity} · the run summary is shown below.")
-            } else if restored.has_transcript() {
-                format!("{identity} · no structured replay; showing the raw agent transcript.")
-            } else {
-                format!("{identity} · waiting for the agent's first response.")
-            }
-        }
+        // A successful restore renders no banner; the feed speaks for itself.
+        SessionRestore::Restored(_) => String::new(),
         SessionRestore::Unavailable(reason) | SessionRestore::Failed(reason) => reason.clone(),
     }
 }
@@ -3758,10 +3770,13 @@ mod tests {
             agent: "opencode".to_string(),
             live: true,
         };
-        let detail = restore_detail_text(&attaching, false, false);
-        assert_eq!(detail, "Attaching to the opencode session · live.");
-        assert!(!detail.contains("ses_internal"));
+        assert_eq!(
+            restore_detail_text(&attaching),
+            "Attaching to the opencode session · live."
+        );
 
+        // A restored session gets no banner, so there is no internal status
+        // line (agent, state or session id) to leak.
         let restored = SessionRestore::Restored(crate::detail::RestoredSession {
             session_id: "ses_internal".to_string(),
             agent: "opencode".to_string(),
@@ -3769,9 +3784,7 @@ mod tests {
             seq: 0,
             transcript: String::new(),
         });
-        let detail = restore_detail_text(&restored, false, false);
-        assert!(detail.starts_with("opencode · ended"), "{detail}");
-        assert!(!detail.contains("ses_internal"));
+        assert!(restore_detail_text(&restored).is_empty());
     }
 
     #[test]

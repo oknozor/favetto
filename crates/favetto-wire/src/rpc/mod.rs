@@ -180,6 +180,10 @@ pub mod method {
     pub const AGENTS_ATTACH: &str = "agents.attach";
     /// Terminate a session.
     pub const AGENTS_CLOSE: &str = "agents.close";
+    /// Backfill one session's normalized agent-event feed from its durable
+    /// `agent_events` log. Task-backed clients use `tasks.events`; the
+    /// stand-alone Agent panel has no task, so it pages this by session id.
+    pub const AGENTS_EVENTS: &str = "agents.events";
     /// Answer a structured input request on a session's state channel.
     pub const AGENTS_REPLY: &str = "agents.reply";
     /// Answer an ACP v1 form elicitation request.
@@ -420,6 +424,13 @@ pub const CLIENT_METHODS: &[(&str, &str)] = &[
         "Attach to a session: returns the session and a replay of its output.",
     ),
     (method::AGENTS_CLOSE, "Terminate a session."),
+    (
+        method::AGENTS_EVENTS,
+        "Backfill one session's normalized agent-event feed from its durable \
+         `agent_events` log (`after`/`next_cursor` are per-session `seq`s). \
+         `tasks.events` resolves the session by task; the stand-alone Agent panel \
+         has no task, so it pages this by session id.",
+    ),
     (
         method::AGENTS_REPLY,
         "Answer a structured input request on a session's state channel.",
@@ -716,6 +727,7 @@ mod tests {
             method::AGENTS_CANCEL,
             method::AGENTS_ATTACH,
             method::AGENTS_CLOSE,
+            method::AGENTS_EVENTS,
             method::AGENTS_REPLY,
             method::AGENTS_REPLY_ELICITATION,
             method::AGENTS_OPTIONS,

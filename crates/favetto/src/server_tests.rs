@@ -3430,6 +3430,64 @@ async fn call_ok(state: &Arc<State>, method: &str, params: serde_json::Value) ->
     resp.result.expect("result")
 }
 
+#[tokio::test]
+async fn agents_events_pages_a_standalone_sessions_durable_log() {
+    let dir = temp_dir("agents-events");
+    let tasks_dir = dir.join("tasks");
+    std::fs::create_dir_all(&tasks_dir).unwrap();
+    let state = test_state(&dir, &tasks_dir).await;
+
+    let text = favetto_core::agent_state::AgentStateEvent::TextDelta {
+        role: favetto_core::model::MessageRole::Assistant,
+        text: "hello".to_string(),
+    };
+    crate::db::insert_agent_event(&state.db, "local-agent", None, 1, &text)
+        .await
+        .unwrap();
+    crate::db::insert_agent_event(
+        &state.db,
+        "local-agent",
+        None,
+        2,
+        &favetto_core::agent_state::AgentStateEvent::TurnStarted,
+    )
+    .await
+    .unwrap();
+
+    // A short page reports the cursor of its last event, so the client pages
+    // forward by `next_cursor` rather than re-reading the same rows.
+    let first = call_ok(
+        &state,
+        method::AGENTS_EVENTS,
+        serde_json::json!({ "session_id": "local-agent", "after": 0, "limit": 1 }),
+    )
+    .await;
+    assert_eq!(first["session_id"], "local-agent");
+    assert_eq!(first["events"].as_array().unwrap().len(), 1);
+    assert_eq!(first["next_cursor"], 1);
+
+    let rest = call_ok(
+        &state,
+        method::AGENTS_EVENTS,
+        serde_json::json!({ "session_id": "local-agent", "after": 1, "limit": 100 }),
+    )
+    .await;
+    assert_eq!(rest["events"].as_array().unwrap().len(), 1);
+    assert_eq!(rest["next_cursor"], 2);
+
+    // An unknown session is an empty feed, not an error.
+    let none = call_ok(
+        &state,
+        method::AGENTS_EVENTS,
+        serde_json::json!({ "session_id": "missing", "after": 0 }),
+    )
+    .await;
+    assert!(none["events"].as_array().unwrap().is_empty());
+    assert_eq!(none["next_cursor"], 0);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Create a repo with a `.favetto/tasks` catalog and return its path.
 fn make_repo(root: &Path, name: &str) -> std::path::PathBuf {
     let repo = root.join(name);

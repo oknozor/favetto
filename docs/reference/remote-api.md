@@ -57,6 +57,7 @@ A `Request` carries `id`, `method`, and `params`; the matching `Response` carrie
 | `agents.cancel` | Interrupt the in-flight turn of a structured (ACP) agent session. |
 | `agents.attach` | Attach to a session: returns the session and a replay of its output. |
 | `agents.close` | Terminate a session. |
+| `agents.events` | Backfill one session's normalized agent-event feed from its durable `agent_events` log (`after`/`next_cursor` are per-session `seq`s). `tasks.events` resolves the session by task; the stand-alone Agent panel has no task, so it pages this by session id. |
 | `agents.reply` | Answer a structured input request on a session's state channel. |
 | `agents.reply_elicitation` | Answer an ACP v1 form elicitation request with accept, decline or cancel. |
 | `agents.options` | Read a live ACP session's advertised config options and session modes. The returned snapshot is the same one `agents.list` exposes. |
@@ -833,6 +834,28 @@ Terminate a session.
 | Field | Type | Default | Required | Description |
 |-------|------|---------|----------|-------------|
 | `closed` | string | — | yes |  |
+
+### `agents.events`
+
+Backfill one session's normalized agent-event feed from its durable `agent_events` log (`after`/`next_cursor` are per-session `seq`s). `tasks.events` resolves the session by task; the stand-alone Agent panel has no task, so it pages this by session id.
+
+**Request**
+
+| Field | Type | Default | Required | Description |
+|-------|------|---------|----------|-------------|
+| `session_id` | string | — | yes | The Favetto-local session id (never the provider's ACP id). |
+| `after` | integer (optional) | null | no |  |
+| `limit` | integer (optional) | null | no |  |
+
+**Response**
+
+| Field | Type | Default | Required | Description |
+|-------|------|---------|----------|-------------|
+| `session_id` | string (optional) | — | no |  |
+| `events` | AgentEventPush[] | — | yes |  |
+| `next_cursor` | integer | — | yes |  |
+| `plan` | AgentPlanEntry[] (optional) | — | no | The session's current plan at `next_cursor`, when it has one. `None` means there is no structured session; `Some(empty)` means the agent explicitly cleared the plan. |
+| `commands` | AgentCommand[] (optional) | — | no | The session's current command list at `next_cursor`, with the same `None`/empty distinction as [`Self::plan`]. |
 
 ### `agents.reply`
 
