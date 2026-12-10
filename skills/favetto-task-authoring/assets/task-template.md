@@ -4,7 +4,7 @@
 
 # agent = "opencode"              # an [agents.*] entry; overrides the default
 # provider = "my-provider"        # model provider; only used with `model`
-# model = "my-model"              # model id; switches to the agent's run_args
+# model = "my-model"              # model id; selected through the ACP model option
 # cwd = "/path/to/checkout"       # working directory for the run
 # kind = "action"                 # "action" runs a built-in step; no agent/session
 # schedule = "0 0 8 * * *"        # recurring (mutually exclusive with `needs`)
@@ -13,6 +13,8 @@
 # spawn_file = ".favetto/handoff.json"
 # spawn_new_root = false          # each spawn child gets its own workflow root
 # sign = "off"                    # "off" | "ssh" | "gpg"
+# mcp = ["files"]                 # MCP servers forwarded to the session; absent = all
+# permission = "ask"              # "ask" | "allow" | "deny"
 # worktree = false                # read-only tasks: no worktree or branch
 
 # For kind = "action", replace the agent keys above with an [action] block and

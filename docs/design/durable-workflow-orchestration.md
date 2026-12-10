@@ -4,12 +4,13 @@ Design and implementation plan for turning favetto's existing task graph into a
 durable, inspectable execution substrate that an external controller (human or
 LLM) can safely drive.
 
-Status: proposed
+Status: historical design snapshot (implemented; agent runtime is ACP-only)
 Scope: shared types (`crates/favetto-core`), daemon (`crates/favetto`), TUI
 (`crates/favetto-tui`), docs.
-Non-goal: replacing the embedded terminal, the `needs`/`spawn` model, or the
+Non-goal: replacing the agent runtime, the `needs`/`spawn` model, or the
 `all_finished` fan-in, and — importantly — **adding an agent loop to the daemon**.
-Per the architecture, favetto orchestrates; all reasoning stays in external CLIs.
+Per the architecture, favetto orchestrates; all reasoning stays in external
+agents.
 
 ---
 
@@ -123,7 +124,7 @@ Add to `model.rs`:
 pub enum FailureKind {
     /// The agent ran and reported failure (non-zero exit, rejected work, …).
     Agent,
-    /// The daemon could not start or supervise the run (spawn/PTY/daemon fault).
+    /// The daemon could not start or supervise the run (spawn/daemon fault).
     Infrastructure,
     /// The run exceeded its deadline.
     Timeout,
@@ -507,7 +508,7 @@ contract. Use `feat!` only if a field becomes required.
 - **DB**: additive migration on a legacy database; `task_runs` pruning; root
   queries against `idx_tasks_root_id`.
 - **RPC**: `workflow.inspect`, `workflow.cancel`, `tasks.retry` round-trips with
-  the existing fake-agent/PTY fixtures.
+  the existing fake-agent fixtures.
 - **Compat**: deserialize legacy `Task` payloads (missing `failure`/`attempt`) and
   legacy `TaskFinished` payloads unchanged; confirm `:finished` still fires on
   failure.

@@ -8,6 +8,26 @@ The same rules also live in `.github/workflows/ci.yml`, `cog.toml`, the README's
 [releasing guide](docs/guide/releasing.md); this file is the single place to read
 first.
 
+## Documentation changes
+
+Documentation is part of the contract. Any change to CLI flags, config structs,
+event kinds, RPC methods, task header keys, environment variables, workspace
+members, keybindings, or the architecture must update the matching guide or
+reference in the **same pull request**. The generated pages
+(`docs/reference/cli.md`, `config.md`, `events.md`, `remote-api.md`) and
+`docs/public/favetto-schema.json` are rebuilt from source — edit the Rust doc
+comments, then regenerate; never edit them by hand.
+
+Prefer one canonical statement per fact (for example, `docs/guide/agents.md` for
+the ACP runtime) and link to it from the other pages. `docs/design/` holds
+historical snapshots and is not part of the current manual.
+
+`crates/favetto/tests/docs_site.rs` guards the manual: every workspace member is
+in the README/AGENT/architecture layout, every user-facing `FAVETTO_*` variable
+is in the environment reference, the task reference covers every header key, the
+config example matches the schema sections, backticked `docs/**.md` references
+resolve, and retired PTY vocabulary stays out of the current manual.
+
 ## Pre-push gates
 
 Run these from the workspace root. They match CI exactly and must all pass before
@@ -26,6 +46,7 @@ then fail if the committed output changed:
 ```bash
 cargo run --locked -p favetto -- __doc
 git diff --exit-code -- docs/reference docs/public/favetto-schema.json
+cargo nextest run --locked -p favetto --test docs_site
 ```
 
 The documentation site build is the last gate; it fails on dead internal links:
@@ -86,6 +107,7 @@ ignored. Only `main` receives version bumps (`branch_whitelist = ["main"]` in
 - Workspace members:
   - `crates/favetto-wire` — platform-free shared wire/domain types (serde/MessagePack); re-exported by `favetto-core`.
   - `crates/favetto-core` — config/tasks/workflow; re-exports the `favetto-wire` types (no HTTP/DB/LLM).
+  - `crates/favetto-cron` — cron-expression scheduling used by the daemon.
   - `crates/favetto-providers` — provider/model catalog (opencode auth + models.dev).
   - `crates/favetto-tui` — the dependency-light terminal client binary.
   - `crates/favetto-mcp` — the stdio MCP supervisor server for the workflow plane.

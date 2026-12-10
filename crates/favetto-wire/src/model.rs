@@ -192,7 +192,7 @@ pub struct TaskRun {
 pub enum FailureKind {
     /// The agent ran and reported failure (non-zero exit, rejected work, …).
     Agent,
-    /// The daemon could not start or supervise the run (spawn/PTY/daemon fault).
+    /// The daemon could not start or supervise the run (spawn/daemon fault).
     Infrastructure,
     /// The run exceeded its deadline.
     Timeout,
@@ -293,10 +293,10 @@ pub struct Task {
     /// its id); a spawned child inherits its parent's root.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub root_id: Option<Uuid>,
-    /// True when the run was started by a user and should execute in the agent's
-    /// interactive TUI (the Agent panel attaches to it live). Programmatic starts
-    /// (scheduler, `needs`, `spawn`) leave this false and run headless. Defaults
-    /// to false so older payloads and rows decode unchanged.
+    /// True when the run was started by a user and should execute as an
+    /// interactive session (the Agent panel attaches to the live ACP session).
+    /// Programmatic starts (scheduler, `needs`, `spawn`) leave this false and run
+    /// headless. Defaults to false so older payloads and rows decode unchanged.
     #[serde(default)]
     pub interactive: bool,
     /// Optional per-launch agent override. A manual launch can run the task with
@@ -587,8 +587,8 @@ pub struct AwaitingInputReason {
     /// The prompt text (the last visible lines), for context.
     pub message: String,
     /// Transport-specific correlation id, when the prompt can be answered
-    /// through a structured channel (`agents.reply`). Absent for screen-detected
-    /// prompts.
+    /// through a structured channel (`agents.reply`). Absent when the agent
+    /// reports the block without a correlating request id.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub request_id: Option<String>,
     /// Selectable options the prompt offers; empty means free-form text.
@@ -603,11 +603,16 @@ pub struct AwaitingInputReason {
 }
 
 /// How an agent session is driven.
+///
+/// Every current session is [`AgentBackend::Acp`]. The PTY backend was removed
+/// with the ACP cutover; [`AgentBackend::Pty`] survives only so payloads written
+/// by an older daemon still decode.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum AgentBackend {
-    /// A CLI running in a PTY, observed through its rendered screen.
+    /// Legacy PTY-backed session from the removed terminal runtime. Never set by
+    /// the current daemon; retained for wire compatibility with old payloads.
     #[default]
     Pty,
     /// An ACP server driven over JSON-RPC (structured messages and tool calls).
@@ -741,8 +746,8 @@ pub struct AgentSessionInfo {
     pub id: String,
     /// Name of the `[agents.*]` entry that launched it.
     pub agent: String,
-    /// Whether this session is PTY-backed or ACP-backed. Clients use it to pick
-    /// between terminal-frame rendering and structured event rendering.
+    /// Session transport backend. Current sessions are always `Acp`; a `Pty`
+    /// value only appears on legacy payloads and is rendered as structured state.
     #[serde(default)]
     pub backend: AgentBackend,
     /// Catalog task this session is attached to, if any.
@@ -750,7 +755,7 @@ pub struct AgentSessionInfo {
     /// Whether the child process is still running.
     pub running: bool,
     /// Whether this is an unattended run (machine-readable output) rather than an
-    /// interactive TUI that can be attached.
+    /// interactive session a client can prompt.
     #[serde(default)]
     pub headless: bool,
     /// The agent's own session id (e.g. opencode's), captured from its output.
@@ -781,8 +786,8 @@ pub struct AgentSessionInfo {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub modes: Option<SessionModes>,
     /// Session-scoped ACP authentication state, when the agent advertised any
-    /// methods or required sign-in. Absent for PTY sessions and agents that
-    /// neither advertise auth methods nor logout.
+    /// methods or required sign-in. Absent for agents that neither advertise auth
+    /// methods nor logout.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auth: Option<AgentAuthState>,
     /// Which registered MCP servers this session selected and actually
@@ -923,11 +928,11 @@ pub struct ProviderSessionsResult {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct AgentCapabilities {
-    /// Can run an attachable interactive TUI (the Agent panel).
+    /// Can run an attachable interactive session (the Agent panel).
     #[serde(default)]
     pub interactive: bool,
     /// Speaks the Agent Client Protocol, so prompts, tool calls and permissions
-    /// arrive as structured events instead of a terminal screen.
+    /// arrive as structured events rather than terminal output.
     #[serde(default)]
     pub acp: bool,
     /// Can run a task unattended (non-interactively).
@@ -951,8 +956,8 @@ pub struct AgentCapabilities {
     /// Seeds, but does not submit, a prompt (needs an Enter press).
     #[serde(default)]
     pub prompt_prefill: bool,
-    /// Can be seeded with a prompt in interactive mode (`prompt_args` and/or
-    /// `submit_prompt`), so a user-started task can run in the real TUI.
+    /// Can be seeded with a prompt in interactive mode, so a user-started task
+    /// can run in a live Agent-panel session.
     #[serde(default)]
     pub interactive_prompt: bool,
     /// Reports live state through a structured channel.
@@ -962,9 +967,8 @@ pub struct AgentCapabilities {
     #[serde(default)]
     pub permission_channel: bool,
     /// Can open a second, interactive session attached to an already-running
-    /// headless run without racing its session file (e.g. opencode's managed
-    /// server), so the Agent panel can show the real TUI concurrently with the
-    /// run instead of its machine output.
+    /// headless run without racing its session file, so the Agent panel can show
+    /// the live conversation concurrently with the run's machine output.
     #[serde(default)]
     pub concurrent_attach: bool,
 }

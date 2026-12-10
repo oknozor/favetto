@@ -637,9 +637,9 @@ async fn refresh_lists(client: &Client, app: &mut App) {
 /// Send a `tasks.start` request and refresh the list tabs afterwards.
 ///
 /// Every call is user-initiated (Catalog **Enter** / the variable popup), so the
-/// run is marked `interactive`: the executor launches the agent's real TUI and
-/// the Agent panel attaches to it live. Programmatic starts (scheduler,
-/// `needs`, `spawn`) stay headless.
+/// run is marked `interactive`: the executor keeps a live ACP session and the
+/// Agent panel attaches to it. Programmatic starts (scheduler, `needs`, `spawn`)
+/// stay headless.
 async fn start_task(client: &Client, app: &mut App, mut params: serde_json::Value) {
     let name = params
         .get("name")

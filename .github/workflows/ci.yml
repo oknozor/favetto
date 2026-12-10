@@ -77,6 +77,8 @@ jobs:
         run: cargo run --locked -p favetto -- __doc
       - name: Fail when the committed reference is stale
         run: git diff --exit-code -- docs/reference docs/public/favetto-schema.json
+      - name: Run documentation drift guards
+        run: cargo test --locked -p favetto --test docs_site
       - uses: actions/setup-node@v7
         with:
           node-version: 20

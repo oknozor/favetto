@@ -59,8 +59,6 @@
         },
         "keep_worktree": false,
         "max_output_bytes": 262144,
-        "detect_awaiting_input": true,
-        "awaiting_input_quiet_ms": 8000,
         "stale_run": "fail",
         "retry": {
           "max_attempts": 1,
@@ -126,7 +124,7 @@
       }
     },
     "AgentConfig": {
-      "description": "How an agent's live state is observed (see\n`docs/design/agent-state-adapters.md`).\n\nAn external agent, launched as an Agent Client Protocol (ACP) server.\n\n`command` and `args` must start the agent in its ACP mode (for example\n`command = \"opencode\"`, `args = [\"acp\"]`). Favetto speaks ACP over the\nprocess's stdin/stdout; prompts, tool calls and permission requests are\nstructured protocol messages, not terminal text. Adding another compatible\nagent is configuration, not code.",
+      "description": "How an agent's live state is observed (see `docs/guide/agents.md`).\n\nAn external agent, launched as an Agent Client Protocol (ACP) server.\n\n`command` and `args` must start the agent in its ACP mode (for example\n`command = \"opencode\"`, `args = [\"acp\"]`). Favetto speaks ACP over the\nprocess's stdin/stdout; prompts, tool calls and permission requests are\nstructured protocol messages, not terminal text. Adding another compatible\nagent is configuration, not code.",
       "type": "object",
       "properties": {
         "command": {
@@ -546,18 +544,6 @@
           "minimum": 0,
           "default": 262144
         },
-        "detect_awaiting_input": {
-          "description": "Detect when a running agent is blocked waiting for user input and surface\nit as `awaiting_input` on the task (default true).",
-          "type": "boolean",
-          "default": true
-        },
-        "awaiting_input_quiet_ms": {
-          "description": "How long the PTY must be quiet (ms) before the generic prompt detector\nfires (default 8000). Agent-specific detectors ignore this.",
-          "type": "integer",
-          "format": "uint64",
-          "minimum": 0,
-          "default": 8000
-        },
         "stale_run": {
           "description": "Startup policy for a task left in flight by a previous daemon: `\"fail\"`\n(default) marks it failed, `\"retry\"` re-enqueues it for a fresh attempt.",
           "$ref": "#/$defs/StaleRunPolicy",
@@ -681,7 +667,7 @@
           "const": "agent"
         },
         {
-          "description": "The daemon could not start or supervise the run (spawn/PTY/daemon fault).",
+          "description": "The daemon could not start or supervise the run (spawn/daemon fault).",
           "type": "string",
           "const": "infrastructure"
         },

@@ -50,14 +50,14 @@ struct RunOutcome {
     usage: Option<AgentUsage>,
     /// `Some` for a non-zero exit / vanished session / failed turn.
     failure: Option<Failure>,
-    /// The interactive TUI process is still alive after its turn finished. Its
-    /// worktree must be kept, since the session still runs inside it.
+    /// The interactive session process is still alive after its turn finished.
+    /// Its worktree must be kept, since the session still runs inside it.
     alive: bool,
 }
 
 /// A run that failed before producing a [`RunOutcome`], tagged with its kind.
 /// Used for failures raised before the agent is launched (no agent configured,
-/// agent unavailable, PTY spawn fault).
+/// agent unavailable, process spawn fault).
 struct RunError {
     kind: FailureKind,
     message: String,
@@ -427,7 +427,7 @@ fn normalized(value: Option<String>) -> Option<String> {
 
 /// Enqueue a task (idle), announcing it on the bus and emitting `TaskIdle`. The
 /// task is its own workflow root (no lineage). `interactive` marks a
-/// user-started run that should execute in the agent's real TUI.
+/// user-started run that should keep a live ACP session for the Agent panel.
 pub async fn enqueue_task(
     state: &State,
     name: String,
@@ -991,8 +991,8 @@ fn truncate_text(s: &str, max: usize) -> (String, bool) {
 ///
 /// The rendered prompt is handed to the agent as a single command-line
 /// argument, and Linux caps one argument at 128 KiB (`MAX_ARG_STRLEN`). When it
-/// is exceeded `execve` fails with `E2BIG`, which the PTY spawner surfaces as an
-/// opaque `fatal runtime error: assertion failed: output.write(&bytes).is_ok()`
+/// is exceeded `execve` fails with `E2BIG`, which the agent spawner surfaces as
+/// an opaque `fatal runtime error: assertion failed: output.write(&bytes).is_ok()`
 /// abort. Keep the embedded payload well under that limit.
 const PREV_OUTPUT_BYTES: usize = 48 * 1024;
 
@@ -1643,10 +1643,10 @@ async fn run_action_task(
 
 /// Run a task as one ACP prompt turn.
 ///
-/// Unlike the PTY path there is no process-exit lifecycle: the session closes
-/// itself after the turn, and success is decided by [`AcpOutcome::succeeded`]
-/// (normal stop reason, no recorded error, and an actual answer) rather than by
-/// `stop_reason` alone.
+/// Unlike an attached interactive session there is no process-exit lifecycle: the
+/// session closes itself after the turn, and success is decided by
+/// [`AcpOutcome::succeeded`] (normal stop reason, no recorded error, and an
+/// actual answer) rather than by `stop_reason` alone.
 #[allow(
     clippy::too_many_arguments,
     reason = "the headless run path threads task, run, agent, definition, prompt, cwd, and model"

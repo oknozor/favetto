@@ -1,7 +1,7 @@
 # Environment variables
 
 favetto reads a small set of environment variables for paths, client behaviour,
-and integration secrets. Anything not listed here is configured in
+integration secrets and operational overrides. Every other setting lives in
 `config.toml`; see the [configuration reference](./config).
 
 ## Paths and config
@@ -26,7 +26,14 @@ and integration secrets. Anything not listed here is configured in
 | `FAVETTO_SOUND` | TUI | `1/true/on/yes` or `0/false/off/no/none`; overrides `[tui.sound].enabled`. |
 | `FAVETTO_SOUND_DIR` | TUI | Overrides `[tui.sound].sound_dir`. |
 | `FAVETTO_SOUND_COMMAND` | TUI | Overrides the sound player command. |
+| `FAVETTO_REDUCE_MOTION` | GPUI | `1/true/yes/on` forces reduced motion, the inverse values force full motion. When unset, the desktop's GTK animation setting decides. |
 | `FAVETTO_NO_AGENT_WRAP` | daemon | Set to skip the `favetto __agent-exec` supervisor wrapper and launch agents directly (debugging only). |
+
+## Operational overrides
+
+| Variable | Used by | Description |
+|----------|---------|-------------|
+| `FAVETTO_ACP_SETUP_TIMEOUT_MS` | daemon | Startup deadline for one ACP session in milliseconds (default 30000). Prompt turns are never bounded by this timeout. |
 
 ## Secrets and integrations
 
