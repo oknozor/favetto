@@ -1252,12 +1252,29 @@ async fn dispatch_method(state: &Arc<State>, req: &Request) -> Result<serde_json
         }
 
         method::PROVIDERS_LIST => {
-            // ACP agents expose model choices through session options, not a
-            // provider catalog. Until that is surfaced, the list is empty.
+            // ACP agents expose model choices through session options; the
+            // one-shot wizard still uses the opencode-provider catalog for its
+            // provider/model steps.
             let _: ProvidersListParams = parse_params(&req.method, &req.params)?;
-            to_value(ProvidersListResult {
-                providers: Vec::new(),
-            })
+            let configured = favetto_providers::configured_providers().unwrap_or_default();
+            let catalog = crate::pricing::catalog().await;
+            let providers: Vec<ProviderInfo> = catalog
+                .into_iter()
+                .filter(|provider| configured.iter().any(|id| id == &provider.id))
+                .map(|provider| ProviderInfo {
+                    id: provider.id,
+                    name: provider.name,
+                    models: provider
+                        .models
+                        .into_iter()
+                        .map(|model| ProviderModelInfo {
+                            id: model.id,
+                            name: model.name,
+                        })
+                        .collect(),
+                })
+                .collect();
+            to_value(ProvidersListResult { providers })
         }
 
         method::AGENTS_PROMPT => {

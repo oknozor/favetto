@@ -2818,11 +2818,16 @@ fn usage_formatting_helpers_are_compact_and_guarded() {
     assert_eq!(short_tokens(2_500_000), "2.5M");
 
     // Unknown cost is not the same as a reported zero.
+    let zero = AgentCost::usd(0.0);
+    let reported = AgentCost::usd(0.0312);
+    let estimated = AgentCost::estimated(0.0123, AgentCost::USD);
     assert_eq!(format_cost(None), "—");
-    assert_eq!(format_cost(Some(0.0)), "$0.0000");
-    assert_eq!(format_cost(Some(0.0312)), "$0.0312");
+    assert_eq!(format_cost(Some(&zero)), "$0.0000");
+    assert_eq!(format_cost(Some(&reported)), "$0.0312");
+    assert_eq!(format_cost(Some(&estimated)), "~$0.0123");
     assert_eq!(cost_bar_value(None), 0);
-    assert_eq!(cost_bar_value(Some(0.5)), 500_000);
+    assert_eq!(cost_bar_value(Some(&reported)), 31_200);
+    assert_eq!(cost_bar_value(Some(&AgentCost::new(2.0, "credits"))), 0);
 
     let start = Timestamp::from_unix_timestamp_millis(1_700_000_000_000).unwrap();
     assert_eq!(bucket_label(UsagePeriod::Year, start).len(), 3);

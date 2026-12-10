@@ -153,6 +153,7 @@ fn spawn_daemon_child(root: &Path, socket: &Path, listen: &str) -> Child {
         .stderr(Stdio::from(log))
         .env_remove("FAVETTO_CONFIG")
         .env_remove("FAVETTO_DATA_DIR")
+        .env("FAVETTO_NO_PRICING_NETWORK", "1")
         .spawn()
         .expect("spawn favetto daemon")
 }

@@ -25,6 +25,7 @@ test = false
 [dependencies]
 favetto-core = { path = "../favetto-core" }
 favetto-cron = { path = "../favetto-cron" }
+favetto-providers = { path = "../favetto-providers" }
 favetto-tui = { path = "../favetto-tui" }
 
 agent-client-protocol = { version = "5.4", default-features = false, features = [

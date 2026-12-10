@@ -1754,6 +1754,101 @@ async fn usage_stats_keep_unknown_cost_distinct_from_a_reported_zero() {
 }
 
 #[tokio::test]
+async fn estimated_costs_persist_and_backfill_historical_runs() {
+    let (dir, pool) = scratch_pool("usage-backfill").await;
+    let now = Timestamp::from_unix_timestamp_millis(1_700_000_000_000).unwrap();
+    let task = Uuid::new_v4();
+
+    // A fresh run carries its estimate through the cost columns and reads back
+    // marked as estimated.
+    let mut current = run_at(task, 1);
+    current.status = RunStatus::Succeeded;
+    current.finished_at = Some(now);
+    current.model = Some("opencode-go/deepseek-v4.1-flash".to_string());
+    current.usage = Some(AgentUsage {
+        input_tokens: 1_000_000,
+        output_tokens: 1_000_000,
+        cost: Some(AgentCost::estimated(0.75, AgentCost::USD)),
+        ..Default::default()
+    });
+    insert_task_run(&pool, &current).await.unwrap();
+    let stored = get_task_run(&pool, current.id).await.unwrap().unwrap();
+    let stored_cost = stored.usage.unwrap().reported_cost().unwrap();
+    assert!(stored_cost.estimated);
+    assert_eq!(stored_cost.amount, 0.75);
+
+    // Historical false zeros from the ACP adapter.
+    let mut false_zero = run_at(task, 2);
+    false_zero.status = RunStatus::Succeeded;
+    false_zero.finished_at = Some(now);
+    false_zero.model = Some("opencode-go/deepseek-v4.1-flash".to_string());
+    false_zero.usage = Some(tokens(1_000_000, 1_000_000, Some(0.0)));
+    insert_task_run(&pool, &false_zero).await.unwrap();
+
+    // A positive agent report must never be overwritten.
+    let mut reported = run_at(task, 3);
+    reported.status = RunStatus::Succeeded;
+    reported.finished_at = Some(now);
+    reported.model = Some("opencode-go/deepseek-v4.1-flash".to_string());
+    reported.usage = Some(tokens(10, 2, Some(5.0)));
+    insert_task_run(&pool, &reported).await.unwrap();
+
+    // No pricing for the stored model: the false zero stays untouched.
+    let mut unknown_model = run_at(task, 4);
+    unknown_model.status = RunStatus::Succeeded;
+    unknown_model.finished_at = Some(now);
+    unknown_model.model = Some("unknown/model".to_string());
+    unknown_model.usage = Some(tokens(1_000_000, 1_000_000, Some(0.0)));
+    insert_task_run(&pool, &unknown_model).await.unwrap();
+
+    let pricing = favetto_providers::ModelCost {
+        input: Some(0.15),
+        output: Some(0.60),
+        ..Default::default()
+    };
+    let report = backfill_run_costs(&pool, |model| {
+        (model == Some("opencode-go/deepseek-v4.1-flash")).then_some(pricing)
+    })
+    .await
+    .unwrap();
+    assert_eq!(report.scanned, 2);
+    assert_eq!(report.updated, 1);
+
+    let runs = list_task_runs(&pool, task).await.unwrap();
+    let backfilled = runs
+        .iter()
+        .find(|run| run.id == false_zero.id)
+        .and_then(|run| run.usage.as_ref())
+        .and_then(|usage| usage.reported_cost())
+        .unwrap();
+    assert!(backfilled.estimated);
+    assert!((backfilled.amount - 0.75).abs() < 1e-9);
+
+    let untouched = runs
+        .iter()
+        .find(|run| run.id == reported.id)
+        .and_then(|run| run.usage.as_ref())
+        .and_then(|usage| usage.reported_cost())
+        .unwrap();
+    assert!(!untouched.estimated);
+    assert_eq!(untouched.amount, 5.0);
+
+    let still_zero = runs
+        .iter()
+        .find(|run| run.id == unknown_model.id)
+        .and_then(|run| run.usage.as_ref())
+        .and_then(|usage| usage.reported_cost())
+        .unwrap();
+    assert_eq!(still_zero.amount, 0.0);
+
+    let stats = usage_stats(&pool, UsagePeriod::Day, now).await.unwrap();
+    assert!(stats.totals.usage.cost_usd.unwrap() > 0.0);
+    assert!(stats.totals.usage.reported_cost().unwrap().estimated);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
 async fn usage_stats_buckets_by_day_and_month() {
     let (dir, pool) = scratch_pool("usage-coarse").await;
     let now = Timestamp::from_unix_timestamp_millis(1_700_000_000_000).unwrap();

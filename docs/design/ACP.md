@@ -12,7 +12,7 @@ It is **not a complete implementation of all stable ACP v1 features**. Many opti
 
 1. `session/cancel` does not resolve outstanding permission requests with the required `cancelled` outcome, and the runtime appears to send that notification only once per connection.
 2. The runtime sends optional `session/close` without checking that the agent advertised close support.
-3. ACP `usage_update` cost is treated as USD regardless of its currency and is accumulated as a delta even though ACP reports cumulative session state.
+3. ACP `usage_update` cost is preserved with its currency and folded as a cumulative snapshot. A non-positive agent cost is treated as unknown and priced from catalog/token data when possible.
 4. Common message content other than text is discarded rather than retained or displayed as a placeholder.
 
 **Overall assessment:** solid v1 core / incomplete v1 feature coverage, with correctness issues in cancellation, optional close negotiation, and usage mapping. **ACP v2 support: none.** The implementation imports `agent_client_protocol::v1`, requests `ProtocolVersion::V1`, and uses v1 session and prompt semantics.
@@ -83,11 +83,11 @@ There is a second cancellation concern: the connection's control task has a `can
 
 ### 2. Usage updates have snapshot semantics, but Favetto sums them
 
-ACP v1 `usage_update` reports the session's current context usage and cumulative cost. Favetto maps `used`/`size` correctly to context fields, but maps `cost.amount` directly to `cost_usd` without checking `cost.currency` (`acp.rs`, around lines 1261–1270). ACP explicitly allows non-USD units such as `credits`, so a credits amount can be shown as dollars.
+ACP v1 `usage_update` reports the session's current context usage and cumulative cost. Favetto maps `used`/`size` correctly to context fields and preserves `cost.currency` for non-USD units such as `credits`. Each update is folded as a replacement snapshot (`AgentUsage::apply_snapshot`), while prompt-response token totals fold incrementally.
 
-Further, `AgentLiveState::apply` merges each `AgentStateEvent::Usage` with `AgentUsage::merge` (`agents/mod.rs`, around lines 248–252), and `merge` adds `cost_usd` (`favetto-wire/src/agent_state.rs`, around lines 104–120). If the agent emits cumulative values 0.01 then 0.02, Favetto records 0.03, not the current 0.02. Context values are correctly treated as latest snapshots, but cost is not.
+The shipped `opencode` adapter reports `cost.amount = 0` in every context snapshot even for priced models, so a zero (or absent) agent cost is treated as "unknown", not as an authoritative free run. When the selected model has published models.dev pricing, the prompt-response token counters are priced locally into a USD estimate (marked with `AgentCost::estimated` and rendered as `~$0.0123`). A later zero-cost snapshot cannot erase an estimate, and a positive agent-reported cost always wins over one. The estimate is persisted on `task_runs` and historical false zeros are re-estimated at startup from the stored token columns and `task_runs.model`.
 
-**Suggested fix:** preserve the currency or only populate `cost_usd` for USD; model ACP usage updates as replacement snapshots rather than additive usage deltas (or convert them to deltas before folding). Test repeated cumulative updates and a non-USD currency.
+**Remaining limitation:** ACP v1's prompt response has no cost field, so an agent that returns per-request usage instead of cumulative usage can only be estimated per turn. Multi-turn interactive sessions with a cumulative adapter remain a documented follow-up.
 
 ### 3. Non-text message content is silently dropped
 

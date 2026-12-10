@@ -161,6 +161,7 @@ CREATE TABLE IF NOT EXISTS task_runs (
     cost_usd            REAL,
     cost_amount         REAL,
     cost_currency       TEXT,
+    cost_estimated      INTEGER,
     context_used        INTEGER,
     context_size        INTEGER
 );
@@ -316,6 +317,7 @@ pub async fn migrate(pool: &SqlitePool) -> anyhow::Result<()> {
         "cost_usd REAL",
         "cost_amount REAL",
         "cost_currency TEXT",
+        "cost_estimated INTEGER",
         "context_used INTEGER",
         "context_size INTEGER",
     ] {
@@ -435,7 +437,7 @@ pub async fn get_task(pool: &SqlitePool, id: Uuid) -> anyhow::Result<Option<Task
     let row = sqlx::query(
         "SELECT t.id, t.name, t.status, t.attempt, t.input, t.output, t.dedupe_key, t.created_at, t.started_at, t.finished_at, t.error, t.failure, t.session_id, t.session_title, t.parent_id, t.root_id, t.interactive, t.agent, t.provider, t.model, \
                 r.input_tokens, r.output_tokens, r.reasoning_tokens, r.cache_read_tokens, r.cache_write_tokens, \
-                r.cost_usd, r.cost_amount, r.cost_currency, r.context_used, r.context_size \
+                r.cost_usd, r.cost_amount, r.cost_currency, r.cost_estimated, r.context_used, r.context_size \
          FROM tasks t \
          LEFT JOIN task_runs r ON r.task_id = t.id AND r.attempt = t.attempt \
          WHERE t.id = ?",
@@ -467,7 +469,7 @@ pub async fn list_tasks(pool: &SqlitePool, limit: i64) -> anyhow::Result<Vec<Tas
     let rows = sqlx::query(
         "SELECT t.id, t.name, t.status, t.attempt, t.input, t.dedupe_key, t.created_at, t.started_at, t.finished_at, t.error, t.failure, t.session_id, t.session_title, t.parent_id, t.root_id, t.interactive, t.agent, t.provider, t.model, \
                 r.input_tokens, r.output_tokens, r.reasoning_tokens, r.cache_read_tokens, r.cache_write_tokens, \
-                r.cost_usd, r.cost_amount, r.cost_currency, r.context_used, r.context_size \
+                r.cost_usd, r.cost_amount, r.cost_currency, r.cost_estimated, r.context_used, r.context_size \
          FROM tasks t \
          LEFT JOIN task_runs r ON r.task_id = t.id AND r.attempt = t.attempt \
          ORDER BY t.created_at DESC LIMIT ?",
@@ -633,18 +635,26 @@ fn usage_from_row(row: &SqliteRow) -> Option<AgentUsage> {
         .try_get::<Option<String>, _>("cost_currency")
         .ok()
         .flatten();
+    let cost_estimated = row
+        .try_get::<Option<i64>, _>("cost_estimated")
+        .ok()
+        .flatten()
+        .is_some_and(|value| value != 0);
     let context_used = row.try_get::<Option<i64>, _>("context_used").ok().flatten();
     let context_size = row.try_get::<Option<i64>, _>("context_size").ok().flatten();
     // New rows store the currency-qualified amount separately so a non-USD unit
     // is never mistaken for dollars. Legacy rows only have `cost_usd`, which was
     // always USD.
-    let cost = match cost_amount {
+    let mut cost = match cost_amount {
         Some(amount) => Some(AgentCost::new(
             amount,
             cost_currency.unwrap_or_else(|| AgentCost::USD.to_string()),
         )),
         None => cost_usd.map(AgentCost::usd),
     };
+    if let Some(cost) = &mut cost {
+        cost.estimated = cost_estimated && cost.amount > 0.0;
+    }
     if input.is_none()
         && output.is_none()
         && reasoning.is_none()
@@ -1570,15 +1580,18 @@ pub async fn list_root_dependencies(
 // Task runs
 // ---------------------------------------------------------------------------
 
-/// Split a usage's reported cost into the legacy USD column, the
-/// currency-qualified amount, and its unit. Non-USD amounts leave `cost_usd`
-/// NULL so they can never be summed with dollars or rendered as USD.
-fn usage_cost_columns(usage: Option<&AgentUsage>) -> (Option<f64>, Option<f64>, Option<String>) {
+/// Split a usage's cost into the legacy USD column, the currency-qualified
+/// amount, its unit and whether it was locally estimated. Non-USD amounts leave
+/// `cost_usd` NULL so they can never be summed with dollars or rendered as USD.
+fn usage_cost_columns(
+    usage: Option<&AgentUsage>,
+) -> (Option<f64>, Option<f64>, Option<String>, Option<i64>) {
     let Some(cost) = usage.and_then(|usage| usage.reported_cost()) else {
-        return (None, None, None);
+        return (None, None, None, None);
     };
     let usd = cost.is_usd().then_some(cost.amount);
-    (usd, Some(cost.amount), Some(cost.currency))
+    let estimated = (cost.estimated && cost.amount > 0.0).then_some(1);
+    (usd, Some(cost.amount), Some(cost.currency), estimated)
 }
 
 /// Insert a run row.
@@ -1589,15 +1602,16 @@ pub async fn insert_task_run<'e, E>(executor: E, run: &TaskRun) -> anyhow::Resul
 where
     E: sqlx::Executor<'e, Database = sqlx::Sqlite>,
 {
-    let (cost_usd, cost_amount, cost_currency) = usage_cost_columns(run.usage.as_ref());
+    let (cost_usd, cost_amount, cost_currency, cost_estimated) =
+        usage_cost_columns(run.usage.as_ref());
     let tokens = usage_token_columns(run.usage.as_ref());
     let (context_used, context_size) = usage_context_columns(run.usage.as_ref());
     sqlx::query(
         "INSERT INTO task_runs
             (id, task_id, attempt, status, agent, model, session_id, started_at, finished_at, exit_code, error, failure,
              input_tokens, output_tokens, reasoning_tokens, cache_read_tokens, cache_write_tokens, cost_usd,
-             cost_amount, cost_currency, context_used, context_size)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+             cost_amount, cost_currency, cost_estimated, context_used, context_size)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(run.id.to_string())
     .bind(run.task_id.to_string())
@@ -1619,6 +1633,7 @@ where
     .bind(cost_usd)
     .bind(cost_amount)
     .bind(cost_currency)
+    .bind(cost_estimated)
     .bind(context_used)
     .bind(context_size)
     .execute(executor)
@@ -1632,7 +1647,7 @@ pub async fn get_task_run(pool: &SqlitePool, id: Uuid) -> anyhow::Result<Option<
     let row = sqlx::query(
         "SELECT id, task_id, attempt, status, agent, model, session_id, started_at, finished_at, exit_code, error, failure, \
                 input_tokens, output_tokens, reasoning_tokens, cache_read_tokens, cache_write_tokens, cost_usd, \
-                cost_amount, cost_currency, context_used, context_size \
+                cost_amount, cost_currency, cost_estimated, context_used, context_size \
          FROM task_runs WHERE id = ?",
     )
     .bind(id.to_string())
@@ -1647,7 +1662,7 @@ pub async fn list_task_runs(pool: &SqlitePool, task_id: Uuid) -> anyhow::Result<
     let rows = sqlx::query(
         "SELECT id, task_id, attempt, status, agent, model, session_id, started_at, finished_at, exit_code, error, failure, \
                 input_tokens, output_tokens, reasoning_tokens, cache_read_tokens, cache_write_tokens, cost_usd, \
-                cost_amount, cost_currency, context_used, context_size \
+                cost_amount, cost_currency, cost_estimated, context_used, context_size \
          FROM task_runs WHERE task_id = ? ORDER BY attempt ASC, started_at ASC",
     )
     .bind(task_id.to_string())
@@ -1665,7 +1680,7 @@ pub async fn get_active_task_run(
     let row = sqlx::query(
         "SELECT id, task_id, attempt, status, agent, model, session_id, started_at, finished_at, exit_code, error, failure, \
                 input_tokens, output_tokens, reasoning_tokens, cache_read_tokens, cache_write_tokens, cost_usd, \
-                cost_amount, cost_currency, context_used, context_size \
+                cost_amount, cost_currency, cost_estimated, context_used, context_size \
          FROM task_runs WHERE task_id = ? AND status IN ('pending', 'running', 'awaiting_input') \
          ORDER BY attempt DESC LIMIT 1",
     )
@@ -1681,7 +1696,7 @@ pub async fn list_active_task_runs(pool: &SqlitePool) -> anyhow::Result<Vec<Task
     let rows = sqlx::query(
         "SELECT id, task_id, attempt, status, agent, model, session_id, started_at, finished_at, exit_code, error, failure, \
                 input_tokens, output_tokens, reasoning_tokens, cache_read_tokens, cache_write_tokens, cost_usd, \
-                cost_amount, cost_currency, context_used, context_size \
+                cost_amount, cost_currency, cost_estimated, context_used, context_size \
          FROM task_runs WHERE status IN ('pending', 'running', 'awaiting_input') \
          ORDER BY started_at ASC",
     )
@@ -1697,7 +1712,8 @@ pub async fn list_active_task_runs(pool: &SqlitePool) -> anyhow::Result<Vec<Task
 /// earlier is kept when `None` is passed. Takes a whole [`TaskRun`] because the
 /// executor already has one in hand when finishing an attempt.
 pub async fn finalize_task_run(pool: &SqlitePool, run: &TaskRun) -> anyhow::Result<bool> {
-    let (cost_usd, cost_amount, cost_currency) = usage_cost_columns(run.usage.as_ref());
+    let (cost_usd, cost_amount, cost_currency, cost_estimated) =
+        usage_cost_columns(run.usage.as_ref());
     let tokens = usage_token_columns(run.usage.as_ref());
     let (context_used, context_size) = usage_context_columns(run.usage.as_ref());
     let result = sqlx::query(
@@ -1718,6 +1734,7 @@ pub async fn finalize_task_run(pool: &SqlitePool, run: &TaskRun) -> anyhow::Resu
              cost_usd = ?,
              cost_amount = ?,
              cost_currency = ?,
+             cost_estimated = ?,
              context_used = ?,
              context_size = ?
          WHERE id = ?",
@@ -1743,6 +1760,7 @@ pub async fn finalize_task_run(pool: &SqlitePool, run: &TaskRun) -> anyhow::Resu
     .bind(cost_usd)
     .bind(cost_amount)
     .bind(cost_currency)
+    .bind(cost_estimated)
     .bind(context_used)
     .bind(context_size)
     .bind(run.id.to_string())
@@ -2304,6 +2322,107 @@ fn row_to_agent_session(row: &SqliteRow) -> AgentSessionRecord {
 // Usage aggregation
 // ---------------------------------------------------------------------------
 
+/// Result of [`backfill_run_costs`].
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct CostBackfill {
+    /// Runs that had token counters but no positive stored cost.
+    pub scanned: u64,
+    /// Runs whose cost columns were rewritten with a catalog estimate.
+    pub updated: u64,
+}
+
+/// Re-estimate historical runs that stored a false zero (or no cost) despite
+/// having token counters and a known model.
+///
+/// `pricing` resolves a stored `task_runs.model` selector to published rates.
+/// Rows with a positive reported amount (USD or another unit) are left alone:
+/// the agent's own report remains authoritative. This is safe to run repeatedly
+/// and does not touch runs without tokens.
+pub async fn backfill_run_costs<F>(
+    pool: &SqlitePool,
+    mut pricing: F,
+) -> anyhow::Result<CostBackfill>
+where
+    F: FnMut(Option<&str>) -> Option<favetto_providers::ModelCost>,
+{
+    let rows = sqlx::query(
+        "SELECT id, model, input_tokens, output_tokens, reasoning_tokens, \
+                cache_read_tokens, cache_write_tokens \
+         FROM task_runs \
+         WHERE finished_at IS NOT NULL \
+           AND (cost_usd IS NULL OR cost_usd = 0) \
+           AND (cost_amount IS NULL OR cost_amount = 0) \
+           AND COALESCE(input_tokens, 0) + COALESCE(output_tokens, 0) \
+             + COALESCE(reasoning_tokens, 0) + COALESCE(cache_read_tokens, 0) \
+             + COALESCE(cache_write_tokens, 0) > 0",
+    )
+    .fetch_all(pool)
+    .await?;
+
+    let mut report = CostBackfill::default();
+    for row in &rows {
+        report.scanned += 1;
+        let model: Option<String> = row.try_get::<Option<String>, _>("model").ok().flatten();
+        let Some(cost) = pricing(model.as_deref()) else {
+            continue;
+        };
+        let usage = AgentUsage {
+            input_tokens: row
+                .try_get::<Option<i64>, _>("input_tokens")
+                .ok()
+                .flatten()
+                .unwrap_or(0)
+                .max(0) as u64,
+            output_tokens: row
+                .try_get::<Option<i64>, _>("output_tokens")
+                .ok()
+                .flatten()
+                .unwrap_or(0)
+                .max(0) as u64,
+            reasoning_tokens: row
+                .try_get::<Option<i64>, _>("reasoning_tokens")
+                .ok()
+                .flatten()
+                .unwrap_or(0)
+                .max(0) as u64,
+            cache_read_tokens: row
+                .try_get::<Option<i64>, _>("cache_read_tokens")
+                .ok()
+                .flatten()
+                .unwrap_or(0)
+                .max(0) as u64,
+            cache_write_tokens: row
+                .try_get::<Option<i64>, _>("cache_write_tokens")
+                .ok()
+                .flatten()
+                .unwrap_or(0)
+                .max(0) as u64,
+            ..Default::default()
+        };
+        let Some(estimate) = crate::pricing::estimate_cost(&usage, &cost) else {
+            continue;
+        };
+        let (cost_usd, cost_amount, cost_currency, cost_estimated) =
+            usage_cost_columns(Some(&AgentUsage {
+                cost: Some(estimate),
+                ..Default::default()
+            }));
+        sqlx::query(
+            "UPDATE task_runs SET cost_usd = ?, cost_amount = ?, cost_currency = ?, \
+             cost_estimated = ? WHERE id = ?",
+        )
+        .bind(cost_usd)
+        .bind(cost_amount)
+        .bind(cost_currency)
+        .bind(cost_estimated)
+        .bind(row.get::<String, _>("id"))
+        .execute(pool)
+        .await?;
+        report.updated += 1;
+    }
+    Ok(report)
+}
+
 const HOUR_MS: i64 = 3_600_000;
 const DAY_MS: i64 = 86_400_000;
 
@@ -2346,6 +2465,7 @@ pub async fn usage_stats(
                 COALESCE(SUM(cache_read_tokens), 0) AS cache_read_tokens, \
                 COALESCE(SUM(cache_write_tokens), 0) AS cache_write_tokens, \
                 SUM(cost_usd) AS cost_usd, \
+                COALESCE(MAX(cost_estimated), 0) AS cost_estimated, \
                 COUNT(*) AS runs \
          FROM task_runs \
          WHERE finished_at IS NOT NULL AND finished_at >= ? AND finished_at < ? \
@@ -2361,6 +2481,15 @@ pub async fn usage_stats(
     for row in &rows {
         let key: String = row.get("bucket");
         let cost_usd = row.try_get::<Option<f64>, _>("cost_usd").ok().flatten();
+        let estimated = row
+            .try_get::<Option<i64>, _>("cost_estimated")
+            .ok()
+            .flatten()
+            .is_some_and(|value| value != 0);
+        let mut cost = cost_usd.map(AgentCost::usd);
+        if let Some(cost) = &mut cost {
+            cost.estimated = estimated && cost.amount > 0.0;
+        }
         let usage = AgentUsage {
             input_tokens: row.get::<i64, _>("input_tokens").max(0) as u64,
             output_tokens: row.get::<i64, _>("output_tokens").max(0) as u64,
@@ -2368,7 +2497,7 @@ pub async fn usage_stats(
             cache_read_tokens: row.get::<i64, _>("cache_read_tokens").max(0) as u64,
             cache_write_tokens: row.get::<i64, _>("cache_write_tokens").max(0) as u64,
             cost_usd,
-            cost: cost_usd.map(AgentCost::usd),
+            cost,
             context_used: None,
             context_size: None,
         };

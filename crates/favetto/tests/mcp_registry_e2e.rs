@@ -121,6 +121,7 @@ fn spawn_child(root: &Path) -> Child {
         .env("FAVETTO_TEST_MCP_TOKEN", "env-secret")
         .env_remove("FAVETTO_CONFIG")
         .env_remove("FAVETTO_DATA_DIR")
+        .env("FAVETTO_NO_PRICING_NETWORK", "1")
         .spawn()
         .expect("spawn favetto daemon")
 }

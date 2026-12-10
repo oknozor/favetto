@@ -2479,10 +2479,12 @@ fn wizard_walks_agent_provider_model_dir() {
                 favetto_providers::Model {
                     id: "deepseek-v4-flash".to_string(),
                     name: "DeepSeek V4 Flash".to_string(),
+                    cost: None,
                 },
                 favetto_providers::Model {
                     id: "deepseek-v4-pro".to_string(),
                     name: "DeepSeek V4 Pro".to_string(),
+                    cost: None,
                 },
             ],
         },
@@ -2492,6 +2494,7 @@ fn wizard_walks_agent_provider_model_dir() {
             models: vec![favetto_providers::Model {
                 id: "mistral-large".to_string(),
                 name: "Mistral Large".to_string(),
+                cost: None,
             }],
         },
     ]);

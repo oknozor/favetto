@@ -1014,6 +1014,7 @@ dependencies = [
  "favetto-core",
  "favetto-cron",
  "favetto-mcp",
+ "favetto-providers",
  "favetto-tui",
  "futures-util",
  "hex",
