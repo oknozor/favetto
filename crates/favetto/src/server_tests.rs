@@ -3798,3 +3798,62 @@ async fn tasks_delete_removes_terminal_runs_and_rejects_active_ones() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn providers_list_is_empty_for_an_agent_without_a_provider_source() {
+    let dir = temp_dir("providers-list-acp");
+    let tasks_dir = dir.join("tasks");
+    std::fs::create_dir_all(&tasks_dir).unwrap();
+    let state = test_state(&dir, &tasks_dir).await;
+
+    let resp = dispatch(
+        &state,
+        Request {
+            id: 1,
+            method: method::PROVIDERS_LIST.to_string(),
+            params: serde_json::json!({ "agent": "claude" }),
+        },
+    )
+    .await;
+    assert!(resp.error.is_none(), "{:?}", resp.error);
+    let result = resp.result.expect("providers.list result");
+    assert_eq!(result["providers"], serde_json::json!([]));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn providers_list_reports_the_opencode_capabilities() {
+    let dir = temp_dir("providers-capabilities");
+    let tasks_dir = dir.join("tasks");
+    std::fs::create_dir_all(&tasks_dir).unwrap();
+    let state = test_state(&dir, &tasks_dir).await;
+
+    let resp = dispatch(
+        &state,
+        Request {
+            id: 1,
+            method: method::AGENTS_LIST.to_string(),
+            params: serde_json::json!({}),
+        },
+    )
+    .await;
+    assert!(resp.error.is_none(), "{:?}", resp.error);
+    let entries = resp.result.expect("agents.list result");
+    let opencode = entries
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["name"] == "opencode")
+        .expect("opencode built-in");
+    assert_eq!(
+        opencode["capabilities"]["providers"],
+        serde_json::json!(true)
+    );
+    assert_eq!(
+        opencode["capabilities"]["model_selection"],
+        serde_json::json!(true)
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

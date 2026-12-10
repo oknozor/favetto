@@ -149,10 +149,18 @@ one first; it does not silently start elsewhere.
 
 The agent is fixed for an ACP session, so choosing another agent and starting a
 new session replaces the active one (the previous session is closed). The
-pre-start model field accepts a bare model id or `provider/model`. After start,
-model, thinking level and build/plan mode are changed through the agent's
-advertised config options and modes (`agents.set_option` / `agents.set_mode`);
-the panel does not invent a model selector when the agent advertises none.
+pre-start model control is a select menu fed by `providers.list`: **Agent
+default** is always first, provider groups and their models follow, and the
+current choice is marked with `✓`. Choosing a model stores the exact
+`provider`/`model` pair sent to `agents.start`; choosing **Agent default** sends
+neither. The picker scrolls over the form, is keyboard operable (`↑`/`↓`,
+`Home`/`End`, `Enter`, `Esc`) and caches each agent's catalog. Switching agents
+clears an incompatible override and refreshes that agent's choices. If the agent
+has no catalog, the control is disabled with an explanation instead of falling
+back to free text. After start, model, thinking level and build/plan mode are
+changed through the agent's advertised config options and modes
+(`agents.set_option` / `agents.set_mode`); the panel does not invent a model
+selector when the agent advertises none.
 Clicking a selector opens an anchored list of every advertised value, with the
 current value marked by `✓` and any agent-provided group names and descriptions
 shown in place. Choosing a row applies exactly that value (nothing cycles);
@@ -328,8 +336,9 @@ and is never used as one when loading a past session.
   error if the agent does not offer it. Live sessions also expose their complete
   ACP config-option and mode snapshots to clients; the TUI opens the picker with
   `Ctrl+S` in the Agent panel and GPUI renders the same controls above the task
-  detail tabs. The provider catalog (`providers.list`) is still empty; model
-  choices come from the session's ACP options.
+  detail tabs. The pre-start catalog (`providers.list`) is available for agents
+  with a provider source (opencode, from its `auth.json` plus models.dev);
+  other ACP agents expose model choices only through their session options.
 - Sessions can be restored across daemon restarts only when both Favetto's
   durable record and the agent's own persisted session survive, and the agent
   advertises ACP `loadSession`. A session created entirely outside Favetto is
@@ -338,5 +347,6 @@ and is never used as one when loading a past session.
   conversation; open the session from the TUI to read the full replay. A session
   whose daemon died before it recorded an ACP id remains `loading` and is not
   loadable.
-- The provider catalog (`providers.list`) is empty: ACP agents expose model
-  choices through session options rather than a catalog.
+- The provider catalog (`providers.list`) only covers agents with a provider
+  source (opencode). Other ACP agents expose model choices through session
+  options rather than a pre-start catalog.

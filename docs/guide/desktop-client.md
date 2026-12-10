@@ -124,14 +124,19 @@ with that repository's main checkout as `cwd`; it never falls back to the daemon
 cwd or a task worktree. With `repo: global` active, the panel asks you to select
 a repository instead of starting somewhere unexpected.
 
-Pick an available agent, optionally type a model override (a bare id or
-`provider/model`), and press **Start session** (`n` also starts a fresh
-session). The header freezes the start cwd; if you switch repositories while a
-session is live, the existing session keeps its original cwd — start a new one
-for the new checkout. **i** interrupts the current turn, **x** closes the
-session through `agents.close`, and **m** focuses the same slash-command
-composer as the task detail. Model, thinking level and build/plan mode appear in
-the shared session strip whenever the agent advertises them.
+Pick an available agent, choose a model from its provider catalog (or leave
+**Agent default**), and press **Start session** (`n` also starts a fresh
+session). The model control is a select menu, not a text field: it loads
+`providers.list` for the chosen agent, groups choices by provider, marks the
+current choice with `✓`, and caches each agent's catalog for the visit. When the
+agent has no catalog, the control is disabled and explains that a model can be
+chosen from the session bar after start. The header freezes the start cwd; if
+you switch repositories while a session is live, the existing session keeps its
+original cwd — start a new one for the new checkout. **i** interrupts the
+current turn, **x** closes the session through `agents.close`, and **m** focuses
+the same slash-command composer as the task detail. Model, thinking level and
+build/plan mode appear in the shared session strip whenever the agent
+advertises them.
 
 The **Sessions** panel is a persistent history drawer docked beside the
 conversation on wide windows and shown as an overlay drawer on narrow ones. It

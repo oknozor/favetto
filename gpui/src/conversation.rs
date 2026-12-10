@@ -1028,6 +1028,8 @@ pub enum SessionSelectTarget {
     Modes,
     /// One `SessionConfigKind::Select` option (`agents.set_option`).
     Option(String),
+    /// The Agent panel's pre-start model override (`agents.start`).
+    AgentModel,
 }
 
 /// One advertised value in an open session select list.
@@ -1043,6 +1045,10 @@ pub struct SessionSelectRow {
     pub group: Option<String>,
     /// Whether this is the value the session currently reports.
     pub selected: bool,
+    /// Exact provider id for a pre-start model row; `None` for other controls.
+    pub provider: Option<String>,
+    /// Exact model id for a pre-start model row; `None` for `Agent default`.
+    pub model: Option<String>,
 }
 
 /// A selector flattened into the list of values the agent advertises.
@@ -1076,6 +1082,8 @@ impl SessionSelect {
                 description: mode.description.clone(),
                 group: None,
                 selected: mode.id == current_value,
+                provider: None,
+                model: None,
             })
             .collect();
         let current_name = rows
@@ -1141,6 +1149,8 @@ fn select_rows(choices: &SessionConfigChoices, current: &str) -> Vec<SessionSele
                     description: choice.description.clone(),
                     group: None,
                     selected: choice.value == current,
+                    provider: None,
+                    model: None,
                 });
             }
         }
@@ -1153,6 +1163,8 @@ fn select_rows(choices: &SessionConfigChoices, current: &str) -> Vec<SessionSele
                         description: choice.description.clone(),
                         group: (!group.name.is_empty()).then(|| group.name.clone()),
                         selected: choice.value == current,
+                        provider: None,
+                        model: None,
                     });
                 }
             }
@@ -1256,6 +1268,22 @@ impl SessionSelectState {
         }
         let next = (open.highlighted as isize + delta).clamp(0, count as isize - 1);
         let next = next as usize;
+        if next == open.highlighted {
+            return false;
+        }
+        open.highlighted = next;
+        true
+    }
+
+    /// Highlight one advertised row by index, clamped to the list.
+    pub fn highlight(&mut self, index: usize) -> bool {
+        let Some(open) = self.open.as_mut() else {
+            return false;
+        };
+        if open.select.rows.is_empty() {
+            return false;
+        }
+        let next = index.min(open.select.rows.len() - 1);
         if next == open.highlighted {
             return false;
         }
