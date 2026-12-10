@@ -266,9 +266,8 @@ key is derived from it and the node's local `key`:
     "idempotency_key": "issue-151-run-1",
     "tasks": [
       { "key": "research", "name": "favetto/triage_issues" },
-      { "key": "plan", "name": "favetto/plan_issue", "depends_on": ["research"] },
       { "key": "implement", "name": "favetto/implement_issue",
-        "depends_on": ["plan"], "input": { "issue_id": 151 } }
+        "depends_on": ["research"], "input": { "issue_id": 151 } }
     ]
   }
 }

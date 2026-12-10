@@ -3,7 +3,7 @@
 # The supervisor is a *client* of the favetto MCP, like the reference supervisor
 # in crates/favetto-tui/examples/reference_supervisor.rs. It reads the selected
 # design, decomposes it into a dependency-ordered GitHub backlog, then drives the
-# existing repo:favetto/* catalog pipeline (triage -> plan -> implement -> merge)
+# existing repo:favetto/* catalog pipeline (triage -> implement -> merge)
 # through the MCP. Because one agent run cannot outlive a multi-day design
 # program, it re-arms itself by spawning this same task as a new root with the
 # next `round`, and stops by writing an empty manifest.
@@ -163,9 +163,9 @@ per observation, then re-inspect.
 
 - `favetto_start_task` with `name = "repo:favetto/triage_issues"` and `input = {}` →
   capture the returned root id.
-- The catalog is declarative: triage fans out to `plan_issue`, each plan to
-  `implement_issue`, and `merge_implementations` fires on
-  `implement_issue:all_finished`. The merge step then relaunches triage as a
+- The catalog is declarative: triage fans out directly to `implement_issue`, and
+  `merge_implementations` fires on `implement_issue:all_finished`. The merge
+  step then relaunches triage as a
   **new workflow root** (`spawn_new_root = true`) while work remains. You do not
   reimplement this sequencing; you observe it and handle the exceptions.
 
@@ -201,15 +201,15 @@ Repeat until a stop condition:
    idempotent call. Always pass a stable `dedupe_key` / `idempotency_key`
    (for example `design:{{ input.design }}:<backlog-key>`) and `depends_on` the
    real instance ids you read from `favetto_inspect`. **Never** spawn work the
-   catalog already spawned (plan→implement, implement→merge fan-in).
+   catalog already spawned (triage→implement, implement→merge fan-in).
 8. Cleanup: `favetto_cancel_task` / `favetto_cancel_workflow` superseded or
    duplicate roots only after recording why in the report, and never a root with
    a live PR unless it is genuinely a duplicate.
 
 Cross-issue dependencies are expressed through the `Depends on:` issue lines so
-their value can order the backlog; do not try to gate one issue's `plan` on
-another issue's `implement` with `workflow.create`, because that implement
-instance only exists at runtime and has no node key.
+their value can order the backlog; do not try to gate one issue on another
+issue's `implement_issue` with `workflow.create`, because those implement
+instances only exist at runtime and have no node key.
 
 ## 5. Stop conditions
 
@@ -271,7 +271,7 @@ workflow is still active.
 own run is observed, retried, cancelled, and answered from the same TUI, and its
 progress is one `workflow.inspect` away. The event cursor makes it resumable;
 worktree isolation keeps the supervisor in the base checkout while implementers
-work in branches; the catalog already owns triage→plan→implement→merge, so the
+work in branches; the catalog already owns triage→implement→merge, so the
 supervisor only expresses exceptions. Credentials, notifications, and the
 transport are reused rather than rebuilt.
 
