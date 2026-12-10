@@ -39,16 +39,18 @@ use crate::search::{self, SearchField, SearchQuery};
 use crate::tasks;
 
 /// The maximum number of event frames retained for one open detail. The daemon
-/// already caps the backfill at 2000; this keeps a long-running live feed from
-/// growing without bound while the window stays open.
-pub const MAX_RETAINED_EVENTS: usize = 2_000;
+/// persists the full event log and serves it uncapped, so this only keeps a
+/// long-running live feed from growing without bound while the window stays
+/// open; the virtualized list paints just the visible window.
+pub const MAX_RETAINED_EVENTS: usize = 100_000;
 
 /// The two tabs of the detail surface (docs §2): one merged output/feed view
 /// plus the attempt table.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum DetailTab {
-    /// The merged output view: the live feed while running, the durable
-    /// `RunSummary` once terminal, or the plain persisted blob as a fallback.
+    /// The merged output view: the replayed structured event feed when it has
+    /// any frames, the durable `RunSummary` as a fallback, or the plain
+    /// persisted blob.
     #[default]
     Output,
     /// The `tasks.runs` attempt table.
@@ -71,9 +73,11 @@ impl DetailTab {
 /// Where the merged output tab gets its rows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OutputSource {
-    /// The ephemeral live `agent.event` feed, while the task is non-terminal.
+    /// The structured event feed: live `agent.event` frames or the durable
+    /// `tasks.events` replay.
     Live,
-    /// The durable `RunSummary` decoded from `task.output`.
+    /// The durable `RunSummary` decoded from `task.output`, used when no event
+    /// log is available.
     Summary,
     /// No structured source: the plain persisted output.
     Plain,
@@ -81,14 +85,13 @@ pub enum OutputSource {
 
 /// Pick the merged output tab's source.
 ///
-/// While a task is non-terminal a live feed wins; once terminal the persisted
-/// summary wins. A terminal task that still has a cached live feed but no
-/// summary yet keeps showing the feed, so the tab never blanks during the
-/// transition.
-pub fn output_source(status: TaskStatus, has_live: bool, has_summary: bool) -> OutputSource {
-    if has_summary && (tasks::is_terminal(status) || !has_live) {
-        OutputSource::Summary
-    } else if has_live {
+/// The event feed wins whenever it has any frames, live or replayed. It keeps
+/// the chronological interleaving of prose, reasoning and tool calls, which a
+/// [`RunSummary`] cannot: its fields are grouped by kind. The summary is the
+/// fallback for a run whose event log was pruned, never existed, or failed to
+/// load, so a finished run still has a readable log after a restart.
+pub fn output_source(has_events: bool, has_summary: bool) -> OutputSource {
+    if has_events {
         OutputSource::Live
     } else if has_summary {
         OutputSource::Summary
@@ -111,12 +114,13 @@ pub fn extract_run_summary(value: &serde_json::Value) -> Option<RunSummary> {
     (!summary.is_empty()).then_some(summary)
 }
 
-/// Map a persisted [`RunSummary`] onto the feed view model, so a finished run's
-/// log renders after a reload or daemon restart when the live feed is gone.
+/// Map a persisted [`RunSummary`] onto the feed view model, so a finished run
+/// still has a readable log when its structured event log is unavailable.
 ///
-/// The summary is already coalesced, so this emits a canonical order — session,
-/// message, reasoning, tool cards, usage, error, run boundary — matching how a
-/// coding-agent transcript reads top to bottom.
+/// The summary is grouped by kind rather than event order, so it cannot rebuild
+/// the original interleaving of prose and tool calls. It is the fallback only;
+/// an available `tasks.events` replay must win. The emitted order is session,
+/// message, reasoning, tool cards, usage, error, run boundary.
 pub fn summary_feed(summary: &RunSummary) -> Vec<FeedItem> {
     let mut items = Vec::new();
     if let Some(title) = summary
@@ -1319,6 +1323,54 @@ fn bound_transcript(transcript: &str) -> String {
     format!("… (earlier transcript truncated for display)\n{tail}")
 }
 
+/// Turn a persisted plain-text output blob into feed rows, so a run without
+/// structured events still renders in the same styled feed as a live run:
+/// prose becomes assistant messages (rendered as Markdown) and the ACP
+/// adapter's synthetic `[tool] name: title` lines become tool cards.
+pub fn feed_from_output_text(text: &str) -> Vec<FeedItem> {
+    let mut items: Vec<FeedItem> = Vec::new();
+    let mut prose = String::new();
+    for line in text.lines() {
+        let trimmed = line.trim_start();
+        let marker = trimmed
+            .strip_prefix("[tool]")
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with(char::is_whitespace));
+        if marker {
+            if !prose.trim().is_empty() {
+                items.push(FeedItem::Message {
+                    role: MessageRole::Assistant,
+                    text: std::mem::take(&mut prose),
+                });
+            }
+            let rest = trimmed.strip_prefix("[tool]").unwrap_or(trimmed).trim();
+            let (name, title) = match rest.split_once(':') {
+                Some((name, title)) => (name.trim(), title.trim()),
+                None => (rest, ""),
+            };
+            items.push(FeedItem::Tool {
+                id: format!("output-{}", items.len()),
+                name: name.to_string(),
+                input: serde_json::Value::Null,
+                status: ToolStatus::Ok,
+                output: (!title.is_empty()).then(|| serde_json::Value::String(title.to_string())),
+                detail: None,
+            });
+        } else {
+            if !prose.is_empty() {
+                prose.push('\n');
+            }
+            prose.push_str(line);
+        }
+    }
+    if !prose.trim().is_empty() {
+        items.push(FeedItem::Message {
+            role: MessageRole::Assistant,
+            text: prose,
+        });
+    }
+    items
+}
+
 /// The client's per-task detail state. One lives on [`crate::state::ClientState`]
 /// for the selected run and is replaced when another run opens.
 ///
@@ -1886,39 +1938,18 @@ mod tests {
     }
 
     #[test]
-    fn output_source_switches_live_to_summary_without_blanking_the_transition() {
-        // Non-terminal: a live feed wins; without one, the durable summary.
-        for status in [
-            TaskStatus::Pending,
-            TaskStatus::Running,
-            TaskStatus::AwaitingInput,
-        ] {
-            assert_eq!(output_source(status, true, false), OutputSource::Live);
-            assert_eq!(output_source(status, true, true), OutputSource::Live);
-            assert_eq!(output_source(status, false, true), OutputSource::Summary);
-        }
+    fn output_source_prefers_the_event_log_in_every_run_state() {
+        // A structured feed wins whether it is live or replayed from history:
+        // only it preserves the chronological text/tool interleaving.
+        assert_eq!(output_source(true, false), OutputSource::Live);
+        assert_eq!(output_source(true, true), OutputSource::Live);
 
-        // Terminal: the persisted summary wins even with a cached feed.
-        for status in [
-            TaskStatus::Succeeded,
-            TaskStatus::Failed,
-            TaskStatus::Cancelled,
-        ] {
-            assert_eq!(output_source(status, true, true), OutputSource::Summary);
-            assert_eq!(output_source(status, false, true), OutputSource::Summary);
-            // Transition: cached feed, summary not decoded yet -> keep the feed.
-            assert_eq!(output_source(status, true, false), OutputSource::Live);
-        }
+        // Without any event frames the grouped summary is the readable
+        // fallback, including for a finished run after a restart.
+        assert_eq!(output_source(false, true), OutputSource::Summary);
 
         // Nothing structured: the plain persisted output.
-        assert_eq!(
-            output_source(TaskStatus::Pending, false, false),
-            OutputSource::Plain
-        );
-        assert_eq!(
-            output_source(TaskStatus::Succeeded, false, false),
-            OutputSource::Plain
-        );
+        assert_eq!(output_source(false, false), OutputSource::Plain);
     }
 
     #[test]
@@ -2416,9 +2447,18 @@ mod tests {
     #[test]
     fn the_live_feed_is_capped_and_keeps_the_newest_frames() {
         let mut detail = TaskDetail::new(Uuid::from_u128(7));
-        for seq in 0..(MAX_RETAINED_EVENTS as u64 + 25) {
-            detail.push_event(text(seq, MessageRole::Assistant, "line"));
-        }
+        // Merge (not push_event) so the test stays O(n log n) at the cap size.
+        let events: Vec<AgentEventPush> = (0..(MAX_RETAINED_EVENTS as u64 + 25))
+            .map(|seq| text(seq, MessageRole::Assistant, "line"))
+            .collect();
+        detail.merge_events(
+            Some("ses_1".to_string()),
+            events,
+            MAX_RETAINED_EVENTS as u64 + 24,
+            None,
+            None,
+            0,
+        );
         assert_eq!(detail.events.len(), MAX_RETAINED_EVENTS);
         assert_eq!(detail.events.first().map(|event| event.seq), Some(25));
         assert_eq!(
@@ -3264,6 +3304,79 @@ mod tests {
             panic!("expected a restored session");
         };
         assert!(!restored.has_transcript());
+    }
+
+    #[test]
+    fn a_plain_output_blob_becomes_styled_feed_rows() {
+        let blob = "I'll start by exploring the repository.\n\n[tool] read: read\n\n[tool] shell: shell\nFound two PRs: #564 and #565.\n";
+        let feed = feed_from_output_text(blob);
+        assert_eq!(feed.len(), 4);
+        assert!(matches!(
+            &feed[0],
+            FeedItem::Message { role: MessageRole::Assistant, text }
+                if text.contains("exploring the repository")
+        ));
+        assert!(matches!(
+            &feed[1],
+            FeedItem::Tool { name, status: ToolStatus::Ok, output, .. }
+                if name == "read" && output.as_ref().is_some_and(|v| v == "read")
+        ));
+        assert!(matches!(
+            &feed[2],
+            FeedItem::Tool { name, .. } if name == "shell"
+        ));
+        assert!(matches!(
+            &feed[3],
+            FeedItem::Message { role: MessageRole::Assistant, text }
+                if text.contains("#564 and #565")
+        ));
+        // The synthetic marker format never leaks into the structured rows.
+        assert!(!format!("{feed:?}").contains("[tool]"));
+    }
+
+    #[test]
+    fn a_tool_only_blob_yields_tool_cards_without_messages() {
+        let feed = feed_from_output_text("[tool] shell: shell\n[tool] execute: execute\n");
+        assert_eq!(feed.len(), 2);
+        assert!(feed
+            .iter()
+            .all(|item| matches!(item, FeedItem::Tool { .. })));
+    }
+
+    #[test]
+    fn a_terminal_plain_run_still_renders_a_feed_not_an_empty_state() {
+        // A finished run whose persisted blob has no RunSummary `result` and
+        // whose live feed is gone: the Output tab must fall back to rendering
+        // the blob as feed rows (Plain source), never a blank panel.
+        let blob = serde_json::json!({
+            "output": "I'll start by exploring the repository.\n\n[tool] shell: shell\ndone\n",
+            "truncated": false,
+        });
+        let output = extract_output(Some(&blob));
+        let summary = extract_run_summary(&blob);
+        assert!(summary.is_none(), "an output-only envelope has no summary");
+        assert_eq!(output_source(false, false), OutputSource::Plain);
+        let feed = feed_from_output_text(&output.expect("blob decodes").text);
+        assert!(!feed.is_empty());
+        assert!(feed
+            .iter()
+            .any(|item| matches!(item, FeedItem::Message { .. })));
+        assert!(feed
+            .iter()
+            .any(|item| matches!(item, FeedItem::Tool { .. })));
+    }
+
+    #[test]
+    fn a_live_run_renders_the_event_feed() {
+        let mut detail = TaskDetail::new(Uuid::from_u128(7));
+        detail.push_event(text(1, MessageRole::Assistant, "working on it"));
+        detail.push_event(text(2, MessageRole::Assistant, " still"));
+        assert_eq!(output_source(true, false), OutputSource::Live);
+        let feed = detail.conversation.feed();
+        assert_eq!(feed.len(), 1, "consecutive deltas group into one message");
+        assert!(
+            matches!(&feed[0], FeedItem::Message { text, .. } if text == "working on it still")
+        );
     }
 
     #[test]

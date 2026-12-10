@@ -13,14 +13,14 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use favetto_wire::model::{
-    AgentAuthState, AgentAuthStatus, AgentPlanEntry, AgentPlanStatus, ContentRole, InputReply,
-    MessageRole, RunSummary, SessionConfigKind, SessionConfigOption, SessionConfigValue,
-    SessionModes, TaskStatus,
+    AgentAuthState, AgentAuthStatus, AgentPlanEntry, AgentPlanStatus, ContentRole,
+    InputReply, MessageRole, RunSummary, SessionConfigKind, SessionConfigOption,
+    SessionConfigValue, SessionModes,
 };
 use gpui::{
     div, list, prelude::*, px, AnyElement, Bounds, Context, Div, Entity, FocusHandle, Hsla,
     IntoElement, ListAlignment, ListState, MouseButton, Pixels, Point, Render, ScrollHandle,
-    ScrollWheelEvent, Stateful, TextStyle, Window,
+    Stateful, TextStyle, Window,
 };
 use uuid::Uuid;
 
@@ -35,8 +35,7 @@ use crate::conversation::{
     SessionSelect, SessionSelectState, SessionSelectTarget,
 };
 use crate::detail::{
-    self, FeedItem, OutputSource, OutputText, PendingRequest, SessionRestore, TaskDetail,
-    ToolStatus,
+    self, FeedItem, OutputSource, PendingRequest, SessionRestore, TaskDetail, ToolStatus,
 };
 use crate::elicitation::ElicitationStage;
 use crate::markdown::{self, MarkdownDoc};
@@ -59,7 +58,6 @@ pub(crate) const SESSION_SELECT_WIDTH: f32 = 280.0;
 pub(crate) const SESSION_SELECT_MAX_HEIGHT: f32 = 320.0;
 
 /// Stable selection keys for surfaces outside the virtualized feed.
-const OUTPUT_SELECTION_KEY: u64 = u64::MAX - 32;
 const RESTORE_SELECTION_KEY: u64 = u64::MAX - 33;
 const BANNER_SELECTION_KEY: u64 = u64::MAX - 34;
 const AUTH_SELECTION_KEY: u64 = u64::MAX - 35;
@@ -104,10 +102,6 @@ pub struct ConversationPanel {
     prompt_focus_hooked: bool,
     /// Copy action for whichever full-body error state is visible.
     error_copy_focus: FocusHandle,
-    raw_output_focus: FocusHandle,
-    /// Persisted across renders so live events never jump the reader.
-    output_scroll: ScrollHandle,
-    output_scrollbar: components::ScrollbarDrag,
     /// Virtualized feed state: only the visible window is measured/painted.
     events_list: ListState,
     feed_scrollbar: components::ScrollbarDrag,
@@ -117,16 +111,10 @@ pub struct ConversationPanel {
     /// Parsed Markdown for the message/reasoning rows, kept across revisions.
     markdown: markdown::MarkdownCache,
     markdown_target: Option<ConversationTarget>,
-    /// The content length at the last tail scroll, so auto-follow only reacts to
-    /// growth (and never fights a deliberate scroll).
-    output_rendered: usize,
-    /// Whether the task detail shows the plain raw transcript instead of the
-    /// structured log. The Agent route never offers this control.
-    raw_output_open: bool,
-    raw_output_target: Option<ConversationTarget>,
     /// Scroll state for the bounded restored transcript, so it opens on the
     /// most recent response rather than its oldest lines.
     restored_scroll: ScrollHandle,
+    restored_scrollbar: components::ScrollbarDrag,
     /// The session/length last scrolled to the restored transcript's tail.
     restored_scroll_key: Option<(String, usize)>,
     /// The open model/mode/thought-level select list, if any.
@@ -173,19 +161,14 @@ impl ConversationPanel {
             prompt_focus: cx.focus_handle().tab_index(77).tab_stop(true),
             prompt_focus_hooked: false,
             error_copy_focus: cx.focus_handle().tab_index(67).tab_stop(true),
-            raw_output_focus: cx.focus_handle().tab_index(69).tab_stop(true),
-            output_scroll: ScrollHandle::new(),
-            output_scrollbar: components::ScrollbarDrag::new(),
             events_list,
             feed_scrollbar: components::ScrollbarDrag::new(),
             events_feed: Rc::new(Vec::new()),
             events_feed_key: None,
             markdown: markdown::MarkdownCache::default(),
             markdown_target: None,
-            output_rendered: 0,
-            raw_output_open: false,
-            raw_output_target: None,
             restored_scroll: ScrollHandle::new(),
+            restored_scrollbar: components::ScrollbarDrag::new(),
             restored_scroll_key: None,
             session_select: SessionSelectState::default(),
             session_anchor: None,
@@ -223,33 +206,6 @@ impl ConversationPanel {
 
     fn agent_route(&self, cx: &mut Context<Self>) -> bool {
         self.state.read(cx).active_route() == Route::Agent
-    }
-
-    /// Settle the follow state from the post-scroll viewport.
-    fn sync_follow(&self, handle: ScrollHandle, cx: &mut Context<Self>) {
-        let state = self.state.clone();
-        cx.defer(move |cx| {
-            let at_bottom = at_bottom(&handle);
-            state.update(cx, |state, cx| {
-                let follow = state.detail_follow();
-                if at_bottom && !follow {
-                    state.set_detail_follow(true);
-                    cx.notify();
-                } else if !at_bottom && follow {
-                    state.set_detail_follow(false);
-                    cx.notify();
-                }
-            });
-        });
-    }
-
-    fn on_output_wheel(
-        &mut self,
-        _event: &ScrollWheelEvent,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.sync_follow(self.output_scroll.clone(), cx);
     }
 
     fn follow_toggle(
@@ -306,48 +262,8 @@ impl ConversationPanel {
                         cx.notify();
                     });
                     if !follow {
-                        this.output_scroll.scroll_to_bottom();
                         this.events_list.reset(this.events_list.item_count());
-                        this.output_rendered = 0;
                     }
-                })),
-            theme,
-        )
-    }
-
-    /// Toggle the task detail between the structured log and the plain
-    /// persisted transcript. The Agent route never renders this control.
-    fn output_mode_toggle(
-        &self,
-        theme: &Theme,
-        raw_open: bool,
-        cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
-        components::with_focus(
-            div()
-                .id("conversation-output-mode")
-                .flex()
-                .items_center()
-                .gap(px(theme.spacing.s1))
-                .px(px(theme.spacing.s2))
-                .py(px(theme.spacing.s1))
-                .rounded(px(theme.radii.r4))
-                .border_1()
-                .border_color(theme.colors.border)
-                .text_size(px(theme.font.xs))
-                .text_color(theme.colors.muted)
-                .cursor_pointer()
-                .hover(|style| style.bg(theme.colors.bg))
-                .track_focus(&self.raw_output_focus)
-                .child(if raw_open { "▤" } else { "≡" })
-                .child(if raw_open {
-                    "Structured log"
-                } else {
-                    "Raw output"
-                })
-                .on_click(cx.listener(move |this, _event, _window, cx| {
-                    this.raw_output_open = !raw_open;
-                    cx.notify();
                 })),
             theme,
         )
@@ -1458,9 +1374,9 @@ impl ConversationPanel {
             )
     }
 
-    /// The merged task-output tab: choose the live feed, the durable run
-    /// summary, or the plain persisted transcript. The Agent route always uses
-    /// its live structured feed.
+    /// The merged task-output tab: choose the chronologically replayed event
+    /// feed, the durable run summary, or the plain persisted transcript. The
+    /// Agent route always uses its live structured feed.
     fn merged_output_body(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let agent_route = self.agent_route(cx);
         let body = if agent_route {
@@ -1485,7 +1401,7 @@ impl ConversationPanel {
                 .flex_1()
                 .min_h_0()
                 .child(panel)
-                .child(div().flex_1().min_h_0().child(body))
+                .child(div().flex().flex_col().flex_1().min_h_0().child(body))
                 .into_any_element(),
             None => body,
         };
@@ -1553,9 +1469,10 @@ impl ConversationPanel {
         restore: &SessionRestore,
         cx: &mut Context<Self>,
     ) -> Option<Stateful<Div>> {
-        // The structured feed is the primary replay. On the task route a
-        // durable `RunSummary` also wins over the raw transcript; the Agent
-        // route has no summary and reads its feed from the active conversation.
+        // The structured event feed is the primary replay. On the task route a
+        // durable `RunSummary` is the fallback when that log is unavailable,
+        // and it still wins over the raw transcript; the Agent route has no
+        // summary and reads its feed from the active conversation.
         let agent_route = self.agent_route(cx);
         let feed_readable = if agent_route {
             self.state
@@ -1581,11 +1498,7 @@ impl ConversationPanel {
                     .and_then(detail::extract_run_summary)
                     .is_some();
                 matches!(
-                    detail::output_source(
-                        detail.status().unwrap_or(TaskStatus::Pending),
-                        live_present,
-                        summary,
-                    ),
+                    detail::output_source(live_present, summary),
                     OutputSource::Summary
                 )
             });
@@ -1696,18 +1609,38 @@ impl ConversationPanel {
                         .text_color(theme.colors.muted)
                         .child("Raw agent transcript"),
                 );
+                // gpui paints no scrollbar of its own, so the transcript pane
+                // gets the same overlay as the feed and the raw output.
+                let transcript_view = cx.entity().downgrade();
+                let scrollbar = components::vertical_scrollbar(
+                    theme,
+                    "conversation-restored-transcript-bar",
+                    components::ScrollbarSource::Handle(self.restored_scroll.clone()),
+                    &self.restored_scrollbar,
+                    move |_window, cx| {
+                        let _ = transcript_view.update(cx, |_this, cx| cx.notify());
+                    },
+                );
                 panel = panel.child(
                     div()
-                        .id("conversation-restored-transcript")
-                        .max_h(px(240.0))
-                        .overflow_y_scroll()
-                        .track_scroll(&self.restored_scroll)
-                        .font_family("monospace")
-                        .text_size(px(theme.font.xs))
-                        .text_color(theme.colors.text)
-                        .whitespace_normal()
-                        .cursor_text()
-                        .child(transcript),
+                        .relative()
+                        .child(
+                            div()
+                                .id("conversation-restored-transcript")
+                                .max_h(px(240.0))
+                                .overflow_y_scroll()
+                                .track_scroll(&self.restored_scroll)
+                                .on_scroll_wheel(cx.listener(|_this, _event, _window, cx| {
+                                    cx.notify();
+                                }))
+                                .font_family("monospace")
+                                .text_size(px(theme.font.xs))
+                                .text_color(theme.colors.text)
+                                .whitespace_normal()
+                                .cursor_text()
+                                .child(transcript),
+                        )
+                        .when_some(scrollbar, |pane, bar| pane.child(bar)),
                 );
             } else if structured_history {
                 panel = panel.child(
@@ -1725,7 +1658,6 @@ impl ConversationPanel {
     fn merged_output_content(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let (
             task_id,
-            status,
             terminal,
             live_present,
             output,
@@ -1746,9 +1678,6 @@ impl ConversationPanel {
             let task = detail.and_then(|detail| detail.task.as_ref());
             (
                 detail.map(|detail| detail.task_id),
-                detail
-                    .and_then(TaskDetail::status)
-                    .unwrap_or(TaskStatus::Pending),
                 detail.is_some_and(TaskDetail::is_terminal),
                 detail.is_some_and(|detail| {
                     !detail.events.is_empty()
@@ -1778,94 +1707,87 @@ impl ConversationPanel {
         let Some(target) = target else {
             return div().into_any_element();
         };
-        let source = detail::output_source(status, live_present, summary.is_some());
-        let raw_available = output.is_some();
-        if self.raw_output_target.as_ref() != Some(&target) {
-            self.raw_output_target = Some(target.clone());
-            self.raw_output_open = false;
+        // A terminal run now replays its durable event log, which keeps prose
+        // and tool calls in chronological order. Wait for the first backfill
+        // instead of painting the grouped summary for a frame before the
+        // replay replaces it.
+        if terminal && summary.is_some() && events_loading && !events_loaded {
+            return self.loading(theme, "OUTPUT").into_any_element();
         }
-        if self.raw_output_open && !raw_available {
-            // A retried attempt starts without a persisted blob; don't reopen
-            // the raw view automatically when the next run finishes.
-            self.raw_output_open = false;
-        }
-        let raw_open = self.raw_output_open && source != OutputSource::Plain && raw_available;
-
-        if raw_open {
-            let mut column = div().flex().flex_col().flex_1().min_h_0();
-            column = column.child(
-                div()
-                    .flex()
-                    .justify_end()
-                    .px(px(theme.spacing.s3))
-                    .pt(px(theme.spacing.s2))
-                    .child(self.output_mode_toggle(theme, true, cx)),
-            );
-            if let Some(message) = task_error.as_deref() {
-                column = column.child(
-                    div()
-                        .px(px(theme.spacing.s3))
-                        .pt(px(theme.spacing.s2))
-                        .child(self.error_banner(theme, message, cx)),
-                );
-            }
-            if let Some(output) = output {
-                column =
-                    column.child(self.output_body(theme, Some(output), false, None, terminal, cx));
-            }
-            return column.into_any_element();
-        }
+        let source = detail::output_source(live_present, summary.is_some());
 
         if source == OutputSource::Plain {
-            if output.is_none() {
-                if task_loading || (events_loading && !events_loaded) {
-                    return self.loading(theme, "OUTPUT").into_any_element();
-                }
-                if let Some(message) = events_error {
-                    return self
-                        .error_body(
-                            theme,
-                            ErrorBody {
-                                label: "OUTPUT",
-                                title: "The output log could not load",
-                                message: &message,
-                                focus: &self.events_retry_focus,
-                                copy_focus: &self.error_copy_focus,
-                            },
-                            |this, cx| {
-                                this.state.update(cx, |state, cx| {
-                                    state.retry_detail_events();
-                                    cx.notify();
-                                });
-                            },
-                            cx,
-                        )
-                        .into_any_element();
-                }
-                if let Some(message) = task_error {
-                    return self
-                        .error_body(
-                            theme,
-                            ErrorBody {
-                                label: "OUTPUT",
-                                title: "The run output could not load",
-                                message: &message,
-                                focus: &self.output_retry_focus,
-                                copy_focus: &self.error_copy_focus,
-                            },
-                            |this, cx| {
-                                this.state.update(cx, |state, cx| {
-                                    state.retry_detail_task();
-                                    cx.notify();
-                                });
-                            },
-                            cx,
-                        )
-                        .into_any_element();
-                }
+            if let Some(output) = &output {
+                // No structured events for this run: render the persisted blob
+                // as feed rows, so the Output tab has a single style for live,
+                // summarized and plain runs alike.
+                let revision = output.text.len() as u64;
+                let feed = self.feed_for(target, source, revision, None, Some(&output.text), cx);
+                return self
+                    .events_body(
+                        theme,
+                        EventsBody {
+                            feed,
+                            loading: events_loading,
+                            loaded: events_loaded,
+                            error: None,
+                            task_error,
+                            session,
+                            ignored,
+                            plan,
+                            task_id: Some(task_id),
+                        },
+                        cx,
+                    )
+                    .into_any_element();
+            }
+            if task_loading || (events_loading && !events_loaded) {
+                return self.loading(theme, "OUTPUT").into_any_element();
+            }
+            if let Some(message) = events_error {
+                return self
+                    .error_body(
+                        theme,
+                        ErrorBody {
+                            label: "OUTPUT",
+                            title: "The output log could not load",
+                            message: &message,
+                            focus: &self.events_retry_focus,
+                            copy_focus: &self.error_copy_focus,
+                        },
+                        |this, cx| {
+                            this.state.update(cx, |state, cx| {
+                                state.retry_detail_events();
+                                cx.notify();
+                            });
+                        },
+                        cx,
+                    )
+                    .into_any_element();
+            }
+            if let Some(message) = task_error.as_deref() {
+                return self
+                    .error_body(
+                        theme,
+                        ErrorBody {
+                            label: "OUTPUT",
+                            title: "The run output could not load",
+                            message,
+                            focus: &self.output_retry_focus,
+                            copy_focus: &self.error_copy_focus,
+                        },
+                        |this, cx| {
+                            this.state.update(cx, |state, cx| {
+                                state.retry_detail_task();
+                                cx.notify();
+                            });
+                        },
+                        cx,
+                    )
+                    .into_any_element();
             }
             return self
-                .output_body(theme, output, false, task_error, terminal, cx)
+                .output_body(theme, false, task_error, terminal, cx)
                 .into_any_element();
         }
 
@@ -1874,7 +1796,7 @@ impl ConversationPanel {
             OutputSource::Summary => summary.as_ref().map(summary_revision).unwrap_or(0),
             OutputSource::Plain => 0,
         };
-        let feed = self.feed_for(target, source, revision, summary.as_ref(), cx);
+        let feed = self.feed_for(target, source, revision, summary.as_ref(), None, cx);
         let events_error = (source == OutputSource::Live)
             .then_some(events_error)
             .flatten();
@@ -1889,7 +1811,6 @@ impl ConversationPanel {
                 session,
                 ignored,
                 plan,
-                raw_available,
                 task_id: Some(task_id),
             },
             cx,
@@ -1967,7 +1888,7 @@ impl ConversationPanel {
             );
         }
         let target = target.unwrap_or_else(|| ConversationTarget::Session(String::new()));
-        let feed = self.feed_for(target, source, revision, None, cx);
+        let feed = self.feed_for(target, source, revision, None, None, cx);
         let _ = terminal;
         self.events_body(
             theme,
@@ -1980,33 +1901,33 @@ impl ConversationPanel {
                 session,
                 ignored,
                 plan,
-                raw_available: false,
                 task_id: None,
             },
             cx,
         )
     }
 
+    /// The empty/loading/error states of the Output tab when no persisted blob
+    /// exists. A blob that does exist is rendered as feed rows, not here.
     fn output_body(
         &mut self,
         theme: &Theme,
-        output: Option<OutputText>,
         loading: bool,
         task_error: Option<String>,
         terminal: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        if loading && output.is_none() {
+        if loading {
             return self.loading(theme, "OUTPUT").into_any_element();
         }
-        if let (None, Some(message)) = (&output, &task_error) {
+        if let Some(message) = task_error {
             return self
                 .error_body(
                     theme,
                     ErrorBody {
                         label: "OUTPUT",
                         title: "The run output could not load",
-                        message,
+                        message: &message,
                         focus: &self.output_retry_focus,
                         copy_focus: &self.error_copy_focus,
                     },
@@ -2020,119 +1941,23 @@ impl ConversationPanel {
                 )
                 .into_any_element();
         }
-        let Some(output) = output else {
-            let title = if terminal {
-                "The run finished without persisted output"
-            } else {
-                "No output yet"
-            };
-            return self.empty_body(
-                theme,
-                "≡",
-                "OUTPUT",
-                title,
-                if terminal {
-                    "The daemon has no output blob for this run. The Runs tab keeps the attempt record."
-                } else {
-                    "The daemon persists output when the run produces it. Live events appear here while it runs."
-                },
-            )
-            .into_any_element();
+        let title = if terminal {
+            "The run finished without persisted output"
+        } else {
+            "No output yet"
         };
-
-        let text = output.text;
-        let truncated = output.truncated;
-
-        let mut column = div()
-            .flex()
-            .flex_col()
-            .gap(px(theme.spacing.s2))
-            .p(px(theme.spacing.s3));
-        if let Some(message) = task_error {
-            column = column.child(self.error_banner(theme, &message, cx));
-        }
-        if truncated {
-            column = column.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(theme.spacing.s2))
-                    .px(px(theme.spacing.s2))
-                    .py(px(theme.spacing.s1))
-                    .rounded(px(theme.radii.r4))
-                    .border_1()
-                    .border_color(Hsla::from(theme.colors.warning).opacity(0.45))
-                    .bg(Hsla::from(theme.colors.warning).opacity(0.10))
-                    .text_size(px(theme.font.xs))
-                    .text_color(theme.colors.text)
-                    .child("⚠")
-                    .child("The daemon truncated this output; the text below is what it kept."),
-            );
-        }
-        let output_style = mono_text_style(theme.font.sm, theme.colors.text);
-        let output_element = {
-            let mut paint = markdown_view::PaintContext {
-                theme,
-                base: &output_style,
-                state: &self.state,
-                focuses: &self.copy_focuses,
-                cx,
-            };
-            markdown_view::plain_selectable(
-                &mut paint,
-                OUTPUT_SELECTION_KEY,
-                text.clone(),
-                &output_style,
-            )
-        };
-        column = column.child(
-            div()
-                .id("conversation-output")
-                .font_family("monospace")
-                .text_size(px(theme.font.sm))
-                .text_color(theme.colors.text)
-                .whitespace_normal()
-                .cursor_text()
-                .child(output_element),
-        );
-
-        // Follow the tail only when the content grew, never on every render.
-        if self.state.read(cx).detail_follow() && self.output_rendered != text.len() {
-            self.output_scroll.scroll_to_bottom();
-        }
-        self.output_rendered = text.len();
-        self.sync_follow(self.output_scroll.clone(), cx);
-
-        let output_view = cx.entity().downgrade();
-        let follow_handle = self.output_scroll.clone();
-        let scrollbar = components::vertical_scrollbar(
+        self.empty_body(
             theme,
-            "conversation-output-bar",
-            components::ScrollbarSource::Handle(self.output_scroll.clone()),
-            &self.output_scrollbar,
-            move |_window, cx| {
-                let _ = output_view.update(cx, |this, cx| {
-                    this.sync_follow(follow_handle.clone(), cx);
-                    cx.notify();
-                });
+            "≡",
+            "OUTPUT",
+            title,
+            if terminal {
+                "The daemon has no output blob for this run. The Runs tab keeps the attempt record."
+            } else {
+                "The daemon persists output when the run produces it. Live events appear here while it runs."
             },
-        );
-
-        div()
-            .relative()
-            .flex_1()
-            .min_h_0()
-            .child(
-                div()
-                    .id("conversation-output-scroll")
-                    .size_full()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.output_scroll)
-                    .on_scroll_wheel(cx.listener(Self::on_output_wheel))
-                    .child(column),
-            )
-            .when_some(scrollbar, |pane, bar| pane.child(bar))
-            .into_any_element()
+        )
+        .into_any_element()
     }
 
     /// Rebuild the grouped feed only when its source revision changes, and keep
@@ -2143,6 +1968,7 @@ impl ConversationPanel {
         source: OutputSource,
         revision: u64,
         summary: Option<&RunSummary>,
+        plain: Option<&str>,
         cx: &mut Context<Self>,
     ) -> Rc<Vec<FeedRow>> {
         let source_key = match source {
@@ -2168,7 +1994,7 @@ impl ConversationPanel {
                             .unwrap_or_else(|| detail::summary_feed(summary))
                     })
                     .unwrap_or_default(),
-                OutputSource::Plain => Vec::new(),
+                OutputSource::Plain => plain.map(detail::feed_from_output_text).unwrap_or_default(),
             };
 
             if self.markdown_target.as_ref() != Some(&target) {
@@ -2216,7 +2042,6 @@ impl ConversationPanel {
             session,
             ignored,
             plan,
-            raw_available,
             task_id,
         } = data;
         let has_plan = !plan.is_empty();
@@ -2372,14 +2197,6 @@ impl ConversationPanel {
         });
 
         let plan_card = has_plan.then(|| self.plan_card(theme, &plan));
-        let raw_toggle = raw_available.then(|| {
-            div()
-                .flex()
-                .justify_end()
-                .px(px(theme.spacing.s3))
-                .pt(px(theme.spacing.s2))
-                .child(self.output_mode_toggle(theme, false, cx))
-        });
 
         let mut container = div().relative().flex_1().min_h_0().flex().flex_col();
         if let Some(plan) = plan_card {
@@ -2400,9 +2217,6 @@ impl ConversationPanel {
                     .pt(px(theme.spacing.s2))
                     .child(self.error_banner(theme, &message, cx)),
             );
-        }
-        if let Some(toggle) = raw_toggle {
-            container = container.child(toggle);
         }
         if ignored > 0 {
             container = container.child(
@@ -3051,7 +2865,6 @@ struct EventsBody {
     session: Option<String>,
     ignored: usize,
     plan: Vec<AgentPlanEntry>,
-    raw_available: bool,
     task_id: Option<Uuid>,
 }
 
@@ -3880,16 +3693,6 @@ fn skeleton_line(theme: &Theme, width: f32) -> Div {
         )
 }
 
-/// Whether a scroll handle is close enough to the bottom to count as the tail.
-fn at_bottom(scroll: &ScrollHandle) -> bool {
-    let max = f32::from(scroll.max_offset().height);
-    if max <= 0.0 {
-        return true;
-    }
-    let offset = -f32::from(scroll.offset().y);
-    offset >= max - FOLLOW_THRESHOLD
-}
-
 /// Whether the raw ACP transcript should be painted. The structured feed and
 /// the durable `RunSummary` always win; the transcript is only a fallback for
 /// sessions with no usable structured replay.
@@ -3984,9 +3787,20 @@ mod tests {
     }
 
     #[test]
-    fn a_terminal_run_prefers_the_durable_summary_over_the_transcript() {
-        let source = crate::detail::output_source(TaskStatus::Succeeded, true, true);
-        assert_eq!(source, OutputSource::Summary);
+    fn a_terminal_run_replays_its_event_log_and_falls_back_to_the_summary() {
+        // The event log preserves text/tool interleaving, so it wins even once
+        // the run is terminal.
+        assert_eq!(crate::detail::output_source(true, true), OutputSource::Live);
+        assert_eq!(
+            crate::detail::output_source(true, false),
+            OutputSource::Live
+        );
+        // Without a replayable log, the grouped summary is still readable and
+        // wins over the raw transcript.
+        assert_eq!(
+            crate::detail::output_source(false, true),
+            OutputSource::Summary
+        );
         assert!(
             !show_raw_transcript(true, false, true),
             "the transcript is not repeated above the summary"

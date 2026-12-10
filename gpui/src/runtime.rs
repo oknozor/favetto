@@ -1371,15 +1371,15 @@ fn spawn_task_session(
 
 /// Spawn the structured-event backfill.
 ///
-/// The daemon caps one page at 2000 events, so a long-running session is paged
-/// forward from `seq` zero. Ten pages (20 000 events) is the ceiling: the detail
-/// surface is a live view, and a run with more history than that is better
-/// served by the persisted output. The pages are merged into one update so the
-/// UI never renders a half-filled gap.
+/// The daemon caps one page at 2000 events and persists the full log, so a
+/// session is paged forward from `seq` zero until the cursor stops advancing.
+/// Fifty pages (100 000 events) is the ceiling; the list is virtualized, so the
+/// UI only ever paints the visible window. The pages are merged into one
+/// update so the UI never renders a half-filled gap.
 fn spawn_events_load(client: Arc<RpcClient>, updates: Sender<Update>, task_id: Uuid, after: u64) {
     tokio::spawn(async move {
         const PAGE: u64 = 2000;
-        const MAX_PAGES: usize = 10;
+        const MAX_PAGES: usize = 50;
 
         let mut session_id: Option<String> = None;
         let mut events = Vec::new();
