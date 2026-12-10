@@ -30,7 +30,7 @@ A `Request` carries `id`, `method`, and `params`; the matching `Response` carrie
 | `tasks.list` | List tasks (metadata only; output is omitted). |
 | `tasks.get` | Fetch a single task by id, including its stored output. |
 | `tasks.runs` | List a task's execution attempts (run history). |
-| `tasks.events` | Backfill a task's normalized agent-event feed from its session's bounded ring buffer (non-durable; `after`/`next_cursor` are per-session `seq`s). |
+| `tasks.events` | Backfill a task's normalized agent-event feed from the durable per-session event log (`after`/`next_cursor` are per-session `seq`s); the live session's in-memory ring is only a cache. |
 | `tasks.session` | Resolve the Favetto-created agent session associated with a task, by Favetto-local id, preferring a live record over the most recently updated ended one. Returns `null` when the task has no session. |
 | `tasks.cancel` | Cancel a task. |
 | `tasks.retry` | Retry a terminal task, preserving its prior run history. |
@@ -237,7 +237,7 @@ TaskRun[]
 
 ### `tasks.events`
 
-Backfill a task's normalized agent-event feed from its session's bounded ring buffer (non-durable; `after`/`next_cursor` are per-session `seq`s).
+Backfill a task's normalized agent-event feed from the durable per-session event log (`after`/`next_cursor` are per-session `seq`s); the live session's in-memory ring is only a cache.
 
 **Request**
 

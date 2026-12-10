@@ -1136,7 +1136,8 @@ async fn dispatch_method(state: &Arc<State>, req: &Request) -> Result<serde_json
             let limit = p.limit.unwrap_or(500).min(2000) as usize;
             let feed = state
                 .agents
-                .events_for_task(&p.id.to_string(), p.after.unwrap_or(0), limit);
+                .events_for_task(&p.id.to_string(), p.after.unwrap_or(0), limit)
+                .await;
             to_value(TasksEventsResult {
                 session_id: feed.session_id,
                 events: feed.events,

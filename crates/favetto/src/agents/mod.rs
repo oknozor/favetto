@@ -32,7 +32,7 @@ use favetto_core::model::{
 use favetto_core::rpc::{AgentEventPush, AgentOptionsResult};
 
 use crate::config::{AgentConfig, FavettoConfig, GitSettings};
-use crate::db::AgentSessionRecord;
+use crate::db::{self, AgentSessionRecord};
 use crate::event_bus::{EventBus, ServerPush};
 
 pub use acp::AcpOutcome;
@@ -46,9 +46,10 @@ mod session_store;
 
 use session_store::{SessionBinding, SessionStore};
 
-/// How many normalized events are kept per session for feed backfill
-/// (`tasks.events`). The live feed arrives over the bus; this is only the
-/// bounded replay window after a reload or reconnect.
+/// How many normalized events are kept per session in the in-memory ring. The
+/// live feed arrives over the bus; the ring is only a cache — the durable
+/// `agent_events` log serves `tasks.events` backfill, so this cap bounds memory,
+/// not the replay window.
 const FEED_CAP: usize = 512;
 
 /// In-memory restore lifecycle exposed with each session snapshot.
@@ -623,13 +624,45 @@ impl AgentManager {
     }
 
     /// The backfill feed for `task_id`'s most recent session.
-    pub fn events_for_task(&self, task_id: &str, after: u64, limit: usize) -> TaskFeed {
-        let sessions = self.sessions.lock();
-        let Some(session) = sessions
-            .values()
-            .filter(|s| s.task_id.as_deref() == Some(task_id))
-            .max_by_key(|s| s.order)
-        else {
+    ///
+    /// A live session wins for the id/plan snapshot; when none is running (for
+    /// example after a daemon restart) the durable `agent_sessions` record
+    /// resolves it. The events themselves always come from the durable
+    /// `agent_events` log when a database is attached, so the backfill is not
+    /// bounded by the in-memory ring; without a database (unit tests) the ring
+    /// is the fallback.
+    pub async fn events_for_task(&self, task_id: &str, after: u64, limit: usize) -> TaskFeed {
+        let live = {
+            let sessions = self.sessions.lock();
+            sessions
+                .values()
+                .filter(|s| s.task_id.as_deref() == Some(task_id))
+                .max_by_key(|s| s.order)
+                .map(|session| (session.id.clone(), session.live.lock().clone()))
+        };
+        let (session_id, live) = match live {
+            Some((id, live)) => (Some(id), Some(live)),
+            None => {
+                let recorded = match &self.store {
+                    Some(store) => {
+                        match db::latest_agent_session_for_task(store.pool(), task_id).await {
+                            Ok(id) => id,
+                            Err(error) => {
+                                tracing::warn!(
+                                    task_id,
+                                    error = %error,
+                                    "agent session lookup failed"
+                                );
+                                None
+                            }
+                        }
+                    }
+                    None => None,
+                };
+                (recorded, None)
+            }
+        };
+        let Some(session_id) = session_id else {
             return TaskFeed {
                 session_id: None,
                 events: Vec::new(),
@@ -638,34 +671,55 @@ impl AgentManager {
                 commands: None,
             };
         };
-        let session_id = session.id.clone();
-        let (events, next_cursor) = {
-            let feed = session.feed.lock();
-            let mut events: Vec<AgentEventPush> = feed
-                .iter()
-                .filter(|(seq, _)| *seq > after)
-                .map(|(seq, event)| AgentEventPush {
-                    session_id: session_id.clone(),
-                    task_id: session.task_id.clone(),
-                    seq: *seq,
-                    event: event.clone(),
-                })
-                .collect();
-            if events.len() > limit {
-                let excess = events.len() - limit;
-                events.drain(0..excess);
+        let events = match &self.store {
+            Some(store) => {
+                match db::agent_events_after(store.pool(), &session_id, after, limit).await {
+                    Ok(events) => events,
+                    Err(error) => {
+                        tracing::warn!(
+                            session = %session_id,
+                            error = %error,
+                            "agent event backfill failed"
+                        );
+                        Vec::new()
+                    }
+                }
             }
-            let next_cursor = events.last().map_or(after, |event| event.seq);
-            (events, next_cursor)
+            None => {
+                let sessions = self.sessions.lock();
+                let mut events: Vec<AgentEventPush> = match sessions.get(&session_id) {
+                    Some(session) => {
+                        let feed = session.feed.lock();
+                        feed.iter()
+                            .filter(|(seq, _)| *seq > after)
+                            .map(|(seq, event)| AgentEventPush {
+                                session_id: session.id.clone(),
+                                task_id: session.task_id.clone(),
+                                seq: *seq,
+                                event: event.clone(),
+                            })
+                            .collect()
+                    }
+                    None => Vec::new(),
+                };
+                if events.len() > limit {
+                    let excess = events.len() - limit;
+                    events.drain(0..excess);
+                }
+                events
+            }
         };
-        // Read `live` only after releasing the feed lock.
-        let live = session.live.lock();
+        let next_cursor = events.last().map_or(after, |event| event.seq);
+        let (plan, commands) = match live {
+            Some(live) => (Some(live.plan), Some(live.commands)),
+            None => (None, None),
+        };
         TaskFeed {
             session_id: Some(session_id),
             events,
             next_cursor,
-            plan: Some(live.plan.clone()),
-            commands: Some(live.commands.clone()),
+            plan,
+            commands,
         }
     }
 
@@ -1018,6 +1072,18 @@ impl AgentManager {
             order,
             handles,
         });
+        // A restore replays the session from the agent; drop the old recorded
+        // events first so the replay re-populates the log from scratch instead
+        // of mixing with stale higher-seq rows.
+        if let Some(store) = &self.store {
+            if let Err(error) = store.clear_events(&id).await {
+                tracing::warn!(
+                    session = %id,
+                    error = %error,
+                    "failed to clear recorded agent events before restore"
+                );
+            }
+        }
         // Register before opening the gate: replay notifications and lifecycle
         // pushes get an owner, and an attaching client sees `loading` rather
         // than a missing or falsely-ready session.
@@ -1697,6 +1763,22 @@ fn spawn_state_task(
                 feed.push_back((seq, event.clone()));
                 while feed.len() > FEED_CAP {
                     feed.pop_front();
+                }
+            }
+            // Persist before publishing: the durable `agent_events` log is what
+            // `tasks.events` backfills, so a reload or restore replays the full
+            // recorded history, not just the ring's bounded window.
+            if let Some(store) = &session.store {
+                if let Err(error) = store
+                    .record_event(&session.id, session.task_id.as_deref(), seq, &event)
+                    .await
+                {
+                    tracing::warn!(
+                        session = %session.id,
+                        seq,
+                        error = %error,
+                        "failed to persist agent event"
+                    );
                 }
             }
             if let Some(bus) = &bus {

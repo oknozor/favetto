@@ -19,13 +19,14 @@ use time::{Date, Duration as TimeDuration, Month, PrimitiveDateTime, Time};
 use uuid::Uuid;
 
 use favetto_core::agent_state::{
-    AgentCost, AgentUsage, UsageBucket, UsagePeriod, UsageStats, UsageTotals,
+    AgentCost, AgentStateEvent, AgentUsage, UsageBucket, UsagePeriod, UsageStats, UsageTotals,
 };
 use favetto_core::mcp::{McpSecret, McpSource, McpTransport};
 use favetto_core::model::{
     Event, EventKind, Failure, NotificationRecord, RepoSource, RunStatus, Schedule, Task, TaskRun,
     TaskStatus,
 };
+use favetto_core::rpc::AgentEventPush;
 
 const SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS tasks (
@@ -203,6 +204,19 @@ CREATE TABLE IF NOT EXISTS agent_sessions (
     updated_at          INTEGER NOT NULL
 );
 
+-- Durable normalized agent events, keyed by (session_id, seq). The live
+-- in-memory ring is only a cache; `tasks.events` backfills from here, so a
+-- reloaded or restored session replays its full recorded history instead of
+-- the ring's bounded window.
+CREATE TABLE IF NOT EXISTS agent_events (
+    session_id TEXT NOT NULL,
+    task_id    TEXT,
+    seq        INTEGER NOT NULL,
+    event      TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (session_id, seq)
+);
+
 CREATE INDEX IF NOT EXISTS idx_task_dependencies_task_id ON task_dependencies(task_id);
 CREATE INDEX IF NOT EXISTS idx_task_dependencies_depends_on ON task_dependencies(depends_on);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_agent_sessions_agent_external
@@ -214,6 +228,7 @@ CREATE INDEX IF NOT EXISTS idx_tasks_dedupe_key ON tasks(dedupe_key);
 CREATE INDEX IF NOT EXISTS idx_tasks_created_at ON tasks(created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_tasks_status_created_at ON tasks(status, created_at);
 CREATE INDEX IF NOT EXISTS idx_events_created_at ON events(created_at);
+CREATE INDEX IF NOT EXISTS idx_agent_events_created_at ON agent_events(created_at);
 CREATE INDEX IF NOT EXISTS idx_notifications_sent_at ON notifications(sent_at);
 CREATE INDEX IF NOT EXISTS idx_task_runs_task_attempt ON task_runs(task_id, attempt);
 CREATE INDEX IF NOT EXISTS idx_task_runs_status ON task_runs(status);
@@ -511,6 +526,88 @@ pub async fn events_after(pool: &SqlitePool, id: i64, limit: i64) -> anyhow::Res
     .fetch_all(pool)
     .await?;
     Ok(rows.iter().map(row_to_event).collect())
+}
+
+/// Persist one normalized agent event. `(session_id, seq)` is the primary key,
+/// so a replayed session overwrites its own rows in place.
+pub async fn insert_agent_event(
+    pool: &SqlitePool,
+    session_id: &str,
+    task_id: Option<&str>,
+    seq: u64,
+    event: &AgentStateEvent,
+) -> anyhow::Result<()> {
+    sqlx::query(
+        "INSERT OR REPLACE INTO agent_events (session_id, task_id, seq, event, created_at) \
+         VALUES (?, ?, ?, ?, ?)",
+    )
+    .bind(session_id)
+    .bind(task_id)
+    .bind(seq as i64)
+    .bind(serde_json::to_string(event)?)
+    .bind(ts_ms(Timestamp::now()))
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// Drop every recorded event of a session, e.g. before a restore replays it.
+pub async fn delete_agent_events(pool: &SqlitePool, session_id: &str) -> anyhow::Result<u64> {
+    let res = sqlx::query("DELETE FROM agent_events WHERE session_id = ?")
+        .bind(session_id)
+        .execute(pool)
+        .await?;
+    Ok(res.rows_affected())
+}
+
+/// The durable backfill for one session: events strictly after `after`,
+/// ascending `seq`, capped at `limit`. Undecodable rows are skipped, never fatal.
+pub async fn agent_events_after(
+    pool: &SqlitePool,
+    session_id: &str,
+    after: u64,
+    limit: usize,
+) -> anyhow::Result<Vec<AgentEventPush>> {
+    let rows = sqlx::query(
+        "SELECT session_id, task_id, seq, event FROM agent_events \
+         WHERE session_id = ? AND seq > ? ORDER BY seq ASC LIMIT ?",
+    )
+    .bind(session_id)
+    .bind(after as i64)
+    .bind(limit as i64)
+    .fetch_all(pool)
+    .await?;
+    let mut events = Vec::with_capacity(rows.len());
+    for row in &rows {
+        let payload: String = row.get("event");
+        match serde_json::from_str::<AgentStateEvent>(&payload) {
+            Ok(event) => events.push(AgentEventPush {
+                session_id: row.get("session_id"),
+                task_id: row.try_get::<Option<String>, _>("task_id").ok().flatten(),
+                seq: row.get::<i64, _>("seq").max(0) as u64,
+                event,
+            }),
+            Err(error) => {
+                tracing::warn!(session_id, error = %error, "skipping undecodable agent event row");
+            }
+        }
+    }
+    Ok(events)
+}
+
+/// The most recently updated durable session record linked to a task, if any.
+pub async fn latest_agent_session_for_task(
+    pool: &SqlitePool,
+    task_id: &str,
+) -> anyhow::Result<Option<String>> {
+    let row = sqlx::query(
+        "SELECT id FROM agent_sessions WHERE task_id = ? \
+         ORDER BY updated_at DESC, created_at DESC, id DESC LIMIT 1",
+    )
+    .bind(task_id)
+    .fetch_optional(pool)
+    .await?;
+    Ok(row.map(|row| row.get::<String, _>("id")))
 }
 
 fn row_to_task(row: &SqliteRow) -> Task {
@@ -2496,6 +2593,7 @@ pub struct PruneStats {
     pub runs_deleted: u64,
     pub dependencies_deleted: u64,
     pub events_deleted: u64,
+    pub agent_events_deleted: u64,
     pub notifications_deleted: u64,
     pub vacuumed: bool,
 }
@@ -2553,6 +2651,11 @@ pub async fn prune(
         .execute(pool)
         .await?
         .rows_affected();
+    stats.agent_events_deleted = sqlx::query("DELETE FROM agent_events WHERE created_at < ?")
+        .bind(cutoff)
+        .execute(pool)
+        .await?
+        .rows_affected();
     stats.notifications_deleted = sqlx::query("DELETE FROM notifications WHERE sent_at < ?")
         .bind(cutoff)
         .execute(pool)
@@ -2564,6 +2667,7 @@ pub async fn prune(
             + stats.runs_deleted
             + stats.dependencies_deleted
             + stats.events_deleted
+            + stats.agent_events_deleted
             + stats.notifications_deleted)
             > 0
     {
