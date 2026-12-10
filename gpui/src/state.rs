@@ -64,6 +64,9 @@ pub const COPIED_TOAST: &str = "Copied to clipboard.";
 /// Rows moved by PageUp/PageDown on the Tasks list.
 const TASKS_PAGE_ROWS: usize = 10;
 
+/// Rows moved by PageUp/PageDown in the Agent session panel.
+const SESSION_PANEL_PAGE: usize = 8;
+
 /// What the status line renders, derived from the transport.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum ConnectionState {
@@ -656,6 +659,7 @@ impl ClientState {
                             self.standalone.conversation.turn_pending = false;
                         }
                         self.refresh_snapshot();
+                        self.refresh_agent_session_history();
                     }
                     Push::UnsupportedAgentEvent { .. } => {}
                     Push::Unknown(_) => {}
@@ -843,6 +847,7 @@ impl ClientState {
                     let session = self.active_agent_session().cloned();
                     self.standalone.sync_status(session.as_ref());
                     self.refresh_snapshot();
+                    self.refresh_agent_session_history();
                     self.show_toast(
                         ToastKind::Success,
                         "Started a free-standing agent session.".to_string(),
@@ -895,6 +900,7 @@ impl ClientState {
                     }
                 }
                 self.refresh_snapshot();
+                self.refresh_agent_session_history();
             }
             Update::TaskLoaded { task } => {
                 if let Some(detail) = self.detail.as_mut() {
@@ -3329,12 +3335,12 @@ impl ClientState {
         &self.standalone
     }
 
-    /// The Agent panel's session switcher state.
+    /// The Agent panel's session history panel state.
     pub fn agent_session_menu(&self) -> &SessionMenu {
         &self.standalone.session_menu
     }
 
-    /// The merged live + durable-history rows shown by the switcher.
+    /// The merged live + durable-history rows shown by the panel.
     pub fn agent_session_rows(&self) -> Vec<SessionMenuRow> {
         session_menu::merge_rows(
             &self.sessions,
@@ -3344,51 +3350,85 @@ impl ClientState {
         )
     }
 
-    /// Open or close the session switcher and refresh its history.
+    /// Set the panel's remembered visibility for the current client session.
+    pub fn set_agent_sessions_panel_open(&mut self, open: bool) {
+        self.standalone.session_menu.set_open(open);
+    }
+
+    /// Open or close the persistent session panel and refresh its history.
+    ///
+    /// Toggling never moves focus: the wide layout keeps the composer's text
+    /// target and the narrow drawer is dismissed explicitly by the shell.
     pub fn toggle_agent_sessions_menu(&mut self, cx: &mut Context<Self>) {
         if self.standalone.session_menu.is_open() {
             self.close_agent_sessions_menu();
+            cx.notify();
             return;
         }
         if self.standalone.starting || self.standalone.closing {
             return;
         }
-        if let Some(conversation) = self.active_conversation_mut() {
-            conversation.prompt_focused = false;
-            conversation.prompt_selected = None;
-        }
-        self.standalone.model_focused = false;
         self.standalone.switch_error = None;
         self.standalone.session_menu.open();
         let rows = self.agent_session_rows();
         self.standalone.session_menu.ensure_highlight(&rows);
+        self.load_agent_session_history();
+        cx.notify();
+    }
+
+    /// Close the session panel without changing the conversation.
+    pub fn close_agent_sessions_menu(&mut self) {
+        self.standalone.session_menu.close();
+    }
+
+    /// Whether the session panel is visible.
+    pub fn agent_sessions_menu_open(&self) -> bool {
+        self.standalone.session_menu.is_open()
+    }
+
+    /// Reload `agents.history` while keeping the current rows visible.
+    fn load_agent_session_history(&mut self) {
+        self.standalone.session_menu.begin_history_load();
         match &self.runtime {
             Some(runtime) => runtime.load_agent_history(),
             None => self.standalone.session_menu.fail_history(
                 "The transport is not running, so history is unavailable.".to_string(),
             ),
         }
-        cx.notify();
     }
 
-    /// Close the session switcher without changing the conversation.
-    pub fn close_agent_sessions_menu(&mut self) {
-        self.standalone.session_menu.close();
+    /// Refresh the panel's history when it is visible (`r`, route entry and
+    /// lifecycle changes all funnel through here).
+    pub fn refresh_agent_session_history(&mut self) {
+        if self.standalone.session_menu.is_open() {
+            self.load_agent_session_history();
+        }
     }
 
-    /// Whether the session switcher owns the Agent surface's list keys.
-    pub fn agent_sessions_menu_open(&self) -> bool {
-        self.standalone.session_menu.is_open()
-    }
-
-    /// Move the switcher highlight, skipping the current and disabled rows.
+    /// Move the panel highlight, skipping the current and disabled rows.
     pub fn move_agent_session_selection(&mut self, delta: isize) {
         let rows = self.agent_session_rows();
         self.standalone.session_menu.ensure_highlight(&rows);
         self.standalone.session_menu.move_selection(delta, &rows);
     }
 
-    /// Open the highlighted row (Enter on the switcher).
+    /// Home/End on the panel.
+    pub fn jump_agent_session_selection(&mut self, last: bool) {
+        let rows = self.agent_session_rows();
+        self.standalone.session_menu.ensure_highlight(&rows);
+        self.standalone.session_menu.select_edge(last, &rows);
+    }
+
+    /// PageUp/PageDown on the panel.
+    pub fn page_agent_session_selection(&mut self, delta: isize) {
+        let rows = self.agent_session_rows();
+        self.standalone.session_menu.ensure_highlight(&rows);
+        self.standalone
+            .session_menu
+            .move_selection_page(delta, &rows, SESSION_PANEL_PAGE);
+    }
+
+    /// Open the highlighted row (Enter on the panel).
     pub fn open_highlighted_agent_session(&mut self, cx: &mut Context<Self>) {
         let rows = self.agent_session_rows();
         self.standalone.session_menu.ensure_highlight(&rows);
@@ -3426,7 +3466,6 @@ impl ClientState {
         }
         self.standalone.pending_switch = Some(row.id.clone());
         self.standalone.switch_error = None;
-        self.standalone.session_menu.close();
         match (row.action, &self.runtime) {
             (SessionMenuAction::Attach, Some(runtime)) => {
                 runtime.attach_agent_session(row.id);
@@ -3638,7 +3677,11 @@ impl ClientState {
     /// status bar and repo label stay honest).
     pub fn refresh_active(&mut self) {
         match self.active_route {
-            Route::Inbox | Route::Tasks | Route::Agent => self.refresh_snapshot(),
+            Route::Inbox | Route::Tasks => self.refresh_snapshot(),
+            Route::Agent => {
+                self.refresh_snapshot();
+                self.refresh_agent_session_history();
+            }
             Route::Catalog => self.refresh_catalog(),
             Route::Workflows => {
                 self.refresh_snapshot();
@@ -3722,6 +3765,11 @@ impl ClientState {
             self.refresh_snapshot();
             if route == Route::Settings {
                 self.refresh_daemon_config();
+            } else {
+                // The panel is a primary navigation surface: first entry loads
+                // history immediately, and later visits keep the previous rows
+                // visible while they refresh.
+                self.refresh_agent_session_history();
             }
         }
     }
@@ -6361,7 +6409,12 @@ mod tests {
                 .standalone
                 .session_menu
                 .set_history(vec![menu_history("ses_past")]);
+            state.standalone.session_menu.set_open(true);
             state.choose_agent_session("ses_live", cx);
+            assert!(
+                state.agent_sessions_menu_open(),
+                "selecting a row keeps the panel visible"
+            );
         });
         assert_eq!(
             commands.try_recv(),

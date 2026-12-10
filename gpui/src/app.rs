@@ -187,7 +187,7 @@ impl RootView {
         let views = RouteViews {
             inbox: cx.new(|cx| InboxView::new(state.clone(), cx)),
             tasks: cx.new(|cx| TasksView::new(state.clone(), cx)),
-            agent: cx.new(|cx| AgentView::new(state.clone(), cx)),
+            agent: cx.new(|cx| AgentView::new(state.clone(), window, cx)),
             catalog: cx.new(|cx| CatalogView::new(state.clone(), cx)),
             workflows: cx.new(|cx| WorkflowsView::new(state.clone(), cx)),
             schedules: cx.new(|cx| SchedulesView::new(state.clone(), cx)),
@@ -454,8 +454,11 @@ impl RootView {
 
     /// Move the active list highlight. The shell keeps focus, so the list stays
     /// one keystroke away; route guards keep Inbox/Tasks independent.
-    fn move_list(&mut self, delta: isize, cx: &mut Context<Self>) {
+    fn move_list(&mut self, delta: isize, window: &Window, cx: &mut Context<Self>) {
         let route = self.state.read(cx).active_route();
+        let session_panel_active = route == Route::Agent
+            && self.state.read(cx).agent_sessions_menu_open()
+            && self.views.agent.read(cx).session_panel_focused(window, cx);
         match route {
             Route::Inbox => self.state.update(cx, |state, cx| {
                 state.move_inbox_selection(delta);
@@ -466,9 +469,11 @@ impl RootView {
                 cx.notify();
             }),
             Route::Agent => self.state.update(cx, |state, cx| {
-                if state.agent_sessions_menu_open() {
+                if session_panel_active {
                     state.move_agent_session_selection(delta);
-                } else if state.standalone_agent().session_id.is_none() {
+                } else if !state.agent_sessions_menu_open()
+                    && state.standalone_agent().session_id.is_none()
+                {
                     state.cycle_standalone_agent(delta);
                 }
                 cx.notify();
@@ -508,8 +513,24 @@ impl RootView {
     }
 
     /// Home/End/PageUp/PageDown on the active list.
-    fn jump_list(&mut self, jump: ListJump, cx: &mut Context<Self>) {
+    fn jump_list(&mut self, jump: ListJump, window: &Window, cx: &mut Context<Self>) {
         let route = self.state.read(cx).active_route();
+        if route == Route::Agent {
+            let panel_active = self.state.read(cx).agent_sessions_menu_open()
+                && self.views.agent.read(cx).session_panel_focused(window, cx);
+            if panel_active {
+                self.state.update(cx, |state, cx| {
+                    match jump {
+                        ListJump::Home => state.jump_agent_session_selection(false),
+                        ListJump::End => state.jump_agent_session_selection(true),
+                        ListJump::PageUp => state.page_agent_session_selection(-1),
+                        ListJump::PageDown => state.page_agent_session_selection(1),
+                    }
+                    cx.notify();
+                });
+            }
+            return;
+        }
         if route == Route::Workflows {
             self.state.update(cx, |state, cx| {
                 match jump {
@@ -548,12 +569,24 @@ impl RootView {
 
     /// Open the highlighted row's detail (step 06 fills the detail).
     fn open_list(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let route = self.state.read(cx).active_route();
+        // The session panel is a real focus target, so Enter belongs to it
+        // whenever the panel or one of its rows owns focus.
+        if route == Route::Agent
+            && self.state.read(cx).agent_sessions_menu_open()
+            && self.views.agent.read(cx).session_panel_focused(window, cx)
+        {
+            self.state.update(cx, |state, cx| {
+                state.open_highlighted_agent_session(cx);
+                cx.notify();
+            });
+            return;
+        }
         // Tab focus can land on a real button. Enter then belongs to that
         // button (GPUI activates it on key-up), not to the list underneath.
         if window.focused(cx).as_ref() != Some(&self.root_focus) {
             return;
         }
-        let route = self.state.read(cx).active_route();
         match route {
             Route::Inbox => self.state.update(cx, |state, cx| {
                 state.open_inbox_selected();
@@ -563,14 +596,18 @@ impl RootView {
                 state.open_tasks_selected();
                 cx.notify();
             }),
-            Route::Agent => self.state.update(cx, |state, cx| {
-                if state.agent_sessions_menu_open() {
-                    state.open_highlighted_agent_session(cx);
-                } else {
-                    state.start_standalone_agent(cx);
-                }
-                cx.notify();
-            }),
+            Route::Agent => {
+                let panel_active = self.state.read(cx).agent_sessions_menu_open()
+                    && self.views.agent.read(cx).session_panel_focused(window, cx);
+                self.state.update(cx, |state, cx| {
+                    if panel_active {
+                        state.open_highlighted_agent_session(cx);
+                    } else if !state.agent_sessions_menu_open() {
+                        state.start_standalone_agent(cx);
+                    }
+                    cx.notify();
+                });
+            }
             Route::Catalog => self.state.update(cx, |state, cx| {
                 state.open_catalog_selected();
                 cx.notify();
@@ -2957,7 +2994,6 @@ impl Render for RootView {
             settings_typing,
             detail_prompt_active,
             detail_elicitation_active,
-            agent_sessions_open,
             quick_tasks_open,
         ) = {
             let state = self.state.read(cx);
@@ -2976,7 +3012,6 @@ impl Render for RootView {
                 state.settings().is_editing_text(),
                 state.detail_prompt_active(),
                 state.detail_elicitation().is_some(),
-                state.agent_sessions_menu_open(),
                 state.quick_tasks_open(),
             )
         };
@@ -2992,9 +3027,9 @@ impl Render for RootView {
             }
         } else if route == Route::Agent {
             key_context.push_str(" Agent");
-            if agent_sessions_open {
-                key_context.push_str(" Sessions");
-            }
+            // The session panel is persistent, so it must not suppress the
+            // Agent's `n`/`i`/`x` shortcuts merely because it is visible. Its
+            // own `Sessions` context is attached to the focused panel element.
             if detail_prompt_active {
                 key_context.push_str(" Search");
             }
@@ -3108,9 +3143,14 @@ impl Render for RootView {
             }))
             .on_action(cx.listener(|this, _: &CloseOverlay, window, cx| {
                 if this.state.read(cx).agent_sessions_menu_open() {
-                    this.state.update(cx, |state, _cx| {
-                        state.close_agent_sessions_menu();
-                    });
+                    // A docked panel is persistent: Esc only dismisses the
+                    // narrow drawer, and focus returns to its toggle.
+                    if container_query(window.viewport_size().width) == LayoutMode::Narrow {
+                        this.state.update(cx, |state, _cx| {
+                            state.close_agent_sessions_menu();
+                        });
+                        this.views.agent.read(cx).focus_sessions_button(window);
+                    }
                     cx.stop_propagation();
                     return;
                 }
@@ -3149,23 +3189,23 @@ impl Render for RootView {
             .on_action(cx.listener(|this, action: &GoSettings, window, cx| {
                 this.on_jump(action, window, cx);
             }))
-            .on_action(cx.listener(|this, _: &ListUp, _window, cx| {
-                this.move_list(-1, cx);
+            .on_action(cx.listener(|this, _: &ListUp, window, cx| {
+                this.move_list(-1, window, cx);
             }))
-            .on_action(cx.listener(|this, _: &ListDown, _window, cx| {
-                this.move_list(1, cx);
+            .on_action(cx.listener(|this, _: &ListDown, window, cx| {
+                this.move_list(1, window, cx);
             }))
-            .on_action(cx.listener(|this, _: &ListHome, _window, cx| {
-                this.jump_list(ListJump::Home, cx);
+            .on_action(cx.listener(|this, _: &ListHome, window, cx| {
+                this.jump_list(ListJump::Home, window, cx);
             }))
-            .on_action(cx.listener(|this, _: &ListEnd, _window, cx| {
-                this.jump_list(ListJump::End, cx);
+            .on_action(cx.listener(|this, _: &ListEnd, window, cx| {
+                this.jump_list(ListJump::End, window, cx);
             }))
-            .on_action(cx.listener(|this, _: &ListPageUp, _window, cx| {
-                this.jump_list(ListJump::PageUp, cx);
+            .on_action(cx.listener(|this, _: &ListPageUp, window, cx| {
+                this.jump_list(ListJump::PageUp, window, cx);
             }))
-            .on_action(cx.listener(|this, _: &ListPageDown, _window, cx| {
-                this.jump_list(ListJump::PageDown, cx);
+            .on_action(cx.listener(|this, _: &ListPageDown, window, cx| {
+                this.jump_list(ListJump::PageDown, window, cx);
             }))
             .on_action(cx.listener(|this, _: &ListOpen, window, cx| {
                 this.open_list(window, cx);

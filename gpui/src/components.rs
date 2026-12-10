@@ -389,6 +389,14 @@ impl FocusRegistry {
             .or_insert_with(|| cx.focus_handle().tab_index(90).tab_stop(true))
             .clone()
     }
+
+    /// Whether any registered row currently contains keyboard focus.
+    pub fn contains_focused(&self, window: &Window, cx: &App) -> bool {
+        self.handles
+            .borrow()
+            .values()
+            .any(|handle| handle.contains_focused(window, cx))
+    }
 }
 
 /// A small secondary action used to make an error message copyable. The caller

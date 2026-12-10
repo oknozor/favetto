@@ -1,9 +1,10 @@
-//! Shared drag-to-resize state for the right-hand reading panes.
+//! Shared drag-to-resize state for the reading panes.
 //!
-//! Both the task-detail column and the Catalog source preview follow the same
-//! interaction: grab an invisible hit area on the pane's left border and drag.
-//! The pointer math lives here so the two panes cannot drift apart; each view
-//! still owns its width, its clamp and whether the handle is rendered.
+//! The task-detail column and Catalog source preview are right-docked: grab an
+//! invisible hit area on the pane's left border and drag. The Agent session
+//! panel is left-docked, so it grabs its right border and grows to the right.
+//! The pointer math lives here so the panes cannot drift apart; each view still
+//! owns its width, its clamp and whether the handle is rendered.
 
 use gpui::{div, prelude::*, px, Context, IntoElement, Render, Window};
 
@@ -15,7 +16,13 @@ pub struct ResizeStart {
 }
 
 impl ResizeStart {
+    /// Capture a right-docked pane drag (detail column, Catalog preview).
     pub fn new(pointer_x: f32, width: f32) -> Self {
+        Self { pointer_x, width }
+    }
+
+    /// Capture a left-docked pane drag (the Agent session panel).
+    pub fn new_left_docked(pointer_x: f32, width: f32) -> Self {
         Self { pointer_x, width }
     }
 
@@ -25,6 +32,12 @@ impl ResizeStart {
     /// inverted relative to the pane's left border.
     pub fn requested_width(&self, pointer_x: f32) -> f32 {
         self.width + (self.pointer_x - pointer_x)
+    }
+
+    /// The width requested by moving the pointer to `pointer_x` for a pane
+    /// docked on the left: moving right grows the pane from its right border.
+    pub fn requested_width_left_docked(&self, pointer_x: f32) -> f32 {
+        self.width + (pointer_x - self.pointer_x)
     }
 }
 
@@ -54,5 +67,14 @@ mod tests {
         assert_eq!(start.requested_width(1_000.0), 350.0);
         assert_eq!(start.requested_width(900.0), 450.0);
         assert_eq!(start.requested_width(1_100.0), 250.0);
+    }
+
+    #[test]
+    fn dragging_right_grows_a_left_docked_panel() {
+        let start = ResizeStart::new_left_docked(300.0, 300.0);
+
+        assert_eq!(start.requested_width_left_docked(300.0), 300.0);
+        assert_eq!(start.requested_width_left_docked(380.0), 380.0);
+        assert_eq!(start.requested_width_left_docked(260.0), 260.0);
     }
 }

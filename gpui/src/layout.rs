@@ -9,7 +9,8 @@
 use gpui::{px, Pixels};
 
 use crate::theme::{
-    CATALOG_PREVIEW_MIN_WIDTH, DETAIL_MIN_WIDTH, NARROW_BREAKPOINT, PANE_MIN_GAP, SIDEBAR_WIDTH,
+    CATALOG_PREVIEW_MIN_WIDTH, CONVERSATION_MIN_WIDTH, DETAIL_MIN_WIDTH, NARROW_BREAKPOINT,
+    PANE_MIN_GAP, SESSION_PANEL_MIN_WIDTH, SIDEBAR_WIDTH,
 };
 
 /// Which layout the current width calls for.
@@ -55,6 +56,32 @@ pub fn clamp_detail_width(desired: f32, viewport_width: f32) -> f32 {
 pub fn clamp_catalog_preview_width(desired: f32, available_width: f32) -> f32 {
     let max = (available_width - PANE_MIN_GAP).max(CATALOG_PREVIEW_MIN_WIDTH);
     desired.clamp(CATALOG_PREVIEW_MIN_WIDTH, max)
+}
+
+/// Clamp a requested left-docked session panel width.
+///
+/// `available_width` is the Agent body's content region (the viewport minus the
+/// navigation rail). The panel grows from the left edge, so its cap leaves
+/// [`CONVERSATION_MIN_WIDTH`] for the conversation plus [`PANE_MIN_GAP`] for the
+/// invisible divider handle. A viewport too small to honour both floors keeps
+/// the panel at its own minimum; it is rendered as a drawer at that size.
+pub fn clamp_session_panel_width(desired: f32, available_width: f32) -> f32 {
+    let max =
+        (available_width - PANE_MIN_GAP - CONVERSATION_MIN_WIDTH).max(SESSION_PANEL_MIN_WIDTH);
+    desired.clamp(SESSION_PANEL_MIN_WIDTH, max)
+}
+
+/// Whether the session panel can be docked beside a usable conversation.
+///
+/// Below the narrow breakpoint, or when the leftover conversation column would
+/// be narrower than [`CONVERSATION_MIN_WIDTH`], the view renders the panel as an
+/// overlay drawer instead.
+pub fn session_panel_docked(viewport_width: f32) -> bool {
+    if container_query(px(viewport_width)) == LayoutMode::Narrow {
+        return false;
+    }
+    let available_width = viewport_width - SIDEBAR_WIDTH;
+    available_width - PANE_MIN_GAP - SESSION_PANEL_MIN_WIDTH >= CONVERSATION_MIN_WIDTH
 }
 
 /// The widest the shortcut sheet grows on a large window.
@@ -200,6 +227,54 @@ mod tests {
             clamp_catalog_preview_width(10_000.0, 400.0 - SIDEBAR_WIDTH),
             CATALOG_PREVIEW_MIN_WIDTH
         );
+    }
+
+    #[test]
+    fn session_panel_width_clamps_at_the_minimum_and_narrow_breakpoint() {
+        use crate::theme::SESSION_PANEL_WIDTH;
+
+        // The default survives on a normal wide window.
+        assert_eq!(
+            clamp_session_panel_width(SESSION_PANEL_WIDTH, 1280.0 - SIDEBAR_WIDTH),
+            SESSION_PANEL_WIDTH
+        );
+
+        // A too-small request keeps the panel readable.
+        assert_eq!(
+            clamp_session_panel_width(1.0, 1280.0 - SIDEBAR_WIDTH),
+            SESSION_PANEL_MIN_WIDTH
+        );
+
+        // The widest panel leaves the conversation minimum and the grab gap.
+        assert_eq!(
+            clamp_session_panel_width(10_000.0, 1280.0 - SIDEBAR_WIDTH),
+            1280.0 - SIDEBAR_WIDTH - PANE_MIN_GAP - CONVERSATION_MIN_WIDTH
+        );
+
+        // At the wide breakpoint the default still fits beside the conversation.
+        assert_eq!(
+            clamp_session_panel_width(SESSION_PANEL_WIDTH, NARROW_BREAKPOINT - SIDEBAR_WIDTH),
+            SESSION_PANEL_WIDTH
+        );
+        assert_eq!(
+            clamp_session_panel_width(10_000.0, NARROW_BREAKPOINT - SIDEBAR_WIDTH),
+            NARROW_BREAKPOINT - SIDEBAR_WIDTH - PANE_MIN_GAP - CONVERSATION_MIN_WIDTH
+        );
+
+        // A tiny viewport clamps to the panel minimum; the view drawer fallback
+        // keeps it from squeezing the conversation.
+        assert_eq!(
+            clamp_session_panel_width(10_000.0, 400.0 - SIDEBAR_WIDTH),
+            SESSION_PANEL_MIN_WIDTH
+        );
+    }
+
+    #[test]
+    fn the_session_panel_docks_only_when_the_conversation_stays_usable() {
+        assert!(session_panel_docked(1280.0));
+        assert!(session_panel_docked(NARROW_BREAKPOINT));
+        assert!(!session_panel_docked(NARROW_BREAKPOINT - 1.0));
+        assert!(!session_panel_docked(400.0));
     }
 
     #[test]
