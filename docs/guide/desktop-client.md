@@ -157,6 +157,24 @@ covered. While the panel or one of its rows has focus, `↑`/`↓`, `Home`/`End`
 the narrow drawer but never hides the docked panel; `n`, `i` and `x` keep their
 usual meaning while the panel is visible but unfocused.
 
+The composer has two context shortcuts shared with the task detail:
+
+- Type `@` at a word boundary to open the file picker for the session checkout.
+  The list is discovered by the daemon (so it works over a remote connection),
+  respects `.gitignore`, skips `.git/`, `target/` and `node_modules/`, and is
+  capped for large repositories. Keep typing to filter; `↑`/`↓` move, `Tab` or
+  `↵` inserts `@path`, and `Esc` closes only the picker.
+- Type `/skills` (or accept the built-in `/skills` command) to pick a discovered
+  skill. `/skills <query>` filters by id, name or description. Choosing a row
+  inserts `@<skill-id>`; `/skills` itself is never sent to the agent.
+
+Accepting a row replaces only the typed `@query` (or `/skills` command) span, so
+the rest of the draft is untouched. Discovery runs in the daemon against the
+session's frozen cwd: project skills come from `.opencode/skills/`,
+`.claude/skills/`, `.agents/skills/` and the repository's `skills/`, while global
+skills come from the daemon host's home directory. Duplicate ids resolve to the
+higher-precedence project source.
+
 A finished run's detail header also offers **Delete run**, which permanently
 removes the run, its recorded attempts and its dependency edges after a
 confirmation that names the run. It is only shown for `succeeded`, `failed` and

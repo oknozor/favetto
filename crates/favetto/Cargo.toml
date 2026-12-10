@@ -41,6 +41,7 @@ dirs = "7"
 futures-util = { version = "0.3", features = ["std", "sink", "io", "async-await"] }
 hex = "0.4"
 http = "1"
+ignore = "0.4"
 libc = "0.2"
 parking_lot = "0.12"
 thiserror = "2"

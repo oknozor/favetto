@@ -856,6 +856,73 @@ pub struct AgentLogoutResult {
 }
 
 // ---------------------------------------------------------------------------
+// context
+// ---------------------------------------------------------------------------
+
+/// `context.list` params: resolve discovery from the session's frozen cwd.
+///
+/// `query` and `limit` are optional server-side filters. The GPUI composer
+/// normally requests the whole bounded snapshot once and filters in memory, so
+/// a remote client never needs to read the repository itself.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct ContextListParams {
+    pub session_id: String,
+    #[serde(default, deserialize_with = "lenient")]
+    pub query: Option<String>,
+    #[serde(default, deserialize_with = "lenient")]
+    pub limit: Option<u64>,
+}
+
+/// One repository-relative file in a session's context snapshot.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct ContextFile {
+    /// Slash-separated path relative to the session checkout.
+    pub path: String,
+}
+
+/// Where a discovered skill came from, for duplicate-id disambiguation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum ContextSkillScope {
+    /// A source under the session checkout.
+    Project,
+    /// A source under the daemon host's home directory.
+    Global,
+}
+
+/// One skill discovered by the daemon.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct ContextSkill {
+    /// Stable mention id derived from the path (`@<id>`).
+    pub id: String,
+    /// Frontmatter display name, or the id when the skill omits one.
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// The source directory the skill was found in, for display.
+    pub source: String,
+    pub scope: ContextSkillScope,
+}
+
+/// `context.list` result: the bounded file snapshot plus every discovered
+/// skill. `warnings` names scopes that could not be read (permissions, a
+/// missing remote home directory) without failing the whole picker.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct ContextListResult {
+    #[serde(default)]
+    pub files: Vec<ContextFile>,
+    #[serde(default)]
+    pub skills: Vec<ContextSkill>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
+}
+
+// ---------------------------------------------------------------------------
 // providers
 // ---------------------------------------------------------------------------
 
@@ -1290,6 +1357,8 @@ rpc_calls! {
     AgentsAuthenticateCall => method::AGENTS_AUTHENTICATE, AgentAuthenticateParams, AgentAuthenticateResult;
     /// Typed call for `agents.logout`.
     AgentsLogoutCall => method::AGENTS_LOGOUT, AgentLogoutParams, AgentLogoutResult;
+    /// Typed call for `context.list`.
+    ContextListCall => method::CONTEXT_LIST, ContextListParams, ContextListResult;
     /// Typed call for `providers.list`.
     ProvidersListCall => method::PROVIDERS_LIST, ProvidersListParams, ProvidersListResult;
     /// Typed call for `schedules.list`.
@@ -1571,6 +1640,11 @@ pub const CLIENT_CALLS: &[RpcCallSpec] = &[
         method: method::AGENTS_LOGOUT,
         params_schema: schema_of::<AgentLogoutParams>,
         result_schema: schema_of::<AgentLogoutResult>,
+    },
+    RpcCallSpec {
+        method: method::CONTEXT_LIST,
+        params_schema: schema_of::<ContextListParams>,
+        result_schema: schema_of::<ContextListResult>,
     },
     RpcCallSpec {
         method: method::PROVIDERS_LIST,

@@ -43,6 +43,7 @@ pub use favetto_core::{config, paths, tasks, workflow, ws};
 mod actions;
 mod agents;
 mod catalog_watch;
+mod context;
 mod db;
 mod event_bus;
 mod executor;

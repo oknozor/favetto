@@ -1646,11 +1646,15 @@ impl RootView {
             ("Close the session", "x"),
             ("Send the prompt", "↵"),
             ("Complete a slash command", "tab"),
+            ("Mention a file", "@"),
+            ("Pick a skill", "/skills"),
         ];
         let detail = [
             ("Send the prompt", "↵"),
             ("Complete a slash command", "tab"),
             ("Select a command", "↑ ↓"),
+            ("Mention a file", "@"),
+            ("Pick a skill", "/skills"),
             ("Leave the composer", "esc"),
         ];
         let text_fields = [
@@ -3155,6 +3159,13 @@ impl Render for RootView {
                     return;
                 }
                 if this.state.read(cx).detail_prompt_active() {
+                    let dismissed = this
+                        .state
+                        .update(cx, |state, _cx| state.detail_prompt_close_picker());
+                    if dismissed {
+                        cx.stop_propagation();
+                        return;
+                    }
                     this.state.update(cx, |state, cx| {
                         state.blur_detail_prompt();
                         cx.notify();

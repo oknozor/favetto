@@ -33,12 +33,12 @@ use favetto_wire::rpc::{
     AgentLogoutParams, AgentLogoutResult, AgentOptionsResult, AgentPromptParams, AgentPromptResult,
     AgentReplyParams, AgentReplyResult, AgentSetModeParams, AgentSetOptionParams,
     AgentsHistoryParams, AgentsHistoryResult, CatalogEntry, CatalogGetParams, ConfigGetCall,
-    ConfigGetResult, ConfigSetCall, ConfigSetParams, ConfigSetResult, EmptyParams, PingParams,
-    PingResult, ReposActivateParams, ReposListResult, ScheduleDeleteParams, ScheduleUpsertParams,
-    SchedulesDeleteResult, SessionIdParams, StartAgentParams, StartOneshotParams,
-    StartOneshotResult, TaskIdParams, TasksDeleteResult, TasksEventsParams, TasksListParams,
-    TasksSessionResult, TasksStartParams, WorkflowCancelResultBody, WorkflowInspectParams,
-    WorkflowRetryParams,
+    ConfigGetResult, ConfigSetCall, ConfigSetParams, ConfigSetResult, ContextListParams,
+    ContextListResult, EmptyParams, PingParams, PingResult, ReposActivateParams, ReposListResult,
+    ScheduleDeleteParams, ScheduleUpsertParams, SchedulesDeleteResult, SessionIdParams,
+    StartAgentParams, StartOneshotParams, StartOneshotResult, TaskIdParams, TasksDeleteResult,
+    TasksEventsParams, TasksListParams, TasksSessionResult, TasksStartParams,
+    WorkflowCancelResultBody, WorkflowInspectParams, WorkflowRetryParams,
 };
 use favetto_wire::workflow::WorkflowInspect;
 use uuid::Uuid;
@@ -139,6 +139,8 @@ pub enum Command {
     Prompt { session_id: String, prompt: String },
     /// Restore a persisted ACP session by its Favetto-local id (`agents.load`).
     LoadAgentSession { session_id: String },
+    /// Load the session's composer context snapshot (`context.list`).
+    LoadContext { session_id: String },
     /// Change one advertised ACP config option (`agents.set_option`).
     SetAgentOption {
         session_id: String,
@@ -324,6 +326,11 @@ pub enum Update {
     AgentSessionLoaded {
         session_id: String,
         result: Result<Box<AgentAttachResult>, ClientError>,
+    },
+    /// `context.list` completed for a session's composer snapshot.
+    ContextLoaded {
+        session_id: String,
+        result: Result<Box<ContextListResult>, ClientError>,
     },
     /// `agents.set_option` / `agents.set_mode` completed for one session.
     AgentOptionsChanged {
@@ -625,6 +632,11 @@ impl Runtime {
         self.send(Command::LoadAgentSession { session_id });
     }
 
+    /// Load the session's gitignore-aware file/skill snapshot for the composer.
+    pub fn load_context(&self, session_id: String) {
+        self.send(Command::LoadContext { session_id });
+    }
+
     /// Change one advertised ACP config option.
     pub fn set_agent_option(
         &self,
@@ -909,6 +921,9 @@ async fn worker(config: ClientConfig, commands: Receiver<Command>, updates: Send
             }
             Command::LoadAgentSession { session_id } => {
                 spawn_agent_load(client.clone(), updates.clone(), session_id);
+            }
+            Command::LoadContext { session_id } => {
+                spawn_context_load(client.clone(), updates.clone(), session_id);
             }
             Command::SetAgentOption {
                 session_id,
@@ -1483,6 +1498,21 @@ fn spawn_agent_load(client: Arc<RpcClient>, updates: Sender<Update>, session_id:
             .await
             .map(Box::new);
         let _ = updates.try_send(Update::AgentSessionLoaded { session_id, result });
+    });
+}
+
+/// Spawn one `context.list` for a session's composer snapshot.
+fn spawn_context_load(client: Arc<RpcClient>, updates: Sender<Update>, session_id: String) {
+    tokio::spawn(async move {
+        let result = client
+            .context_list(ContextListParams {
+                session_id: session_id.clone(),
+                query: None,
+                limit: None,
+            })
+            .await
+            .map(Box::new);
+        let _ = updates.try_send(Update::ContextLoaded { session_id, result });
     });
 }
 

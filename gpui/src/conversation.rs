@@ -9,19 +9,21 @@
 //! wrap this model and add only their own surface-specific state.
 
 use std::collections::HashMap;
+use std::ops::Range;
 
 use favetto_wire::model::{
     AgentActivity, AgentCommand, AgentPlanEntry, AgentSessionInfo, AgentStateEvent,
     AwaitingInputKind, ContentRole, InputRequest, MessageRole, RunSummary, SessionConfigChoices,
     SessionConfigKind, SessionConfigOption, SessionModes,
 };
-use favetto_wire::rpc::AgentEventPush;
+use favetto_wire::rpc::{AgentEventPush, ContextFile, ContextSkill, ContextSkillScope};
 use uuid::Uuid;
 
 use crate::detail::{
     build_feed_with_outgoing, command_query, matching_commands, summary_feed, FeedItem,
     PendingElicitation, PendingRequest, MAX_RETAINED_EVENTS,
 };
+use crate::search::{self, SearchField, SearchQuery};
 use crate::text_input::TextInput;
 
 /// What a shared conversation belongs to.
@@ -88,6 +90,78 @@ pub struct OutgoingMessage {
     /// The highest feed seq at send time. The row renders before any later
     /// event, so a response always appears below its prompt.
     pub anchor: u64,
+}
+
+/// Which unified composer picker is open above the input.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ContextPickerKind {
+    /// `@` over the session checkout's file snapshot.
+    Files,
+    /// `/skills` over the daemon-discovered project/global skills.
+    Skills,
+}
+
+impl ContextPickerKind {
+    /// The short picker heading.
+    #[allow(dead_code)] // Kept on the pure model for future view headers.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Files => "files",
+            Self::Skills => "skills",
+        }
+    }
+}
+
+/// The open picker's kind, editable token span and keyboard highlight.
+///
+/// The span covers only the typed `@query` token (or the whole `/skills query`
+/// command), so accepting a row leaves the rest of the draft untouched.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ContextPicker {
+    pub kind: ContextPickerKind,
+    pub token: Range<usize>,
+    pub query: String,
+    pub highlighted: usize,
+}
+
+impl ContextPicker {
+    /// A picker at `token` with `query` and the first row highlighted.
+    pub fn new(kind: ContextPickerKind, token: Range<usize>, query: impl Into<String>) -> Self {
+        Self {
+            kind,
+            token,
+            query: query.into(),
+            highlighted: 0,
+        }
+    }
+}
+
+/// The bounded context snapshot loaded from the daemon plus the open picker.
+#[derive(Clone, Debug, Default)]
+pub struct ContextState {
+    pub files: Vec<ContextFile>,
+    pub skills: Vec<ContextSkill>,
+    pub warnings: Vec<String>,
+    /// Whether `context.list` completed for this conversation.
+    pub loaded: bool,
+    /// The last `context.list` failure, shown instead of an empty picker.
+    pub error: Option<String>,
+    pub picker: Option<ContextPicker>,
+}
+
+/// One rendered picker row. The model owns ranking and insertion so the view
+/// stays pure and the behaviour is unit-testable.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ContextPickerRow {
+    pub kind: ContextPickerKind,
+    /// The primary label: a relative path or a skill display name.
+    pub label: String,
+    /// Secondary text: `file` or the skill description.
+    pub detail: String,
+    /// The exact mention inserted on accept, without the trailing space.
+    pub insert: String,
+    /// The skill scope/source, when the row is a skill.
+    pub source: Option<String>,
 }
 
 /// The tone of a live activity row. The label always carries the meaning; the
@@ -160,6 +234,8 @@ pub struct Conversation {
     pub prompt: TextInput,
     /// The highlighted command completion in the prompt.
     pub prompt_selected: Option<usize>,
+    /// The daemon context snapshot and the unified picker.
+    pub context: ContextState,
     /// Whether an `agents.prompt` is in flight.
     pub prompt_sending: bool,
     /// Whether the follow-up composer is open and owns the keyboard.
@@ -210,6 +286,7 @@ impl Conversation {
             commands: None,
             prompt: TextInput::default(),
             prompt_selected: None,
+            context: ContextState::default(),
             prompt_sending: false,
             prompt_focused: false,
             prompt_error: None,
@@ -276,6 +353,7 @@ impl Conversation {
         self.commands = None;
         self.prompt.set_value(String::new());
         self.prompt_selected = None;
+        self.context = ContextState::default();
         self.prompt_sending = false;
         self.prompt_focused = false;
         self.prompt_error = None;
@@ -298,6 +376,7 @@ impl Conversation {
         self.plan = None;
         self.commands = None;
         self.session_option_pending = None;
+        self.context = ContextState::default();
         self.outgoing.clear();
         self.outgoing_session = None;
         self.turn_pending = false;
@@ -892,11 +971,13 @@ impl Conversation {
     }
 
     /// The `/prefix` currently being completed, only for a bare first token.
+    #[allow(dead_code)] // Kept on the pure model for tests and TUI parity.
     pub fn command_query(&self) -> Option<&str> {
         command_query(self.prompt.value())
     }
 
     /// Advertised commands matching the current query, most relevant first.
+    #[allow(dead_code)] // Kept on the pure model for tests and TUI parity.
     pub fn command_matches(&self) -> Vec<&AgentCommand> {
         if self.command_query().is_none() {
             return Vec::new();
@@ -910,9 +991,35 @@ impl Conversation {
             .collect()
     }
 
+    /// The completion list: the agent's commands plus the client-side
+    /// `/skills` built-in. A provider-advertised `skills` command is replaced so
+    /// the exact token always uses Favetto's picker rather than prompting it.
+    pub fn completion_commands(&self) -> Vec<AgentCommand> {
+        let mut commands = self.commands();
+        commands.retain(|command| command.name != "skills");
+        commands.insert(
+            0,
+            AgentCommand {
+                name: "skills".to_string(),
+                description: "Pick a skill to mention".to_string(),
+                input_hint: Some("filter skills".to_string()),
+            },
+        );
+        commands
+    }
+
+    /// Completion matches with their index in [`Self::completion_commands`].
+    pub fn completion_matches(&self) -> Vec<(usize, AgentCommand)> {
+        let commands = self.completion_commands();
+        matching_commands(&commands, self.prompt.value())
+            .into_iter()
+            .map(|(index, command)| (index, command.clone()))
+            .collect()
+    }
+
     /// Move the highlighted completion by `delta`, clamped to the matches.
     pub fn move_command(&mut self, delta: isize) -> bool {
-        let count = self.command_matches().len();
+        let count = self.completion_matches().len();
         if count == 0 {
             self.prompt_selected = None;
             return false;
@@ -925,17 +1032,215 @@ impl Conversation {
 
     /// Accept the highlighted (or first) command into the draft. Only an
     /// explicit accept rewrites the prompt; unknown text is never altered.
+    ///
+    /// `/skills` is a client-side built-in: accepting it opens the skill picker
+    /// at the caret instead of inserting a command to send to the agent.
     pub fn complete_command(&mut self) -> bool {
-        let name = self
-            .command_matches()
+        let command = self
+            .completion_matches()
             .get(self.prompt_selected.unwrap_or(0))
-            .map(|command| command.name.clone());
-        let Some(name) = name else {
+            .map(|(_, command)| command.clone());
+        let Some(command) = command else {
             return false;
         };
-        self.prompt.set_value(format!("/{name} "));
+        if command.name == "skills" {
+            self.prompt.set_value("/skills ".to_string());
+            self.prompt_selected = None;
+            self.open_skill_picker();
+            return true;
+        }
+        self.prompt.set_value(format!("/{} ", command.name));
         self.prompt_selected = None;
         true
+    }
+
+    /// Open the skill picker over the current draft, replacing the whole
+    /// `/skills [query]` command on accept.
+    pub fn open_skill_picker(&mut self) {
+        let value = self.prompt.value();
+        let query = skill_command_token(value)
+            .map(|(_, query)| query.to_string())
+            .unwrap_or_default();
+        self.context.picker = Some(ContextPicker::new(
+            ContextPickerKind::Skills,
+            0..value.len(),
+            query,
+        ));
+        self.prompt_selected = None;
+    }
+
+    /// Open the file picker for the `@` token at the caret, if there is one.
+    #[allow(dead_code)] // Exercised by model tests; the edit path calls sync.
+    pub fn open_file_picker(&mut self) -> bool {
+        let value = self.prompt.value();
+        let Some(token) = file_mention_token(value, self.prompt.caret()) else {
+            return false;
+        };
+        let query = value[token.start + 1..token.end].to_string();
+        self.context.picker = Some(ContextPicker::new(ContextPickerKind::Files, token, query));
+        self.prompt_selected = None;
+        true
+    }
+
+    /// Keep the open picker in sync with an edit or caret move. Opening `@` at
+    /// a token boundary starts the file picker; typing `/skills ` starts the
+    /// skill picker; leaving the token closes it. A read-only composer never
+    /// has a picker.
+    pub fn sync_context_picker(&mut self, enabled: bool) {
+        if !enabled {
+            self.context.picker = None;
+            return;
+        }
+        let value = self.prompt.value().to_string();
+        let caret = self.prompt.caret();
+        if let Some(mut picker) = self.context.picker.clone() {
+            match picker.kind {
+                ContextPickerKind::Files => {
+                    if let Some(token) = file_mention_token(&value, caret) {
+                        if token.start == picker.token.start {
+                            picker.token = token.clone();
+                            picker.query = value[token.start + 1..token.end].to_string();
+                            self.context.picker = Some(picker);
+                            return;
+                        }
+                    }
+                    self.context.picker = None;
+                }
+                ContextPickerKind::Skills => {
+                    if let Some((token, query)) = skill_command_token(&value) {
+                        picker.token = token;
+                        picker.query = query.to_string();
+                        self.context.picker = Some(picker);
+                        return;
+                    }
+                    self.context.picker = None;
+                }
+            }
+        }
+        if self.context.picker.is_some() {
+            return;
+        }
+
+        // `/skills <query>` opens the picker as soon as the first query
+        // character (or separator) is typed. The exact `/skills` token first
+        // appears in the slash-command completion list and opens the picker on
+        // accept, matching the issue's described flow.
+        if value
+            .strip_prefix("/skills")
+            .is_some_and(|rest| rest.starts_with([' ', '\t']))
+        {
+            if let Some((token, query)) = skill_command_token(&value) {
+                self.context.picker =
+                    Some(ContextPicker::new(ContextPickerKind::Skills, token, query));
+                self.prompt_selected = None;
+            }
+            return;
+        }
+
+        if let Some(token) = file_mention_token(&value, caret) {
+            let query = value[token.start + 1..token.end].to_string();
+            self.context.picker = Some(ContextPicker::new(ContextPickerKind::Files, token, query));
+            self.prompt_selected = None;
+        }
+    }
+
+    /// Whether any composer picker (`@`, `/skills` or slash completion) is open.
+    #[allow(dead_code)] // Kept for UI tests and future view logic.
+    pub fn picker_open(&self) -> bool {
+        self.context.picker.is_some()
+            || (!self.command_matches().is_empty() && self.command_query().is_some())
+    }
+
+    /// Close only the context picker. Returns whether one was open.
+    pub fn close_context_picker(&mut self) -> bool {
+        self.context.picker.take().is_some()
+    }
+
+    /// The open context picker, when any.
+    pub fn context_picker(&self) -> Option<&ContextPicker> {
+        self.context.picker.as_ref()
+    }
+
+    /// Rank the currently open picker's rows. An empty query lists every row in
+    /// its natural order (path, then id).
+    pub fn context_rows(&self) -> Vec<ContextPickerRow> {
+        let Some(picker) = &self.context.picker else {
+            return Vec::new();
+        };
+        match picker.kind {
+            ContextPickerKind::Files => ranked_files(&self.context.files, &picker.query),
+            ContextPickerKind::Skills => ranked_skills(&self.context.skills, &picker.query),
+        }
+    }
+
+    /// Move the context highlight by `delta`, clamped to the current rows.
+    pub fn move_context(&mut self, delta: isize) -> bool {
+        let count = self.context_rows().len();
+        let Some(picker) = self.context.picker.as_mut() else {
+            return false;
+        };
+        if count == 0 {
+            picker.highlighted = 0;
+            return false;
+        }
+        let current = picker.highlighted.min(count - 1);
+        let next = (current as isize + delta).clamp(0, count as isize - 1);
+        if next as usize == picker.highlighted {
+            return false;
+        }
+        picker.highlighted = next as usize;
+        true
+    }
+
+    /// Accept the highlighted (or first) picker row, replacing only its token
+    /// with the mention plus a trailing space. Returns whether a row was used.
+    pub fn complete_context(&mut self) -> bool {
+        let Some(picker) = self.context.picker.clone() else {
+            return false;
+        };
+        let row = self.context_rows().get(picker.highlighted).cloned();
+        let Some(row) = row else {
+            return false;
+        };
+        self.prompt
+            .replace_range(picker.token, &format!("{} ", row.insert));
+        self.context.picker = None;
+        self.prompt_selected = None;
+        self.prompt_error = None;
+        true
+    }
+
+    /// Apply a successful `context.list` snapshot.
+    pub fn apply_context(
+        &mut self,
+        files: Vec<ContextFile>,
+        skills: Vec<ContextSkill>,
+        warnings: Vec<String>,
+    ) {
+        self.context.files = files;
+        self.context.skills = skills;
+        self.context.warnings = warnings;
+        self.context.loaded = true;
+        self.context.error = None;
+        if let Some(picker) = self.context.picker.as_mut() {
+            let count = match picker.kind {
+                ContextPickerKind::Files => self.context.files.len(),
+                ContextPickerKind::Skills => self.context.skills.len(),
+            };
+            picker.highlighted = picker.highlighted.min(count.saturating_sub(1));
+        }
+    }
+
+    /// Record a failed `context.list`; the composer stays usable and can retry.
+    pub fn fail_context(&mut self, message: impl Into<String>) {
+        self.context.loaded = true;
+        self.context.error = Some(message.into());
+    }
+
+    /// Clear a cached snapshot (a replacement session or attempt).
+    #[allow(dead_code)] // Used through StandaloneAgent and kept for tests.
+    pub fn clear_context(&mut self) {
+        self.context = ContextState::default();
     }
 
     /// The exact matched command's input hint, when present.
@@ -954,6 +1259,7 @@ impl Conversation {
     pub fn clear_prompt(&mut self) {
         self.prompt.set_value(String::new());
         self.prompt_selected = None;
+        self.context.picker = None;
         self.prompt_error = None;
     }
 
@@ -1293,6 +1599,133 @@ impl SessionSelectState {
         let row = self.highlighted_row()?;
         Some((self.target()?.clone(), row.value.clone()))
     }
+}
+
+/// The `@query` token under the caret, when it starts at a token boundary.
+///
+/// The `@` must be the first character of the word (start of the draft or right
+/// after whitespace), so an email or handle such as `foo@bar` never opens the
+/// picker. The returned span starts at the `@` and ends at the caret.
+pub fn file_mention_token(value: &str, caret: usize) -> Option<Range<usize>> {
+    let mut caret = caret.min(value.len());
+    while !value.is_char_boundary(caret) {
+        caret -= 1;
+    }
+    let before = &value[..caret];
+    let start = before
+        .char_indices()
+        .rev()
+        .find(|(_, character)| character.is_whitespace())
+        .map(|(index, character)| index + character.len_utf8())
+        .unwrap_or(0);
+    let token = value.get(start..caret)?;
+    let query = token.strip_prefix('@')?;
+    if query.chars().any(char::is_whitespace) {
+        return None;
+    }
+    if start > 0 {
+        let previous = value[..start].chars().next_back()?;
+        if !previous.is_whitespace() {
+            return None;
+        }
+    }
+    Some(start..caret)
+}
+
+/// The `/skills [query]` command span and its filter query.
+///
+/// An exact `/skills` is included so an open picker stays open after the
+/// trailing space is deleted; `sync_context_picker` only auto-opens once the
+/// separator is present or a query is typed.
+pub fn skill_command_token(value: &str) -> Option<(Range<usize>, &str)> {
+    let rest = value.strip_prefix("/skills")?;
+    if rest.is_empty() {
+        return Some((0..value.len(), ""));
+    }
+    if !rest.starts_with([' ', '\t']) {
+        return None;
+    }
+    let query = rest
+        .trim_start_matches([' ', '\t'])
+        .trim_end_matches([' ', '\t']);
+    Some((0..value.len(), query))
+}
+
+/// Quote a relative path only when the agent would otherwise split it.
+fn mention_for_path(path: &str) -> String {
+    if path.chars().any(char::is_whitespace) {
+        let escaped = path.replace('\\', "\\\\").replace('"', "\\\"");
+        format!("@\"{escaped}\"")
+    } else {
+        format!("@{path}")
+    }
+}
+
+fn scope_label(scope: ContextSkillScope) -> &'static str {
+    match scope {
+        ContextSkillScope::Project => "project",
+        ContextSkillScope::Global => "global",
+    }
+}
+
+fn ranked_files(files: &[ContextFile], query_text: &str) -> Vec<ContextPickerRow> {
+    let query = SearchQuery::new(query_text);
+    let matcher = search::matcher();
+    let mut scored: Vec<(i64, usize, &ContextFile)> = files
+        .iter()
+        .enumerate()
+        .filter_map(|(index, file)| {
+            let fields = [SearchField::new(&file.path, search::weight::LABEL)];
+            query
+                .score(&matcher, &fields)
+                .map(|matched| (matched.score, index, file))
+        })
+        .collect();
+    scored.sort_by(|left, right| right.0.cmp(&left.0).then(left.1.cmp(&right.1)));
+    scored
+        .into_iter()
+        .map(|(_, _, file)| ContextPickerRow {
+            kind: ContextPickerKind::Files,
+            label: file.path.clone(),
+            detail: "file".to_string(),
+            insert: mention_for_path(&file.path),
+            source: None,
+        })
+        .collect()
+}
+
+fn ranked_skills(skills: &[ContextSkill], query_text: &str) -> Vec<ContextPickerRow> {
+    let query = SearchQuery::new(query_text);
+    let matcher = search::matcher();
+    let mut scored: Vec<(i64, usize, &ContextSkill)> = skills
+        .iter()
+        .enumerate()
+        .filter_map(|(index, skill)| {
+            let description = skill.description.as_deref().unwrap_or_default();
+            let fields = [
+                SearchField::new(&skill.id, search::weight::LABEL),
+                SearchField::new(&skill.name, search::weight::LABEL),
+                SearchField::new(description, search::weight::META),
+            ];
+            query
+                .score(&matcher, &fields)
+                .map(|matched| (matched.score, index, skill))
+        })
+        .collect();
+    scored.sort_by(|left, right| right.0.cmp(&left.0).then(left.1.cmp(&right.1)));
+    scored
+        .into_iter()
+        .map(|(_, _, skill)| ContextPickerRow {
+            kind: ContextPickerKind::Skills,
+            label: skill.name.clone(),
+            detail: skill
+                .description
+                .clone()
+                .unwrap_or_else(|| format!("@{}", skill.id)),
+            insert: format!("@{}", skill.id),
+            source: Some(format!("{} · {}", scope_label(skill.scope), skill.source)),
+        })
+        .collect()
 }
 
 /// Fold one structured event into the derived activity label.
@@ -2002,5 +2435,167 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn file_mentions_only_open_at_a_token_boundary() {
+        let value = "hello @src/m";
+        assert_eq!(file_mention_token(value, value.len()), Some(6..12));
+        assert_eq!(file_mention_token("@x", 2), Some(0..2));
+        assert_eq!(file_mention_token("look @x and", 7), Some(5..7));
+        assert_eq!(
+            file_mention_token("mail foo@bar", "mail foo@bar".len()),
+            None
+        );
+        assert_eq!(file_mention_token("hello @x more", 13), None);
+        assert_eq!(file_mention_token("plain text", 10), None);
+    }
+
+    #[test]
+    fn typing_at_a_boundary_opens_and_filters_the_file_picker() {
+        let mut conversation = Conversation::for_session("ses_a");
+        conversation.apply_context(
+            vec![
+                ContextFile {
+                    path: "src/main.rs".to_string(),
+                },
+                ContextFile {
+                    path: "docs/guide.md".to_string(),
+                },
+            ],
+            Vec::new(),
+            Vec::new(),
+        );
+        conversation.prompt.set_value("keep @sr".to_string());
+        conversation.sync_context_picker(true);
+
+        let picker = conversation.context_picker().expect("file picker");
+        assert_eq!(picker.kind, ContextPickerKind::Files);
+        assert_eq!(picker.query, "sr");
+        let rows = conversation.context_rows();
+        assert_eq!(rows[0].label, "src/main.rs");
+
+        assert!(conversation.complete_context());
+        assert_eq!(conversation.prompt, "keep @src/main.rs ");
+        assert!(conversation.context_picker().is_none());
+    }
+
+    #[test]
+    fn paths_with_spaces_are_quoted_and_accept_replaces_only_the_token() {
+        let mut conversation = Conversation::for_session("ses_a");
+        conversation.apply_context(
+            vec![ContextFile {
+                path: "docs/my guide.md".to_string(),
+            }],
+            Vec::new(),
+            Vec::new(),
+        );
+        conversation.prompt.set_value("read @my".to_string());
+        conversation.sync_context_picker(true);
+        assert!(conversation.complete_context());
+        assert_eq!(conversation.prompt, "read @\"docs/my guide.md\" ");
+    }
+
+    #[test]
+    fn leaving_the_at_token_or_a_read_only_composer_closes_the_picker() {
+        let mut conversation = Conversation::for_session("ses_a");
+        conversation.prompt.set_value("@src".to_string());
+        conversation.sync_context_picker(true);
+        assert!(conversation.context_picker().is_some());
+
+        conversation.prompt.set_value("@src ".to_string());
+        conversation.sync_context_picker(true);
+        assert!(conversation.context_picker().is_none());
+
+        conversation.prompt.set_value("@src".to_string());
+        conversation.sync_context_picker(true);
+        assert!(conversation.context_picker().is_some());
+        conversation.sync_context_picker(false);
+        assert!(conversation.context_picker().is_none());
+    }
+
+    #[test]
+    fn the_skills_builtin_appears_without_an_advertised_command_and_opens_the_picker() {
+        let mut conversation = Conversation::for_session("ses_a");
+        conversation.prompt.set_value("/sk".to_string());
+        assert!(conversation
+            .completion_matches()
+            .iter()
+            .any(|(_, command)| command.name == "skills"));
+
+        assert!(conversation.complete_command());
+        assert_eq!(conversation.prompt, "/skills ");
+        assert_eq!(
+            conversation.context_picker().map(|picker| picker.kind),
+            Some(ContextPickerKind::Skills)
+        );
+    }
+
+    #[test]
+    fn skills_filter_by_id_name_and_description_and_insert_a_mention() {
+        let mut conversation = Conversation::for_session("ses_a");
+        conversation.apply_context(
+            Vec::new(),
+            vec![
+                ContextSkill {
+                    id: "task-authoring".to_string(),
+                    name: "Task Authoring".to_string(),
+                    description: Some("Write favetto task files".to_string()),
+                    source: "skills".to_string(),
+                    scope: ContextSkillScope::Project,
+                },
+                ContextSkill {
+                    id: "review".to_string(),
+                    name: "Code Review".to_string(),
+                    description: Some("Review a change".to_string()),
+                    source: "~/.claude/skills".to_string(),
+                    scope: ContextSkillScope::Global,
+                },
+            ],
+            Vec::new(),
+        );
+        conversation.prompt.set_value("/skills review".to_string());
+        conversation.sync_context_picker(true);
+
+        let rows = conversation.context_rows();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].label, "Code Review");
+        assert_eq!(rows[0].insert, "@review");
+        assert_eq!(rows[0].source.as_deref(), Some("global · ~/.claude/skills"));
+
+        assert!(conversation.complete_context());
+        assert_eq!(conversation.prompt, "@review ");
+        assert!(conversation.context_picker().is_none());
+    }
+
+    #[test]
+    fn the_skills_builtin_takes_precedence_over_an_advertised_skills_command() {
+        let mut conversation = Conversation::for_session("ses_a");
+        conversation.commands = Some(vec![AgentCommand {
+            name: "skills".to_string(),
+            description: "Agent-provided skills".to_string(),
+            input_hint: None,
+        }]);
+        let skills: Vec<_> = conversation
+            .completion_commands()
+            .into_iter()
+            .filter(|command| command.name == "skills")
+            .collect();
+        assert_eq!(skills.len(), 1);
+        assert_eq!(skills[0].description, "Pick a skill to mention");
+    }
+
+    #[test]
+    fn advertised_command_completion_still_works_alongside_the_builtin() {
+        let mut conversation = Conversation::for_session("ses_a");
+        conversation.commands = Some(vec![AgentCommand {
+            name: "web".to_string(),
+            description: "Search".to_string(),
+            input_hint: Some("query".to_string()),
+        }]);
+        conversation.prompt.set_value("/w".to_string());
+        assert!(conversation.complete_command());
+        assert_eq!(conversation.prompt, "/web ");
+        assert_eq!(conversation.command_hint(), Some("query"));
     }
 }

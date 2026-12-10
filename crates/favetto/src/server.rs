@@ -1367,6 +1367,29 @@ async fn dispatch_method(state: &Arc<State>, req: &Request) -> Result<serde_json
             }
         }
 
+        method::CONTEXT_LIST => {
+            let p: ContextListParams = parse_params(&req.method, &req.params)?;
+            let ContextListParams {
+                session_id,
+                query,
+                limit,
+            } = p;
+            let record = db::get_agent_session(&state.db, &session_id)
+                .await
+                .map_err(|e| RpcError::Internal(e.to_string()))?
+                .ok_or_else(|| {
+                    RpcError::InvalidParams(format!("no persisted agent session '{session_id}'"))
+                })?;
+            let cwd = record.cwd;
+            let home = dirs::home_dir();
+            tokio::task::spawn_blocking(move || {
+                crate::context::list(&cwd, home.as_deref(), query.as_deref(), limit)
+            })
+            .await
+            .map_err(|error| RpcError::Internal(error.to_string()))
+            .and_then(to_value)
+        }
+
         method::SCHEDULES_LIST => match db::list_schedules(&state.db).await {
             Ok(mut schedules) => {
                 let now = Timestamp::now();

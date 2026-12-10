@@ -184,6 +184,24 @@ impl TextInput {
         self.insert(character.encode_utf8(&mut buffer));
     }
 
+    /// Replace an explicit byte range with `text` and place the caret after it.
+    ///
+    /// Context mentions use this to rewrite only the typed `@query` token while
+    /// leaving the surrounding draft intact. The range is snapped so a stale
+    /// picker span can never split a grapheme.
+    pub fn replace_range(&mut self, range: std::ops::Range<usize>, text: &str) -> bool {
+        let start = self.snap_boundary(range.start.min(self.value.len()));
+        let end = self
+            .snap_boundary(range.end.min(self.value.len()))
+            .max(start);
+        self.value.replace_range(start..end, text);
+        let caret = start + text.len();
+        self.selected_range = caret..caret;
+        self.selection_reversed = false;
+        self.marked_range = None;
+        true
+    }
+
     /// Remove the selection, or the grapheme before the caret.
     pub fn backspace(&mut self) {
         if !self.selected_range.is_empty() {
@@ -873,5 +891,18 @@ mod tests {
         assert_eq!(input.value(), "new value");
         assert_eq!(input.caret(), "new value".len());
         assert!(!input.has_selection());
+    }
+
+    #[test]
+    fn replacing_an_explicit_range_leaves_surrounding_text_intact() {
+        let mut input = input("keep @sr tail");
+        input.replace_range(5..8, "@src/main.rs ");
+        assert_eq!(input.value(), "keep @src/main.rs  tail");
+        assert_eq!(input.caret(), "keep @src/main.rs ".len());
+        assert!(!input.has_selection());
+
+        input.replace_range(0..100, "reset");
+        assert_eq!(input.value(), "reset");
+        assert_eq!(input.caret(), 5);
     }
 }

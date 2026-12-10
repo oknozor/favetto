@@ -3798,3 +3798,102 @@ async fn tasks_delete_removes_terminal_runs_and_rejects_active_ones() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn context_list_uses_the_session_cwd_gitignore_rules_and_skill_discovery() {
+    let dir = temp_dir("context-list");
+    let tasks_dir = dir.join("tasks");
+    std::fs::create_dir_all(&tasks_dir).unwrap();
+    let state = test_state(&dir, &tasks_dir).await;
+
+    let cwd = dir.join("repo");
+    std::fs::create_dir_all(cwd.join("src")).unwrap();
+    std::fs::create_dir_all(cwd.join("target/debug")).unwrap();
+    std::fs::create_dir_all(cwd.join("node_modules/pkg")).unwrap();
+    std::fs::create_dir_all(cwd.join(".hidden")).unwrap();
+    std::fs::create_dir_all(cwd.join("skills/review")).unwrap();
+    std::fs::write(cwd.join("Cargo.toml"), "[package]").unwrap();
+    std::fs::write(cwd.join("src/main.rs"), "fn main() {}").unwrap();
+    std::fs::write(cwd.join("src/secret.rs"), "ignored").unwrap();
+    std::fs::write(cwd.join("target/debug/app"), "binary").unwrap();
+    std::fs::write(cwd.join("node_modules/pkg/index.js"), "js").unwrap();
+    std::fs::write(cwd.join(".hidden/secret"), "secret").unwrap();
+    std::fs::write(cwd.join(".gitignore"), "src/secret.rs\n").unwrap();
+    std::fs::write(
+        cwd.join("skills/review/SKILL.md"),
+        "---\nname: Review\ndescription: Review a change\n---\nbody",
+    )
+    .unwrap();
+
+    let mut record =
+        crate::db::AgentSessionRecord::loading("local-context", "opencode", &cwd, Timestamp::now());
+    record.status = crate::db::AgentSessionStatus::Ready;
+    crate::db::insert_agent_session(&state.db, &record)
+        .await
+        .unwrap();
+
+    let resp = dispatch(
+        &state,
+        Request {
+            id: 1,
+            method: method::CONTEXT_LIST.to_string(),
+            params: serde_json::json!({ "session_id": "local-context" }),
+        },
+    )
+    .await;
+    let result = resp.result.expect("context.list result");
+    let files: Vec<&str> = result["files"]
+        .as_array()
+        .expect("files array")
+        .iter()
+        .map(|file| file["path"].as_str().expect("path"))
+        .collect();
+    assert_eq!(
+        files,
+        vec!["Cargo.toml", "skills/review/SKILL.md", "src/main.rs"]
+    );
+    let skills = result["skills"].as_array().expect("skills array");
+    let review = skills
+        .iter()
+        .find(|skill| skill["id"] == "review")
+        .expect("project review skill");
+    assert_eq!(review["name"], "Review");
+    assert_eq!(review["description"], "Review a change");
+    assert_eq!(review["scope"], "project");
+    assert_eq!(review["source"], "skills");
+
+    // The optional server-side query narrows the same snapshot.
+    let resp = dispatch(
+        &state,
+        Request {
+            id: 2,
+            method: method::CONTEXT_LIST.to_string(),
+            params: serde_json::json!({
+                "session_id": "local-context",
+                "query": "main",
+                "limit": 5
+            }),
+        },
+    )
+    .await;
+    let filtered = resp.result.expect("filtered context.list result");
+    assert_eq!(filtered["files"].as_array().unwrap().len(), 1);
+    assert_eq!(filtered["files"][0]["path"], "src/main.rs");
+    assert!(filtered["skills"].as_array().unwrap().is_empty());
+
+    // An unknown session is an explicit error, never an arbitrary client path.
+    let resp = dispatch(
+        &state,
+        Request {
+            id: 3,
+            method: method::CONTEXT_LIST.to_string(),
+            params: serde_json::json!({ "session_id": "missing" }),
+        },
+    )
+    .await;
+    let error = resp.error.expect("unknown session rejected");
+    assert_eq!(error.code, error_code::INVALID_PARAMS);
+    assert!(error.message.contains("missing"), "{}", error.message);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

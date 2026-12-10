@@ -67,6 +67,19 @@ is a compact restatement of the [task file format](../reference/tasks), and
 is a commented starting point you can copy into your tasks directory
 (`~/.config/favetto/tasks` by default).
 
+## Discover skills from the desktop composer
+
+The GPUI Agent panel and task detail discover skills on the **daemon**, against
+the session's frozen checkout, so a remote client never reads the repository
+itself. Type `/skills` in the composer (or `/skills <query>` to filter) and pick
+a row; Favetto inserts an `@<skill-id>` mention. Project sources are
+`.opencode/skills/`, `.claude/skills/`, `.agents/skills/` and the repository's
+own `skills/`. Global sources are `~/.config/opencode/skills/`,
+`~/.claude/skills/` and `~/.agents/skills/` on the daemon host. A source may
+contain root-level `*.md` skills or nested `<name>/SKILL.md` directories; the
+frontmatter `name` and `description` are shown in the picker, and duplicate ids
+resolve to the higher-precedence project source.
+
 Validate any task you write or edit:
 
 ```sh

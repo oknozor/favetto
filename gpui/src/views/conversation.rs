@@ -31,8 +31,8 @@ use crate::actions::{
 use crate::agent_auth;
 use crate::components;
 use crate::conversation::{
-    ActivityIndicator, ActivityTone, Conversation, ConversationTarget, SessionSelect,
-    SessionSelectState, SessionSelectTarget,
+    ActivityIndicator, ActivityTone, ContextPickerKind, Conversation, ConversationTarget,
+    SessionSelect, SessionSelectState, SessionSelectTarget,
 };
 use crate::detail::{
     self, FeedItem, OutputSource, OutputText, PendingRequest, SessionRestore, TaskDetail,
@@ -2499,12 +2499,25 @@ impl ConversationPanel {
         card
     }
 
-    /// The follow-up prompt composer, including slash-command completion.
-    /// The always-visible follow-up prompt composer, including slash-command
-    /// completion. Returns `None` when no conversation is open (there is
-    /// nothing to reply to).
+    /// The follow-up prompt composer, including slash-command completion, the
+    /// `@` file picker and the `/skills` picker. The always-visible composer
+    /// returns `None` when no conversation is open (there is nothing to reply
+    /// to).
     fn prompt_composer(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<Div> {
-        let (commands, prompt, selected, sending, error, enabled, focused, disabled_reason) = {
+        let (
+            commands,
+            prompt,
+            selected,
+            sending,
+            error,
+            enabled,
+            focused,
+            disabled_reason,
+            context_picker,
+            context_rows,
+            context_loaded,
+            context_error,
+        ) = {
             let state = self.state.read(cx);
             let conversation = state.active_conversation()?;
             let enabled = state.detail_prompt_enabled();
@@ -2517,12 +2530,21 @@ impl ConversationPanel {
                 enabled,
                 conversation.prompt_focused && enabled,
                 state.detail_prompt_disabled_reason(),
+                conversation.context_picker().cloned(),
+                if enabled {
+                    conversation.context_rows()
+                } else {
+                    Vec::new()
+                },
+                conversation.context.loaded,
+                conversation.context.error.clone(),
             )
         };
-        let matches: Vec<(usize, &AgentCommand)> = if enabled {
+        let matches: Vec<(usize, AgentCommand)> = if enabled && context_picker.is_none() {
             detail::matching_commands(&commands, &prompt)
                 .into_iter()
                 .take(5)
+                .map(|(index, command)| (index, command.clone()))
                 .collect()
         } else {
             Vec::new()
@@ -2532,7 +2554,13 @@ impl ConversationPanel {
             .and_then(|rest| rest.split_whitespace().next())
             .and_then(|name| commands.iter().find(|command| command.name == name));
         let hint = exact.and_then(|command| command.input_hint.as_deref());
-        let placeholder = disabled_reason.unwrap_or("Type a message, or / for commands");
+        let placeholder = disabled_reason.unwrap_or(match context_picker.as_ref() {
+            Some(picker) => match picker.kind {
+                ContextPickerKind::Files => "Filter files · ↑↓ move · ↵ insert",
+                ContextPickerKind::Skills => "Filter skills · ↑↓ move · ↵ insert",
+            },
+            None => "Type a message, @ for files, /skills for skills",
+        });
 
         let mut composer = div()
             .m(px(theme.spacing.s3))
@@ -2595,57 +2623,132 @@ impl ConversationPanel {
                         div()
                             .text_size(px(theme.font.xs))
                             .text_color(theme.colors.muted)
-                            .child(if enabled {
-                                "↵ send · tab complete · esc back"
-                            } else {
+                            .child(if !enabled {
                                 "read-only"
+                            } else if context_picker.is_some() {
+                                "↑↓ move · tab/↵ insert · esc close"
+                            } else {
+                                "↵ send · tab complete · esc back"
                             }),
                     ),
             );
-        for (position, (index, command)) in matches.into_iter().enumerate() {
-            let active = selected.unwrap_or(0) == position;
-            let row = div()
-                .id(("conversation-command", index))
-                .flex()
-                .items_center()
-                .gap(px(theme.spacing.s2))
-                .px(px(theme.spacing.s2))
-                .py(px(2.0))
-                .rounded(px(theme.radii.r4))
-                .cursor_pointer()
-                .when(active, |row| row.bg(theme.colors.bg))
-                .text_size(px(theme.font.sm))
-                .child(
+
+        if let Some(picker) = context_picker.as_ref() {
+            let mut rows = context_rows.clone();
+            rows.truncate(8);
+            if rows.is_empty() {
+                let message = if let Some(error) = context_error {
+                    format!("Context unavailable: {error}")
+                } else if !context_loaded {
+                    "Loading context…".to_string()
+                } else {
+                    match picker.kind {
+                        ContextPickerKind::Files => "No files found in this checkout".to_string(),
+                        ContextPickerKind::Skills => "No skills found in this checkout".to_string(),
+                    }
+                };
+                composer = composer.child(
                     div()
-                        .text_color(if active {
-                            theme.colors.accent
-                        } else {
-                            theme.colors.text
-                        })
-                        .child(format!("/{}", command.name)),
-                )
-                .child(
-                    div()
-                        .min_w_0()
+                        .px(px(theme.spacing.s2))
+                        .py(px(2.0))
+                        .text_size(px(theme.font.xs))
                         .text_color(theme.colors.muted)
-                        .child(detail::strip_ansi(&command.description)),
+                        .child(message),
                 );
-            composer =
-                composer.child(row.on_click(cx.listener(move |this, _event, _window, cx| {
-                    this.state.update(cx, |state, cx| {
-                        state.detail_prompt_choose_command(index);
-                        cx.notify();
-                    });
-                })));
-        }
-        if let Some(hint) = hint {
-            composer = composer.child(
-                div()
+            }
+            for (position, row) in rows.into_iter().enumerate() {
+                let active = picker.highlighted == position;
+                let mut item = div()
+                    .id(("conversation-context", position))
+                    .flex()
+                    .items_center()
+                    .gap(px(theme.spacing.s2))
                     .px(px(theme.spacing.s2))
-                    .text_size(px(theme.font.xs))
-                    .text_color(theme.colors.muted)
-                    .child(detail::strip_ansi(hint)),
-            );
+                    .py(px(2.0))
+                    .rounded(px(theme.radii.r4))
+                    .cursor_pointer()
+                    .when(active, |row| row.bg(theme.colors.bg))
+                    .text_size(px(theme.font.sm))
+                    .child(
+                        div()
+                            .text_color(if active {
+                                theme.colors.accent
+                            } else {
+                                theme.colors.text
+                            })
+                            .child(row.label),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_color(theme.colors.muted)
+                            .child(row.detail),
+                    );
+                if let Some(source) = row.source {
+                    item = item.child(
+                        div()
+                            .text_size(px(theme.font.xs))
+                            .text_color(theme.colors.muted)
+                            .child(source),
+                    );
+                }
+                composer =
+                    composer.child(item.on_click(cx.listener(move |this, _event, _window, cx| {
+                        this.state.update(cx, |state, cx| {
+                            state.detail_prompt_choose_context(position);
+                            cx.notify();
+                        });
+                    })));
+            }
+        } else {
+            for (position, (index, command)) in matches.into_iter().enumerate() {
+                let active = selected.unwrap_or(0) == position;
+                let row = div()
+                    .id(("conversation-command", index))
+                    .flex()
+                    .items_center()
+                    .gap(px(theme.spacing.s2))
+                    .px(px(theme.spacing.s2))
+                    .py(px(2.0))
+                    .rounded(px(theme.radii.r4))
+                    .cursor_pointer()
+                    .when(active, |row| row.bg(theme.colors.bg))
+                    .text_size(px(theme.font.sm))
+                    .child(
+                        div()
+                            .text_color(if active {
+                                theme.colors.accent
+                            } else {
+                                theme.colors.text
+                            })
+                            .child(format!("/{}", command.name)),
+                    )
+                    .child(
+                        div()
+                            .min_w_0()
+                            .text_color(theme.colors.muted)
+                            .child(detail::strip_ansi(&command.description)),
+                    );
+                composer =
+                    composer.child(row.on_click(cx.listener(move |this, _event, _window, cx| {
+                        this.state.update(cx, |state, cx| {
+                            state.detail_prompt_choose_command(position);
+                            cx.notify();
+                        });
+                    })));
+            }
+        }
+        if context_picker.is_none() {
+            if let Some(hint) = hint {
+                composer = composer.child(
+                    div()
+                        .px(px(theme.spacing.s2))
+                        .text_size(px(theme.font.xs))
+                        .text_color(theme.colors.muted)
+                        .child(detail::strip_ansi(hint)),
+                );
+            }
         }
         if let Some(error) = error {
             composer = composer.child(

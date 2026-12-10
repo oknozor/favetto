@@ -209,6 +209,11 @@ pub mod method {
     pub const AGENTS_AUTHENTICATE: &str = "agents.authenticate";
     /// Sign a session out through ACP `logout`, only when advertised.
     pub const AGENTS_LOGOUT: &str = "agents.logout";
+    /// List the files and skills available to a session's composer.
+    ///
+    /// Discovery runs on the daemon against the session's frozen working
+    /// directory, so a remote GPUI client never reads the repository itself.
+    pub const CONTEXT_LIST: &str = "context.list";
     /// List configured providers and their available models.
     pub const PROVIDERS_LIST: &str = "providers.list";
     /// List cron schedules.
@@ -464,6 +469,11 @@ pub const CLIENT_METHODS: &[(&str, &str)] = &[
         "Sign a session out through ACP `logout` when the agent advertised it.",
     ),
     (
+        method::CONTEXT_LIST,
+        "List the session checkout's gitignore-aware file snapshot and the \
+         project/global skills discovered on the daemon host.",
+    ),
+    (
         method::PROVIDERS_LIST,
         "List configured providers and their available models.",
     ),
@@ -703,6 +713,7 @@ mod tests {
             method::AGENTS_PROVIDER_DELETE,
             method::AGENTS_AUTHENTICATE,
             method::AGENTS_LOGOUT,
+            method::CONTEXT_LIST,
             method::PROVIDERS_LIST,
             method::SCHEDULES_LIST,
             method::SCHEDULES_UPSERT,

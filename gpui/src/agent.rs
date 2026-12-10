@@ -291,6 +291,41 @@ impl StandaloneAgent {
         self.repo = repo;
     }
 
+    /// Apply a context snapshot to the active conversation or a cached one.
+    pub fn apply_context(
+        &mut self,
+        session_id: &str,
+        result: Result<favetto_wire::rpc::ContextListResult, String>,
+    ) {
+        if self.session_id.as_deref() == Some(session_id) {
+            match &result {
+                Ok(snapshot) => self.conversation.apply_context(
+                    snapshot.files.clone(),
+                    snapshot.skills.clone(),
+                    snapshot.warnings.clone(),
+                ),
+                Err(error) => self.conversation.fail_context(error.clone()),
+            }
+        }
+        if let Some(conversation) = self.conversations.get_mut(session_id) {
+            match result {
+                Ok(snapshot) => {
+                    conversation.apply_context(snapshot.files, snapshot.skills, snapshot.warnings)
+                }
+                Err(error) => conversation.fail_context(error),
+            }
+        }
+    }
+
+    /// Clear every cached context snapshot (a connection reset).
+    #[allow(dead_code)] // Kept for the transport reset path.
+    pub fn clear_context(&mut self) {
+        self.conversation.clear_context();
+        for conversation in self.conversations.values_mut() {
+            conversation.clear_context();
+        }
+    }
+
     /// Fold one roster snapshot into the lifecycle flags. The roster is
     /// authoritative after the attach result.
     pub fn sync_status(&mut self, session: Option<&AgentSessionInfo>) {

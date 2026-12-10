@@ -846,6 +846,9 @@ impl ClientState {
                     }
                     let session = self.active_agent_session().cloned();
                     self.standalone.sync_status(session.as_ref());
+                    if let Some(session_id) = self.standalone.session_id.clone() {
+                        self.load_context_for_session(&session_id);
+                    }
                     self.refresh_snapshot();
                     self.refresh_agent_session_history();
                     self.show_toast(
@@ -1325,9 +1328,43 @@ impl ClientState {
                     if let Some(runtime) = &self.runtime {
                         runtime.load_task_events(task_id, after);
                     }
+                    self.load_context_for_session(&session_id);
                 }
                 // The load changed the live roster (`agents.list`).
                 self.refresh_snapshot();
+            }
+            Update::ContextLoaded { session_id, result } => {
+                if let Err(error) = &result {
+                    if error.is_unauthorized() {
+                        self.connection = ConnectionState::Unauthorized {
+                            token_path: self.config.token_source.label(),
+                        };
+                    }
+                }
+                let detail_result = result
+                    .as_ref()
+                    .map(|snapshot| (**snapshot).clone())
+                    .map_err(|error| error.to_string());
+                if let Some(detail) = self.detail.as_mut() {
+                    let matches = detail.conversation.target.is_session(&session_id)
+                        || detail.events_session.as_deref() == Some(session_id.as_str())
+                        || detail.restore_session.as_deref() == Some(session_id.as_str());
+                    if matches {
+                        match detail_result {
+                            Ok(snapshot) => detail.conversation.apply_context(
+                                snapshot.files,
+                                snapshot.skills,
+                                snapshot.warnings,
+                            ),
+                            Err(error) => detail.conversation.fail_context(error),
+                        }
+                    }
+                }
+                let standalone_result = result
+                    .map(|snapshot| *snapshot)
+                    .map_err(|error| error.to_string());
+                self.standalone
+                    .apply_context(&session_id, standalone_result);
             }
             Update::AgentOptionsChanged { session_id, result } => {
                 self.finish_session_option_change(&session_id);
@@ -3520,6 +3557,7 @@ impl ClientState {
                 });
                 self.standalone.switch_to(attached);
                 self.standalone.set_location(cwd, repo);
+                self.load_context_for_session(&session_id);
                 let sessions = self.sessions.clone();
                 self.standalone.conversation.sync_elicitation(&sessions);
                 self.refresh_snapshot();
@@ -4438,8 +4476,10 @@ impl ClientState {
                 self.daemon_config.after_control_edit(index)
             }
             TextTarget::DetailPrompt => {
+                let enabled = self.detail_prompt_enabled();
                 if let Some(conversation) = self.active_conversation_mut() {
                     conversation.prompt_selected = None;
+                    conversation.sync_context_picker(enabled);
                 }
             }
             TextTarget::AgentModel => {
@@ -4861,6 +4901,13 @@ impl ClientState {
                     }
                 }
             }
+        }
+    }
+
+    /// Load the composer's `context.list` snapshot for one attached session.
+    fn load_context_for_session(&self, session_id: &str) {
+        if let Some(runtime) = &self.runtime {
+            runtime.load_context(session_id.to_string());
         }
     }
 
@@ -5365,10 +5412,11 @@ impl ClientState {
             .unwrap_or_default()
     }
 
-    /// The current advertised command list for the open conversation.
+    /// The current completion list for the open conversation: advertised
+    /// commands plus the client-side `/skills` built-in.
     pub fn detail_commands(&self) -> Vec<AgentCommand> {
         self.active_conversation()
-            .map(Conversation::commands)
+            .map(Conversation::completion_commands)
             .unwrap_or_default()
     }
 
@@ -5449,32 +5497,61 @@ impl ClientState {
         if let Some(conversation) = self.active_conversation_mut() {
             conversation.prompt_focused = false;
             conversation.prompt_selected = None;
+            conversation.context.picker = None;
         }
     }
 
-    /// Move the highlighted slash-command completion.
+    /// Move the highlighted slash-command or context picker row.
     pub fn detail_prompt_move_command(&mut self, delta: isize) {
         if let Some(conversation) = self.active_conversation_mut() {
-            conversation.move_command(delta);
+            if conversation.context.picker.is_some() {
+                conversation.move_context(delta);
+            } else {
+                conversation.move_command(delta);
+            }
         }
     }
 
-    /// Accept the highlighted (or first) slash-command completion.
+    /// Accept the highlighted slash-command or context picker row.
     pub fn detail_prompt_complete_command(&mut self) -> bool {
-        self.active_conversation_mut()
-            .is_some_and(Conversation::complete_command)
+        self.active_conversation_mut().is_some_and(|conversation| {
+            if conversation.context.picker.is_some() {
+                conversation.complete_context()
+            } else {
+                conversation.complete_command()
+            }
+        })
     }
 
     /// Fill a clicked command into the draft (an explicit accept).
-    pub fn detail_prompt_choose_command(&mut self, index: usize) {
+    pub fn detail_prompt_choose_command(&mut self, position: usize) {
         if let Some(conversation) = self.active_conversation_mut() {
-            conversation.prompt_selected = Some(index);
+            conversation.prompt_selected = Some(position);
             conversation.complete_command();
         }
     }
 
+    /// Fill a clicked context row into the draft (an explicit accept).
+    pub fn detail_prompt_choose_context(&mut self, position: usize) {
+        if let Some(conversation) = self.active_conversation_mut() {
+            if let Some(picker) = conversation.context.picker.as_mut() {
+                picker.highlighted = position;
+            }
+            conversation.complete_context();
+        }
+    }
+
+    /// Close only the context picker (Escape while it is open). Returns whether
+    /// a picker was dismissed; when false the caller blurs the composer.
+    pub fn detail_prompt_close_picker(&mut self) -> bool {
+        self.active_conversation_mut()
+            .is_some_and(Conversation::close_context_picker)
+    }
+
     /// Send the raw draft through `agents.prompt`. Slash commands and unknown
-    /// text are never rewritten.
+    /// text are never rewritten, except the built-in `/skills`, which opens the
+    /// picker instead of being sent. When a picker is open, Enter accepts its
+    /// highlighted row rather than sending a partial mention.
     pub fn send_detail_prompt(&mut self, cx: &mut Context<Self>) {
         let Some(conversation) = self.active_conversation() else {
             return;
@@ -5482,8 +5559,20 @@ impl ClientState {
         if conversation.prompt_sending {
             return;
         }
-        let prompt = conversation.prompt.value().trim().to_string();
+        if conversation.context.picker.is_some() {
+            self.detail_prompt_complete_command();
+            return;
+        }
+        let draft = conversation.prompt.value().to_string();
+        let prompt = draft.trim().to_string();
         if prompt.is_empty() {
+            return;
+        }
+        if prompt == "/skills" || prompt.starts_with("/skills ") || prompt.starts_with("/skills\t")
+        {
+            if let Some(conversation) = self.active_conversation_mut() {
+                conversation.open_skill_picker();
+            }
             return;
         }
         let Some(session_id) = self.detail_agent_session_id() else {

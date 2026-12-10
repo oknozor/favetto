@@ -67,6 +67,7 @@ A `Request` carries `id`, `method`, and `params`; the matching `Response` carrie
 | `agents.provider_delete` | Delete a provider-owned ACP session through the advertised `session/delete`. Only the provider transcript is deleted; Favetto-local metadata is untouched. |
 | `agents.authenticate` | Complete an agent-handled ACP v1 sign-in. Only methods advertised by the agent are accepted; terminal methods are rejected because the daemon cannot run an interactive login process for a remote client. |
 | `agents.logout` | Sign a session out through ACP `logout` when the agent advertised it. |
+| `context.list` | List the session checkout's gitignore-aware file snapshot and the project/global skills discovered on the daemon host. |
 | `providers.list` | List configured providers and their available models. |
 | `schedules.list` | List cron schedules, with the next occurrence (`next_run`, UTC) computed for enabled entries. |
 | `schedules.upsert` | Create or update a cron schedule. |
@@ -1013,6 +1014,26 @@ Sign a session out through ACP `logout` when the agent advertised it.
 | Field | Type | Default | Required | Description |
 |-------|------|---------|----------|-------------|
 | `logged_out` | boolean | — | yes |  |
+
+### `context.list`
+
+List the session checkout's gitignore-aware file snapshot and the project/global skills discovered on the daemon host.
+
+**Request**
+
+| Field | Type | Default | Required | Description |
+|-------|------|---------|----------|-------------|
+| `session_id` | string | — | yes |  |
+| `query` | string (optional) | null | no |  |
+| `limit` | integer (optional) | null | no |  |
+
+**Response**
+
+| Field | Type | Default | Required | Description |
+|-------|------|---------|----------|-------------|
+| `files` | ContextFile[] | `[]` | no |  |
+| `skills` | ContextSkill[] | `[]` | no |  |
+| `warnings` | string[] | — | no |  |
 
 ### `providers.list`
 

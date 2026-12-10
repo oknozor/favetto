@@ -278,6 +278,8 @@ typed_calls! {
     agents_authenticate => AgentsAuthenticateCall,
     /// `agents.logout`.
     agents_logout => AgentsLogoutCall,
+    /// `context.list`.
+    context_list => ContextListCall,
     /// `workflow.inspect`.
     workflow_inspect => WorkflowInspectCall,
     /// `workflow.cancel`.
@@ -466,6 +468,49 @@ mod tests {
             }
             other => panic!("expected a request frame, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn context_requests_round_trip_the_session_id_and_snapshot_shape() {
+        let bytes = encode_request::<ContextListCall>(
+            40,
+            &ContextListParams {
+                session_id: "local-context".to_string(),
+                query: Some("src".to_string()),
+                limit: Some(10),
+            },
+        )
+        .expect("encode context.list");
+        let frame: Frame = rmp_serde::from_slice(&bytes).expect("decode frame");
+        match frame {
+            Frame::Request(request) => {
+                assert_eq!(request.id, 40);
+                assert_eq!(request.method, method::CONTEXT_LIST);
+                assert_eq!(request.params["session_id"], "local-context");
+                assert_eq!(request.params["query"], "src");
+                assert_eq!(request.params["limit"], 10);
+            }
+            other => panic!("expected a request frame, got {other:?}"),
+        }
+
+        let bytes = response_bytes(
+            41,
+            Ok(serde_json::json!({
+                "files": [{ "path": "src/main.rs" }],
+                "skills": [{
+                    "id": "review",
+                    "name": "Review",
+                    "description": "Review a change",
+                    "source": "skills",
+                    "scope": "project"
+                }]
+            })),
+        );
+        let result: ContextListResult =
+            decode_response::<ContextListCall>(&bytes, 41).expect("decode context.list");
+        assert_eq!(result.files[0].path, "src/main.rs");
+        assert_eq!(result.skills[0].id, "review");
+        assert_eq!(result.skills[0].scope, ContextSkillScope::Project);
     }
 
     #[test]
