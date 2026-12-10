@@ -72,14 +72,25 @@ On the Agent surface (`g a`), pick an available agent and press `Enter` or `n`
 to start a free-standing `agents.start` session in the active repo's main
 checkout (never the daemon cwd or a task worktree). `i` interrupts the current
 turn, `x` closes the session through `agents.close`, and `m` opens the same
-slash-command composer as the task detail. `s` opens the session switcher: live
-`agents.list` rows come first, durable `agents.history` rows follow newest
-first, and the current session is marked. A live row attaches with
-`agents.attach`; an ended loadable row restores with `agents.load`; failed or
-unsupported rows are disabled with their reason. Switching never starts, closes
-or replaces a session — only `n` starts a new one — and a bounded per-session
-cache keeps each visited feed, activity and composer draft. With `repo: global`
-active the surface asks you to select a repository first. Model, thinking level
+slash-command composer as the task detail. The **Sessions** panel is a
+persistent, resizable history drawer: docked beside the conversation on wide
+windows, open by default, and drawn over it on narrow ones. `s` or the
+**Sessions**/**Hide sessions** button toggles it, and the choice survives route
+changes. Live `agents.list` rows come first under **Live**, durable
+`agents.history` rows follow newest first under **History**, counts are shown in
+the headings, and the current session is marked. A row shows its title or a
+fallback, lifecycle, agent, cwd, linked task and updated-time hint; a live row
+attaches with `agents.attach`; an ended loadable row restores with
+`agents.load`; failed or unsupported rows are disabled with their reason.
+Switching never starts, closes or replaces a session, and the panel stays open —
+only `n` starts a new one — while a bounded per-session cache keeps each visited
+feed, activity and composer draft. History refreshes on first show, on `r`, and
+after start/close/exit; the divider drag is clamped so neither the conversation
+nor the navigation rail is squeezed. `↑`/`↓`, `Home`/`End`, `PageUp`/`PageDown`
+and `Enter` act on the panel only while it has focus, `Esc` dismisses only the
+narrow drawer, and `n`/`i`/`x` keep working while the panel is visible but
+unfocused. With `repo: global` active the surface asks you to select a
+repository first. Model, thinking level
 and build/plan mode come from the agent's advertised session options rather than
 a hardcoded selector. Clicking one opens a list of every advertised value
 (grouped and described as the agent reports them); pick a row with the mouse or

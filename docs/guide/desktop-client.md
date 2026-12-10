@@ -133,18 +133,29 @@ session through `agents.close`, and **m** focuses the same slash-command
 composer as the task detail. Model, thinking level and build/plan mode appear in
 the shared session strip whenever the agent advertises them.
 
-**Sessions** (`s`) opens the on-demand session switcher. It lists live/retained
-sessions first, then durable Favetto history newest first, without showing the
-raw session id. A row shows the agent/title, lifecycle (`running`, `awaiting
-input`, `ended`, `loading`, `failed` or `cannot load`), cwd and any linked task;
-the current session is marked and cannot be selected. Choosing a live row sends
-`agents.attach`, choosing an ended loadable row sends `agents.load`, and failed
-or unsupported rows explain why they are disabled. Selecting a row never starts
-or closes a session: **New session** remains the only action that replaces the
-conversation. The panel keeps a bounded per-session conversation cache, so
-switching away and back preserves that session's feed, activity and composer
-draft. `↑`/`↓` move the highlight, `Enter` opens the row and `Esc` closes the
-menu.
+The **Sessions** panel is a persistent history drawer docked beside the
+conversation on wide windows and shown as an overlay drawer on narrow ones. It
+opens by default on wide layouts; **Sessions** (`s`) and **Hide sessions** show
+and hide it, and the choice survives route changes for the client session. The
+panel lists live/retained sessions under **Live** first, then durable Favetto
+history newest first under **History**, without showing the raw session id. A
+row shows the agent/title, lifecycle (`running`, `awaiting input`, `ended`,
+`loading`, `failed` or `cannot load`), cwd, any linked task and the durable
+record's updated-time hint; the current session is marked and cannot be
+selected. Choosing a live row sends `agents.attach`, choosing an ended loadable
+row sends `agents.load`, and failed or unsupported rows explain why they are
+disabled. Selecting a row never starts or closes a session and leaves the panel
+open: **New session** remains the only action that replaces the conversation.
+The panel keeps a bounded per-session conversation cache, so switching away and
+back preserves that session's feed, activity and composer draft. History
+refreshes when the panel is shown, on `r`, and after a start, close or exit; the
+previous rows stay visible while the new read is in flight, and a failed read
+offers **Retry** inline. Drag the panel divider to resize it; the width is
+clamped so the conversation stays usable and the navigation rail is never
+covered. While the panel or one of its rows has focus, `↑`/`↓`, `Home`/`End`,
+`PageUp`/`PageDown` move the highlight and `Enter` opens the row. `Esc` dismisses
+the narrow drawer but never hides the docked panel; `n`, `i` and `x` keep their
+usual meaning while the panel is visible but unfocused.
 
 A finished run's detail header also offers **Delete run**, which permanently
 removes the run, its recorded attempts and its dependency edges after a

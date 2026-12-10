@@ -220,7 +220,6 @@ impl StandaloneAgent {
         self.close_error = None;
         self.model_focused = false;
         self.exit = None;
-        self.session_menu.close();
         self.pending_switch = None;
         self.switch_error = None;
         self.restore = None;
@@ -279,7 +278,6 @@ impl StandaloneAgent {
         self.close_error = None;
         self.model_focused = false;
         self.exit = None;
-        self.session_menu.close();
         self.pending_switch = None;
         self.switch_error = None;
         self.restore = restore;
@@ -341,7 +339,6 @@ impl StandaloneAgent {
         self.pending_switch = None;
         self.switch_error = None;
         self.restore = None;
-        self.session_menu.close();
     }
 }
 
@@ -519,7 +516,7 @@ mod tests {
     }
 
     #[test]
-    fn adopting_a_new_start_resets_stale_routing_and_the_menu() {
+    fn adopting_a_new_start_resets_stale_routing_and_keeps_the_panel_open() {
         let mut agent = StandaloneAgent::default();
         agent.adopt(attached("old"));
         agent.conversation.push_event(event(1, "old", "stale"));
@@ -532,9 +529,24 @@ mod tests {
         assert_eq!(agent.conversation.events_session, None);
         assert!(agent.conversation.events.is_empty());
         assert!(agent.pending_switch.is_none());
-        assert!(!agent.session_menu.is_open());
+        assert!(
+            agent.session_menu.is_open(),
+            "a persistent panel stays open after a start"
+        );
         assert!(agent.switch_error.is_none());
         assert!(agent.restore.is_none());
+    }
+
+    #[test]
+    fn switching_and_clearing_leave_the_persistent_panel_visible() {
+        let mut agent = StandaloneAgent::default();
+        agent.adopt(attached("first"));
+        agent.session_menu.open();
+        assert!(agent.switch_to(attached("second")));
+        assert!(agent.session_menu.is_open());
+
+        agent.clear();
+        assert!(agent.session_menu.is_open());
     }
 
     #[test]

@@ -44,6 +44,15 @@ pub const CATALOG_PREVIEW_WIDTH: f32 = 350.0;
 /// Narrowest readable Catalog source preview.
 pub const CATALOG_PREVIEW_MIN_WIDTH: f32 = 280.0;
 
+/// Default width of the Agent panel's docked session history panel.
+pub const SESSION_PANEL_WIDTH: f32 = 300.0;
+
+/// Narrowest usable session history panel.
+pub const SESSION_PANEL_MIN_WIDTH: f32 = 240.0;
+
+/// Width the conversation keeps before the session panel becomes a drawer.
+pub const CONVERSATION_MIN_WIDTH: f32 = 420.0;
+
 /// Below this viewport width the detail region becomes a pushed page instead
 /// of a third column (docs §1, "Responsive layout").
 pub const NARROW_BREAKPOINT: f32 = 1120.0;
