@@ -57,6 +57,87 @@ pub(crate) const SESSION_SELECT_WIDTH: f32 = 280.0;
 /// conversation surface so a long model catalogue never spills past the feed.
 pub(crate) const SESSION_SELECT_MAX_HEIGHT: f32 = 320.0;
 
+/// The width of the floating composer picker. It clamps to the conversation
+/// surface so a narrow panel still keeps the whole panel on-screen.
+pub(crate) const COMPOSER_PICKER_WIDTH: f32 = 420.0;
+
+/// The tallest the composer picker may grow before its row list scrolls.
+pub(crate) const COMPOSER_PICKER_MAX_HEIGHT: f32 = 320.0;
+
+/// A safety bound on rendered rows: fuzzy file discovery can return tens of
+/// thousands of paths, but the panel only ever shows a scrollable handful.
+pub(crate) const COMPOSER_PICKER_ROW_CAP: usize = 200;
+
+/// Where [`place_composer_picker`] puts the floating composer picker.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct PickerPlacement {
+    /// Offset from the conversation surface's left edge.
+    pub left: f32,
+    /// The panel's width, already clamped to the surface.
+    pub width: f32,
+    /// The row list's maximum height; it scrolls beyond this.
+    pub max_height: f32,
+    /// Whether the panel opens above the input (the usual case).
+    pub above: bool,
+    /// Offset from the surface's top edge when opening below.
+    pub top: f32,
+    /// Offset from the surface's bottom edge when opening above, so the panel's
+    /// bottom edge stays just above the input regardless of its row count.
+    pub bottom: f32,
+}
+
+/// Place the composer picker relative to the input and the conversation
+/// surface. It opens upward by default and flips below only when the space
+/// above is shorter than a usable minimum and shorter than the space below.
+/// Width, left and height clamp to the surface so the panel never spills
+/// off-screen.
+pub(crate) fn place_composer_picker(
+    anchor: Bounds<Pixels>,
+    surface: Bounds<Pixels>,
+    desired_width: f32,
+    desired_height: f32,
+    gap: f32,
+    margin: f32,
+    min_height: f32,
+) -> PickerPlacement {
+    let surface_left = f32::from(surface.origin.x);
+    let surface_top = f32::from(surface.origin.y);
+    let surface_width = f32::from(surface.size.width);
+    let surface_height = f32::from(surface.size.height);
+    let surface_bottom = surface_top + surface_height;
+    let anchor_left = f32::from(anchor.origin.x);
+    let anchor_top = f32::from(anchor.origin.y);
+    let anchor_bottom = f32::from(anchor.bottom_right().y);
+
+    let available_width = (surface_width - margin * 2.0).max(0.0);
+    let width = desired_width.clamp(0.0, available_width);
+    let max_left = (surface_width - width - margin).max(0.0);
+    let left = (anchor_left - surface_left).clamp(margin.min(max_left), max_left);
+
+    let space_above = (anchor_top - surface_top - gap - margin).max(0.0);
+    let space_below = (surface_bottom - anchor_bottom - gap - margin).max(0.0);
+    let above = space_above >= min_height || space_above >= space_below;
+    let available_height = if above { space_above } else { space_below };
+    let max_height = desired_height.min(available_height).max(0.0);
+
+    PickerPlacement {
+        left,
+        width,
+        max_height,
+        above,
+        top: if above {
+            0.0
+        } else {
+            (anchor_bottom - surface_top + gap).max(0.0)
+        },
+        bottom: if above {
+            (surface_bottom - anchor_top + gap).max(0.0)
+        } else {
+            0.0
+        },
+    }
+}
+
 /// Stable selection keys for surfaces outside the virtualized feed.
 const RESTORE_SELECTION_KEY: u64 = u64::MAX - 33;
 const BANNER_SELECTION_KEY: u64 = u64::MAX - 34;
@@ -124,6 +205,9 @@ pub struct ConversationPanel {
     /// Fresh bounds of the conversation surface, captured during prepaint so
     /// the list can be positioned relative to it without reflowing the feed.
     session_surface: Rc<Cell<Option<Bounds<Pixels>>>>,
+    /// Fresh window-space bounds of the composer input, captured during
+    /// prepaint so the picker can anchor its bottom edge just above it.
+    prompt_anchor: Rc<Cell<Option<Bounds<Pixels>>>>,
     /// One focus handle per selector, so closing the list returns focus to the
     /// pill that opened it.
     session_focuses: HashMap<SessionSelectTarget, FocusHandle>,
@@ -173,6 +257,7 @@ impl ConversationPanel {
             session_select: SessionSelectState::default(),
             session_anchor: None,
             session_surface: Rc::new(Cell::new(None)),
+            prompt_anchor: Rc::new(Cell::new(None)),
             session_focuses: HashMap::new(),
             copy_focuses: components::FocusRegistry::default(),
             reasoning_folds: Rc::new(RefCell::new(detail::ReasoningFold::default())),
@@ -2338,43 +2423,16 @@ impl ConversationPanel {
         card
     }
 
-    /// The always-visible follow-up prompt composer, including the slash
-    /// command, `@` file and `/skills` pickers. Returns `None` when no
+    /// The always-visible follow-up prompt composer. The slash-command, `@`
+    /// file and `/skills` pickers paint in [`Self::composer_picker`] so they
+    /// never grow the composer or shrink the feed. Returns `None` when no
     /// conversation is open (there is nothing to reply to).
     fn prompt_composer(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<Div> {
-        let (
-            kind,
-            highlighted,
-            rows,
-            loading,
-            picker_error,
-            empty_state,
-            hint,
-            sending,
-            error,
-            enabled,
-            focused,
-            disabled_reason,
-        ) = {
+        let (sending, error, enabled, focused, disabled_reason) = {
             let state = self.state.read(cx);
             let conversation = state.active_conversation()?;
             let enabled = state.detail_prompt_enabled();
             (
-                conversation.picker.open.as_ref().map(|open| open.kind),
-                conversation
-                    .picker
-                    .open
-                    .as_ref()
-                    .map(|open| open.highlighted),
-                if enabled {
-                    conversation.picker_rows()
-                } else {
-                    Vec::new()
-                },
-                conversation.picker_loading(),
-                conversation.picker_error().map(str::to_string),
-                conversation.picker_empty_state().map(str::to_string),
-                conversation.command_hint().map(str::to_string),
                 conversation.prompt_sending,
                 conversation.prompt_error.clone(),
                 enabled,
@@ -2382,80 +2440,144 @@ impl ConversationPanel {
                 state.detail_prompt_disabled_reason(),
             )
         };
-        let has_rows = !rows.is_empty();
         let placeholder = disabled_reason.unwrap_or("Type a message, /skills, or @ a file");
 
+        let input = div()
+            .id("conversation-prompt")
+            .flex()
+            .items_center()
+            .gap(px(theme.spacing.s1))
+            .px(px(theme.spacing.s2))
+            .py(px(theme.spacing.s1))
+            .rounded(px(theme.radii.r4))
+            .border_1()
+            .border_color(if focused {
+                theme.colors.accent
+            } else {
+                theme.colors.border
+            })
+            .bg(theme.colors.bg)
+            .text_size(px(theme.font.sm))
+            .when(enabled, |input| {
+                input
+                    .track_focus(&self.prompt_focus)
+                    .cursor_text()
+                    .on_click(cx.listener(|this, _event, window, cx| {
+                        window.focus(&this.prompt_focus);
+                        this.state.update(cx, |state, cx| {
+                            state.focus_detail_prompt();
+                            cx.notify();
+                        });
+                    }))
+            })
+            .when(!enabled, |input| input.opacity(0.55).cursor_default())
+            .child(
+                div()
+                    .text_color(if enabled {
+                        theme.colors.accent
+                    } else {
+                        theme.colors.muted
+                    })
+                    .child(if sending { "…" } else { ">" }),
+            )
+            .child(
+                div().flex_1().min_w_0().text_size(px(theme.font.sm)).child(
+                    TextElement::new(
+                        self.state.clone(),
+                        TextTarget::DetailPrompt,
+                        self.prompt_focus.clone(),
+                        theme,
+                    )
+                    .multiline(true)
+                    .placeholder(placeholder),
+                ),
+            )
+            .child(
+                div()
+                    .text_size(px(theme.font.xs))
+                    .text_color(theme.colors.muted)
+                    .child(if enabled {
+                        "↵ send · tab/↵ pick · esc back"
+                    } else {
+                        "read-only"
+                    }),
+            );
+
+        let anchor = self.prompt_anchor.clone();
         let mut composer = div()
             .m(px(theme.spacing.s3))
             .mt(px(theme.spacing.s2))
             .flex()
             .flex_col()
             .gap(px(2.0))
+            // Zero-impact wrapper: record the input's fresh window bounds so
+            // the floating picker can sit directly above it.
             .child(
                 div()
-                    .id("conversation-prompt")
-                    .flex()
-                    .items_center()
-                    .gap(px(theme.spacing.s1))
-                    .px(px(theme.spacing.s2))
-                    .py(px(theme.spacing.s1))
-                    .rounded(px(theme.radii.r4))
-                    .border_1()
-                    .border_color(if focused {
-                        theme.colors.accent
-                    } else {
-                        theme.colors.border
+                    .on_children_prepainted(move |bounds, _window, _cx| {
+                        if let Some(first) = bounds.first() {
+                            anchor.set(Some(*first));
+                        }
                     })
-                    .bg(theme.colors.bg)
-                    .text_size(px(theme.font.sm))
-                    .when(enabled, |input| {
-                        input
-                            .track_focus(&self.prompt_focus)
-                            .cursor_text()
-                            .on_click(cx.listener(|this, _event, window, cx| {
-                                window.focus(&this.prompt_focus);
-                                this.state.update(cx, |state, cx| {
-                                    state.focus_detail_prompt();
-                                    cx.notify();
-                                });
-                            }))
-                    })
-                    .when(!enabled, |input| input.opacity(0.55).cursor_default())
-                    .child(
-                        div()
-                            .text_color(if enabled {
-                                theme.colors.accent
-                            } else {
-                                theme.colors.muted
-                            })
-                            .child(if sending { "…" } else { ">" }),
-                    )
-                    .child(
-                        div().flex_1().min_w_0().text_size(px(theme.font.sm)).child(
-                            TextElement::new(
-                                self.state.clone(),
-                                TextTarget::DetailPrompt,
-                                self.prompt_focus.clone(),
-                                theme,
-                            )
-                            .multiline(true)
-                            .placeholder(placeholder),
-                        ),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(theme.font.xs))
-                            .text_color(theme.colors.muted)
-                            .child(if enabled {
-                                "↵ send · tab/↵ pick · esc back"
-                            } else {
-                                "read-only"
-                            }),
-                    ),
+                    .child(input),
             );
+        if let Some(error) = error {
+            composer = composer.child(
+                div()
+                    .px(px(theme.spacing.s2))
+                    .text_size(px(theme.font.xs))
+                    .text_color(theme.colors.danger)
+                    .child(error.to_string()),
+            );
+        }
+        Some(composer)
+    }
 
-        for (position, row) in rows.into_iter().take(8).enumerate() {
-            let active = highlighted.unwrap_or(0) == position;
+    /// The floating `/`, `@` and `/skills` picker. It is a child of the
+    /// conversation surface (not the composer column), anchored to the input and
+    /// opening upward so the feed never reflows.
+    fn composer_picker(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+        let (kind, highlighted, rows, loading, picker_error, empty_state, hint) = {
+            let state = self.state.read(cx);
+            let conversation = state.active_conversation()?;
+            if !state.detail_prompt_enabled() {
+                return None;
+            }
+            let open = conversation.picker.open.as_ref()?;
+            (
+                open.kind,
+                open.highlighted,
+                conversation.picker_rows(),
+                conversation.picker_loading(),
+                conversation.picker_error().map(str::to_string),
+                conversation.picker_empty_state().map(str::to_string),
+                conversation.command_hint().map(str::to_string),
+            )
+        };
+        let placement = match (self.session_surface.get(), self.prompt_anchor.get()) {
+            (Some(surface), Some(anchor)) => place_composer_picker(
+                anchor,
+                surface,
+                COMPOSER_PICKER_WIDTH,
+                COMPOSER_PICKER_MAX_HEIGHT,
+                theme.spacing.s1,
+                theme.spacing.s2,
+                theme.controls.min * 3.0,
+            ),
+            _ => PickerPlacement {
+                left: theme.spacing.s3,
+                width: COMPOSER_PICKER_WIDTH,
+                max_height: COMPOSER_PICKER_MAX_HEIGHT,
+                above: true,
+                top: 0.0,
+                bottom: 44.0,
+            },
+        };
+
+        let has_rows = !rows.is_empty();
+        let mut row_elements: Vec<AnyElement> = Vec::new();
+        for (position, row) in rows.into_iter().take(COMPOSER_PICKER_ROW_CAP).enumerate() {
+            let active = highlighted == position;
             let (title, subtitle, badge) = match row {
                 ComposerRow::Command {
                     name,
@@ -2482,8 +2604,9 @@ impl ConversationPanel {
                     format!("{scope} skill"),
                 ),
             };
-            let mut content = div().flex().flex_col().min_w_0().child(
+            let mut content = div().flex().flex_col().flex_1().min_w_0().child(
                 div()
+                    .truncate()
                     .text_color(if active {
                         theme.colors.accent
                     } else {
@@ -2494,91 +2617,118 @@ impl ConversationPanel {
             if !subtitle.is_empty() {
                 content = content.child(
                     div()
-                        .min_w_0()
+                        .truncate()
                         .text_size(px(theme.font.xs))
                         .text_color(theme.colors.muted)
                         .child(subtitle),
                 );
             }
-            let row = div()
-                .id(("conversation-picker-row", position))
-                .flex()
-                .items_center()
-                .gap(px(theme.spacing.s2))
-                .px(px(theme.spacing.s2))
-                .py(px(2.0))
-                .rounded(px(theme.radii.r4))
-                .cursor_pointer()
-                .when(active, |row| row.bg(theme.colors.bg))
-                .text_size(px(theme.font.sm))
-                .child(content)
-                .child(
-                    div()
-                        .flex_none()
-                        .text_size(px(theme.font.xs))
-                        .text_color(theme.colors.muted)
-                        .child(badge),
-                );
-            composer =
-                composer.child(row.on_click(cx.listener(move |this, _event, _window, cx| {
-                    this.state.update(cx, |state, cx| {
-                        state.detail_prompt_choose_command(position);
-                        cx.notify();
-                    });
-                })));
+            row_elements.push(
+                div()
+                    .id(("conversation-picker-row", position))
+                    .flex()
+                    .items_center()
+                    .gap(px(theme.spacing.s2))
+                    .px(px(theme.spacing.s2))
+                    .py(px(2.0))
+                    .rounded(px(theme.radii.r4))
+                    .cursor_pointer()
+                    .when(active, |row| row.bg(theme.colors.bg))
+                    .text_size(px(theme.font.sm))
+                    .child(content)
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_size(px(theme.font.xs))
+                            .text_color(theme.colors.muted)
+                            .child(badge),
+                    )
+                    .on_click(cx.listener(move |this, _event, _window, cx| {
+                        this.state.update(cx, |state, cx| {
+                            state.detail_prompt_choose_command(position);
+                            cx.notify();
+                        });
+                    }))
+                    .into_any_element(),
+            );
         }
 
-        if !has_rows {
-            if let Some(error) = picker_error {
-                composer = composer.child(
-                    div()
-                        .px(px(theme.spacing.s2))
-                        .text_size(px(theme.font.xs))
-                        .text_color(theme.colors.danger)
-                        .child(format!("Picker unavailable: {error}")),
-                );
-            } else if loading {
-                composer = composer.child(
-                    div()
-                        .px(px(theme.spacing.s2))
-                        .text_size(px(theme.font.xs))
-                        .text_color(theme.colors.muted)
-                        .child(match kind {
-                            Some(PickerKind::Mentions) => "Loading files…",
-                            Some(PickerKind::Skills) => "Loading skills…",
-                            _ => "Loading…",
-                        }),
-                );
-            } else if let Some(empty) = empty_state {
-                composer = composer.child(
-                    div()
-                        .px(px(theme.spacing.s2))
-                        .text_size(px(theme.font.xs))
-                        .text_color(theme.colors.muted)
-                        .child(empty),
-                );
+        let mut footer = div()
+            .flex()
+            .flex_col()
+            .gap(px(1.0))
+            .border_t_1()
+            .border_color(theme.colors.border)
+            .px(px(theme.spacing.s2))
+            .py(px(theme.spacing.s1))
+            .text_size(px(theme.font.xs))
+            .text_color(theme.colors.muted);
+        let mut has_footer = false;
+        if let Some(error) = picker_error {
+            footer = footer.child(
+                div()
+                    .text_color(theme.colors.danger)
+                    .child(format!("Picker unavailable: {error}")),
+            );
+            has_footer = true;
+        } else if loading {
+            footer = footer.child(match kind {
+                PickerKind::Mentions => "Loading files…",
+                PickerKind::Skills => "Loading skills…",
+                PickerKind::Commands => "Loading…",
+            });
+            has_footer = true;
+        } else if !has_rows {
+            if let Some(empty) = empty_state {
+                footer = footer.child(empty);
+                has_footer = true;
             }
         }
-
         if let Some(hint) = hint {
-            composer = composer.child(
-                div()
-                    .px(px(theme.spacing.s2))
-                    .text_size(px(theme.font.xs))
-                    .text_color(theme.colors.muted)
-                    .child(detail::strip_ansi(&hint)),
-            );
+            footer = footer.child(detail::strip_ansi(&hint));
+            has_footer = true;
         }
-        if let Some(error) = error {
-            composer = composer.child(
-                div()
-                    .px(px(theme.spacing.s2))
-                    .text_size(px(theme.font.xs))
-                    .text_color(theme.colors.danger)
-                    .child(error.to_string()),
-            );
+        if !has_rows && !has_footer {
+            return None;
         }
-        Some(composer)
+
+        let mut overlay = div()
+            .id("composer-picker")
+            .absolute()
+            .left(px(placement.left))
+            .w(px(placement.width))
+            .max_h(px(placement.max_height))
+            .flex()
+            .flex_col()
+            .occlude()
+            .rounded(px(theme.radii.r8))
+            .border_1()
+            .border_color(theme.colors.border)
+            .bg(theme.colors.surface)
+            .text_size(px(theme.font.sm))
+            .text_color(theme.colors.text);
+        overlay = if placement.above {
+            overlay.bottom(px(placement.bottom))
+        } else {
+            overlay.top(px(placement.top))
+        };
+        Some(
+            overlay
+                .child(
+                    div()
+                        .id("composer-picker-rows")
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_h_0()
+                        .gap(px(1.0))
+                        .px(px(theme.spacing.s2))
+                        .py(px(theme.spacing.s1))
+                        .overflow_y_scroll()
+                        .children(row_elements),
+                )
+                .when(has_footer, |overlay| overlay.child(footer)),
+        )
     }
 
     /// The accessible ACP form modal: agent identity, labelled controls, review
@@ -2966,6 +3116,7 @@ impl Render for ConversationPanel {
             .active_conversation()
             .is_some_and(|conversation| conversation.terminal);
         let body = self.merged_output_body(theme, cx);
+        let picker_overlay = self.composer_picker(theme, cx);
         let surface_bounds = self.session_surface.clone();
 
         div()
@@ -3008,24 +3159,34 @@ impl Render for ConversationPanel {
                 this.session_anchor = None;
                 cx.notify();
             }))
-            .when_some(options_bar, |surface, bar| surface.child(bar))
-            .when_some(auth_banner, |surface, banner| surface.child(banner))
-            .when_some(banner, |surface, banner| surface.child(banner))
+            // Keep the non-overlay content in one child so prepaint records the
+            // real surface bounds, not the bounds of the first banner/follow row.
             .child(
                 div()
                     .flex()
-                    .items_center()
-                    .justify_end()
-                    .gap(px(theme.spacing.s1))
-                    .px(px(theme.spacing.s3))
-                    .pt(px(theme.spacing.s1))
-                    .child(self.follow_toggle(theme, follow, live, cx)),
+                    .flex_col()
+                    .flex_1()
+                    .min_h_0()
+                    .when_some(options_bar, |surface, bar| surface.child(bar))
+                    .when_some(auth_banner, |surface, banner| surface.child(banner))
+                    .when_some(banner, |surface, banner| surface.child(banner))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_end()
+                            .gap(px(theme.spacing.s1))
+                            .px(px(theme.spacing.s3))
+                            .pt(px(theme.spacing.s1))
+                            .child(self.follow_toggle(theme, follow, live, cx)),
+                    )
+                    .child(body),
             )
-            .child(body)
             .when_some(session_backdrop, |surface, backdrop| {
                 surface.child(backdrop)
             })
             .when_some(session_overlay, |surface, overlay| surface.child(overlay))
+            .when_some(picker_overlay, |surface, overlay| surface.child(overlay))
             .when_some(elicitation_modal, |surface, modal| surface.child(modal))
     }
 }
@@ -3811,5 +3972,64 @@ mod tests {
             !show_raw_transcript(true, false, true),
             "the transcript is not repeated above the summary"
         );
+    }
+
+    fn bounds(x: f32, y: f32, width: f32, height: f32) -> Bounds<Pixels> {
+        Bounds::new(gpui::point(px(x), px(y)), gpui::size(px(width), px(height)))
+    }
+
+    #[test]
+    fn the_composer_picker_opens_upward_with_its_bottom_above_the_input() {
+        let surface = bounds(0.0, 0.0, 800.0, 600.0);
+        let input = bounds(40.0, 500.0, 400.0, 36.0);
+        let placement = place_composer_picker(input, surface, 420.0, 320.0, 4.0, 8.0, 48.0);
+
+        assert!(placement.above);
+        assert_eq!(placement.left, 40.0);
+        assert_eq!(placement.width, 420.0);
+        assert_eq!(placement.max_height, 320.0);
+        // The panel's bottom edge sits one gap above the input's top edge.
+        assert_eq!(placement.bottom, 600.0 - 500.0 + 4.0);
+    }
+
+    #[test]
+    fn the_composer_picker_clamps_to_both_surface_edges() {
+        let surface = bounds(0.0, 0.0, 800.0, 600.0);
+        let right = bounds(790.0, 500.0, 400.0, 36.0);
+        let placement = place_composer_picker(right, surface, 420.0, 320.0, 4.0, 8.0, 48.0);
+        assert_eq!(placement.left, 800.0 - 420.0 - 8.0);
+
+        let left = bounds(-50.0, 500.0, 400.0, 36.0);
+        let placement = place_composer_picker(left, surface, 420.0, 320.0, 4.0, 8.0, 48.0);
+        assert_eq!(placement.left, 8.0);
+
+        // A surface narrower than the desired width shrinks the panel and keeps
+        // it inside the margins.
+        let narrow = bounds(0.0, 0.0, 300.0, 600.0);
+        let placement = place_composer_picker(right, narrow, 420.0, 320.0, 4.0, 8.0, 48.0);
+        assert_eq!(placement.width, 300.0 - 16.0);
+        assert_eq!(placement.left, 8.0);
+    }
+
+    #[test]
+    fn the_composer_picker_clamps_its_height_to_the_space_above() {
+        let surface = bounds(0.0, 0.0, 800.0, 600.0);
+        let input = bounds(40.0, 300.0, 400.0, 36.0);
+        let placement = place_composer_picker(input, surface, 420.0, 320.0, 4.0, 8.0, 48.0);
+
+        assert!(placement.above);
+        assert_eq!(placement.max_height, 300.0 - 4.0 - 8.0);
+    }
+
+    #[test]
+    fn the_composer_picker_falls_below_in_a_short_window() {
+        let surface = bounds(0.0, 0.0, 800.0, 200.0);
+        let input = bounds(40.0, 20.0, 400.0, 36.0);
+        let placement = place_composer_picker(input, surface, 420.0, 320.0, 4.0, 8.0, 48.0);
+
+        assert!(!placement.above);
+        assert_eq!(placement.max_height, 200.0 - 56.0 - 4.0 - 8.0);
+        assert_eq!(placement.top, 56.0 + 4.0);
+        assert_eq!(placement.bottom, 0.0);
     }
 }
