@@ -6,33 +6,41 @@
 //! picker, the optional pre-start model override, the frozen cwd, the session
 //! lifecycle and the New/Interrupt/Close controls.
 
+use std::cell::Cell;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
+use std::rc::Rc;
 
 use favetto_wire::Timestamp;
 use gpui::{
-    div, prelude::*, px, AnyElement, App, Context, Div, Entity, FocusHandle, Hsla, IntoElement,
-    MouseButton, Render, ScrollHandle, Stateful, Window,
+    div, prelude::*, px, AnyElement, App, Bounds, Context, Div, Entity, FocusHandle, Hsla,
+    IntoElement, MouseButton, Pixels, Point, Render, ScrollHandle, Stateful, Window,
 };
 
+use crate::actions::{
+    SessionSelectCancel, SessionSelectConfirm, SessionSelectDown, SessionSelectEnd,
+    SessionSelectHome, SessionSelectOpen, SessionSelectUp,
+};
+use crate::agent::AgentModelControl;
 use crate::components;
 use crate::detail;
 use crate::layout::{clamp_session_panel_width, container_query, session_panel_docked, LayoutMode};
 use crate::resize::{ResizeDrag, ResizePreview, ResizeStart};
 use crate::routes::Route;
+use crate::select::{SelectState, SelectTarget};
 use crate::session_menu::{SessionMenuGroup, SessionMenuRow, SessionMenuState};
 use crate::state::ClientState;
-use crate::text_element::state_text_element;
-use crate::text_input::TextTarget;
 use crate::theme::{Theme, RESIZE_HANDLE, SESSION_PANEL_WIDTH, SIDEBAR_WIDTH};
 use crate::views::conversation::ConversationPanel;
+use crate::views::select::{anchored_pill, select_overlay};
 
 /// The Agent surface view.
 pub struct AgentView {
     state: Entity<ClientState>,
     conversation: Entity<ConversationPanel>,
     start_focus: FocusHandle,
+    model_focus: FocusHandle,
     new_focus: FocusHandle,
     sessions_focus: FocusHandle,
     interrupt_focus: FocusHandle,
@@ -43,6 +51,13 @@ pub struct AgentView {
     panel_scroll: ScrollHandle,
     panel_width: f32,
     panel_resize: Option<ResizeStart>,
+    /// The open pre-start model list, if any.
+    model_select: SelectState,
+    /// Window-space bottom-left of the model trigger that opened the list.
+    model_anchor: Option<Point<Pixels>>,
+    /// Bounds of the Agent surface, captured during prepaint so the list can
+    /// be clamped inside the panel.
+    model_surface: Rc<Cell<Option<Bounds<Pixels>>>>,
 }
 
 impl AgentView {
@@ -57,6 +72,7 @@ impl AgentView {
             state,
             conversation,
             start_focus: cx.focus_handle().tab_index(40).tab_stop(true),
+            model_focus: cx.focus_handle().tab_index(39).tab_stop(true),
             new_focus: cx.focus_handle().tab_index(41).tab_stop(true),
             sessions_focus: cx.focus_handle().tab_index(44).tab_stop(true),
             interrupt_focus: cx.focus_handle().tab_index(42).tab_stop(true),
@@ -67,6 +83,9 @@ impl AgentView {
             panel_scroll: ScrollHandle::new(),
             panel_width: SESSION_PANEL_WIDTH,
             panel_resize: None,
+            model_select: SelectState::default(),
+            model_anchor: None,
+            model_surface: Rc::new(Cell::new(None)),
         }
     }
 
@@ -696,6 +715,44 @@ impl AgentView {
             .into_any_element()
     }
 
+    /// Open (or toggle closed) the pre-start model list.
+    fn open_agent_model(
+        &mut self,
+        anchor: Option<Point<Pixels>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.model_select.is_open_for(&SelectTarget::AgentModel) {
+            self.model_select.close();
+            self.model_anchor = None;
+        } else {
+            let Some(select) = self.state.read(cx).standalone_agent().model_select() else {
+                return;
+            };
+            self.model_anchor = anchor;
+            self.model_select.open(select);
+            window.focus(&self.model_focus);
+        }
+        cx.notify();
+    }
+
+    /// Apply one row of the model list (row zero is `Agent default`).
+    fn choose_agent_model(&mut self, index: usize, cx: &mut Context<Self>) {
+        self.model_select.close();
+        self.model_anchor = None;
+        self.state.update(cx, |state, cx| {
+            state.choose_standalone_model(index);
+            cx.notify();
+        });
+        cx.notify();
+    }
+
+    fn model_select_move(&mut self, delta: isize, cx: &mut Context<Self>) {
+        if self.model_select.move_highlight(delta) {
+            cx.notify();
+        }
+    }
+
     fn start_form(&self, theme: &Theme, data: StartFormData<'_>, cx: &mut Context<Self>) -> Div {
         let mut chips = div()
             .flex()
@@ -752,6 +809,59 @@ impl AgentView {
             ));
         }
 
+        let AgentModelControl {
+            label: model_label,
+            openable: model_openable,
+            note: model_note,
+        } = data.model;
+        let anchor = Rc::new(Cell::new(None));
+        let mut trigger = div()
+            .id("agent-model")
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .gap(px(theme.spacing.s1))
+            .px(px(theme.spacing.s2))
+            .py(px(theme.spacing.s1))
+            .rounded(px(theme.radii.r4))
+            .bg(theme.colors.bg)
+            .text_size(px(theme.font.sm))
+            .child(div().flex_1().min_w_0().truncate().child(model_label))
+            .when(model_openable, |trigger| {
+                trigger.child(div().text_color(theme.colors.muted).child("▾"))
+            });
+        if model_openable {
+            let focus_click = self.model_focus.clone();
+            let focus_open = self.model_focus.clone();
+            let anchor_click = anchor.clone();
+            let anchor_open = anchor.clone();
+            trigger = trigger
+                .text_color(theme.colors.text)
+                .cursor_pointer()
+                .track_focus(&self.model_focus)
+                .hover(|style| style.border_color(theme.colors.accent))
+                .on_click(cx.listener(move |this, _event, window, cx| {
+                    window.focus(&focus_click);
+                    this.open_agent_model(anchor_click.get(), window, cx);
+                }))
+                .on_action(cx.listener(move |this, _: &SessionSelectOpen, window, cx| {
+                    window.focus(&focus_open);
+                    this.open_agent_model(anchor_open.get(), window, cx);
+                }));
+        } else {
+            trigger = trigger
+                .text_color(theme.colors.muted)
+                .opacity(0.8)
+                .cursor_default();
+        }
+        let trigger = components::with_focus(trigger, theme);
+        let trigger = if model_openable {
+            anchored_pill(trigger.into_any_element(), anchor)
+        } else {
+            trigger.into_any_element()
+        };
+
         div()
             .flex()
             .flex_col()
@@ -766,53 +876,31 @@ impl AgentView {
             .child(
                 div()
                     .flex()
-                    .items_center()
-                    .gap(px(theme.spacing.s2))
+                    .flex_col()
+                    .gap(px(theme.spacing.s1))
                     .child(
                         div()
-                            .flex_shrink_0()
-                            .text_size(px(theme.font.xs))
-                            .text_color(theme.colors.muted)
-                            .child("model"),
-                    )
-                    .child(
-                        div()
-                            .id("agent-model")
-                            .flex_1()
-                            .min_w_0()
                             .flex()
                             .items_center()
-                            .gap(px(theme.spacing.s1))
-                            .px(px(theme.spacing.s2))
-                            .py(px(theme.spacing.s1))
-                            .rounded(px(theme.radii.r4))
-                            .border_1()
-                            .border_color(if data.model_focused {
-                                theme.colors.accent
-                            } else {
-                                theme.colors.border
-                            })
-                            .bg(theme.colors.bg)
-                            .text_size(px(theme.font.sm))
-                            .cursor_text()
-                            .on_click(cx.listener(|this, _event, _window, cx| {
-                                this.state.update(cx, |state, cx| {
-                                    state.focus_agent_model();
-                                    cx.notify();
-                                });
-                            }))
+                            .gap(px(theme.spacing.s2))
                             .child(
-                                div().flex_1().min_w_0().text_size(px(theme.font.sm)).child(
-                                    state_text_element(
-                                        &self.state,
-                                        TextTarget::AgentModel,
-                                        theme,
-                                        cx,
-                                    )
-                                    .placeholder("Agent default, or provider/model"),
-                                ),
-                            ),
-                    ),
+                                div()
+                                    .flex_shrink_0()
+                                    .text_size(px(theme.font.xs))
+                                    .text_color(theme.colors.muted)
+                                    .child("model"),
+                            )
+                            .child(trigger),
+                    )
+                    .when_some(model_note, |row, note| {
+                        row.child(
+                            div()
+                                .pl(px(theme.spacing.s4))
+                                .text_size(px(theme.font.xs))
+                                .text_color(theme.colors.muted)
+                                .child(note),
+                        )
+                    }),
             )
             .child(
                 div()
@@ -864,7 +952,7 @@ struct StartFormData<'a> {
     agents: Vec<crate::catalog::AgentChoice>,
     chosen: Option<&'a str>,
     cwd: Option<&'a PathBuf>,
-    model_focused: bool,
+    model: AgentModelControl,
     error: Option<&'a str>,
 }
 
@@ -915,7 +1003,7 @@ impl Render for AgentView {
             cwd,
             agent_repo,
             chosen,
-            model_focused,
+            model,
             agents,
         ) = {
             let state = self.state.read(cx);
@@ -933,7 +1021,7 @@ impl Render for AgentView {
                 agent.cwd.clone(),
                 agent.repo.clone(),
                 agent.chosen_agent.clone(),
-                agent.model_focused,
+                agent.model_control(),
                 state.available_agent_choices(),
             )
         };
@@ -947,7 +1035,10 @@ impl Render for AgentView {
                 menu.history_error.clone(),
             )
         };
-        let _ = self.state.read(cx).agent_model_input();
+        if self.model_select.is_open() && !model.openable {
+            self.model_select.close();
+            self.model_anchor = None;
+        }
         let has_session = session_id.is_some();
         let header_repo = if has_session {
             agent_repo.as_deref().or(repo.as_deref())
@@ -1014,7 +1105,7 @@ impl Render for AgentView {
                         agents,
                         chosen: chosen.as_deref(),
                         cwd: cwd.as_ref().or(repo_path.as_ref()),
-                        model_focused,
+                        model,
                         error: start_error.as_deref(),
                     },
                     cx,
@@ -1077,12 +1168,83 @@ impl Render for AgentView {
             div().flex().flex_1().min_h_0().child(main)
         };
 
+        let model_overlay = self.model_select.select().map(|select| {
+            let select = select.clone();
+            let highlighted = self.model_select.highlighted().unwrap_or(0);
+            let anchor = self.model_anchor;
+            let surface = self.model_surface.get();
+            select_overlay(
+                theme,
+                &select,
+                highlighted,
+                surface,
+                anchor,
+                cx,
+                move |this, index, _window, cx| this.choose_agent_model(index, cx),
+            )
+        });
+        let model_backdrop = model_overlay.is_some().then(|| {
+            div()
+                .id("agent-model-backdrop")
+                .absolute()
+                .inset_0()
+                .occlude()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _event, _window, cx| {
+                        this.model_select.close();
+                        this.model_anchor = None;
+                        cx.notify();
+                    }),
+                )
+        });
+        let model_open = self.model_select.is_open();
+        let surface_bounds = self.model_surface.clone();
+
         div()
             .size_full()
+            .relative()
             .flex()
             .flex_col()
             .bg(theme.colors.surface)
+            .on_children_prepainted(move |bounds, _window, _cx| {
+                if let Some(first) = bounds.first() {
+                    surface_bounds.set(Some(*first));
+                }
+            })
+            .child(div().absolute().inset_0())
             .child(header)
             .child(body)
+            .when(model_open, |surface| {
+                surface.key_context("SessionSelect Search")
+            })
+            .on_action(cx.listener(|this, _: &SessionSelectUp, _window, cx| {
+                this.model_select_move(-1, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SessionSelectDown, _window, cx| {
+                this.model_select_move(1, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SessionSelectHome, _window, cx| {
+                if this.model_select.highlight_first() {
+                    cx.notify();
+                }
+            }))
+            .on_action(cx.listener(|this, _: &SessionSelectEnd, _window, cx| {
+                if this.model_select.highlight_last() {
+                    cx.notify();
+                }
+            }))
+            .on_action(cx.listener(|this, _: &SessionSelectConfirm, _window, cx| {
+                if let Some(index) = this.model_select.highlighted() {
+                    this.choose_agent_model(index, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &SessionSelectCancel, _window, cx| {
+                this.model_select.close();
+                this.model_anchor = None;
+                cx.notify();
+            }))
+            .when_some(model_backdrop, |surface, backdrop| surface.child(backdrop))
+            .when_some(model_overlay, |surface, overlay| surface.child(overlay))
     }
 }

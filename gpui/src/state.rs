@@ -28,7 +28,7 @@ use favetto_wire::model::{
 use favetto_wire::Timestamp;
 use gpui::{ClipboardItem, Context, FocusHandle, Task as GpuiTask, WindowAppearance};
 
-use crate::agent::{self, StandaloneAgent};
+use crate::agent::StandaloneAgent;
 use crate::catalog::{AgentChoice, CatalogState, OneShotFocus};
 use crate::config::{self, ClientConfig, Density, ThemeChoice, Thinking};
 use crate::conversation::{Conversation, ConversationTarget};
@@ -833,6 +833,20 @@ impl ClientState {
                     self.standalone
                         .session_menu
                         .fail_history(format!("Could not read session history: {error}."));
+                }
+            },
+            Update::AgentProvidersLoaded { agent, result } => match result {
+                Ok(list) => self
+                    .standalone
+                    .finish_provider_catalog(&agent, list.providers),
+                Err(error) => {
+                    if error.is_unauthorized() {
+                        self.connection = ConnectionState::Unauthorized {
+                            token_path: self.config.token_source.label(),
+                        };
+                    }
+                    self.standalone
+                        .fail_provider_catalog(&agent, error.to_string());
                 }
             },
             Update::AgentStartFinished { result } => match result {
@@ -3135,11 +3149,32 @@ impl ClientState {
             .as_deref()
             .is_some_and(|chosen| choices.iter().any(|choice| choice.name == chosen));
         if !chosen_available {
-            self.standalone.chosen_agent = choices
+            if let Some(name) = choices
                 .iter()
                 .find(|choice| choice.default)
                 .or_else(|| choices.first())
-                .map(|choice| choice.name.clone());
+                .map(|choice| choice.name.clone())
+            {
+                self.standalone.set_chosen_agent(&name);
+            }
+        }
+        if let Some(agent) = self.standalone.chosen_agent.clone() {
+            self.ensure_agent_providers(&agent);
+        }
+    }
+
+    /// Ask the runtime for one agent's provider catalog, unless it is cached.
+    fn ensure_agent_providers(&mut self, agent: &str) {
+        if !self.standalone.provider_catalog_needs_load(agent) {
+            return;
+        }
+        self.standalone.begin_provider_catalog(agent);
+        match &self.runtime {
+            Some(runtime) => runtime.load_agent_providers(agent.to_string()),
+            None => self.standalone.fail_provider_catalog(
+                agent,
+                "The transport is not running, so the model catalog is unavailable.".to_string(),
+            ),
         }
     }
 
@@ -3562,8 +3597,8 @@ impl ClientState {
             .iter()
             .any(|choice| choice.name == name)
         {
-            self.standalone.chosen_agent = Some(name.to_string());
-            self.standalone.start_error = None;
+            self.standalone.set_chosen_agent(name);
+            self.ensure_agent_providers(name);
         }
     }
 
@@ -3580,24 +3615,14 @@ impl ClientState {
             .and_then(|name| choices.iter().position(|choice| choice.name == name))
             .unwrap_or(0);
         let next = (current as isize + delta).rem_euclid(choices.len() as isize) as usize;
-        self.standalone.chosen_agent = Some(choices[next].name.clone());
-        self.standalone.start_error = None;
+        let name = choices[next].name.clone();
+        self.standalone.set_chosen_agent(&name);
+        self.ensure_agent_providers(&name);
     }
 
-    /// Focus the Agent panel's model override field.
-    pub fn focus_agent_model(&mut self) {
-        self.standalone.model_focused = true;
-        self.standalone.start_error = None;
-    }
-
-    /// The Agent panel's model override buffer.
-    pub fn agent_model_input(&self) -> &TextInput {
-        &self.standalone.model
-    }
-
-    /// The Agent panel's model override buffer, for the shared text host.
-    pub fn agent_model_input_mut(&mut self) -> &mut TextInput {
-        &mut self.standalone.model
+    /// Apply one row of the Agent panel's model menu (row zero is the default).
+    pub fn choose_standalone_model(&mut self, index: usize) {
+        self.standalone.choose_model(index);
     }
 
     /// Start a free-standing ACP session in the active repo's main checkout.
@@ -3623,13 +3648,12 @@ impl ClientState {
                 Some("Choose an available agent before starting.".to_string());
             return;
         };
-        let (provider, model) = agent::model_override(self.standalone.model.value());
+        let (provider, model) = self.standalone.model_pair();
         self.standalone.pending_cwd = Some(cwd.clone());
         self.standalone.pending_repo = self.active_repo.clone();
         self.standalone.starting = true;
         self.standalone.start_error = None;
         self.standalone.close_error = None;
-        self.standalone.model_focused = false;
         match &self.runtime {
             Some(runtime) => runtime.start_agent(Some(agent), provider, model, Some(cwd), true),
             None => {
@@ -4228,9 +4252,6 @@ impl ClientState {
         if self.detail_prompt_active() {
             return Some(TextTarget::DetailPrompt);
         }
-        if self.active_route == Route::Agent && self.standalone.model_focused {
-            return Some(TextTarget::AgentModel);
-        }
         match self.active_route {
             Route::Tasks => {
                 if self.tasks_search_active && self.task_confirm.is_none() {
@@ -4277,7 +4298,6 @@ impl ClientState {
         match target {
             TextTarget::SettingsDaemonRaw => true,
             TextTarget::DetailPrompt => true,
-            TextTarget::AgentModel => false,
             TextTarget::CatalogLaunchVar(index) => self
                 .catalog
                 .launch()
@@ -4312,7 +4332,6 @@ impl ClientState {
             TextTarget::DetailPrompt => self
                 .active_conversation()
                 .map(|conversation| &conversation.prompt),
-            TextTarget::AgentModel => Some(&self.standalone.model),
             TextTarget::Elicitation(index) => self
                 .detail
                 .as_ref()
@@ -4346,7 +4365,6 @@ impl ClientState {
             TextTarget::DetailPrompt => self
                 .active_conversation_mut()
                 .map(|conversation| &mut conversation.prompt),
-            TextTarget::AgentModel => Some(&mut self.standalone.model),
             TextTarget::Elicitation(index) => self
                 .detail
                 .as_mut()
@@ -4383,7 +4401,6 @@ impl ClientState {
                     .set_focus(Some(SettingsFocus::DaemonControl(index)));
             }
             TextTarget::DetailPrompt => self.focus_detail_prompt(),
-            TextTarget::AgentModel => self.focus_agent_model(),
             TextTarget::Elicitation(index) => {
                 if let Some(form) = self
                     .detail
@@ -4441,9 +4458,6 @@ impl ClientState {
                 if let Some(conversation) = self.active_conversation_mut() {
                     conversation.prompt_selected = None;
                 }
-            }
-            TextTarget::AgentModel => {
-                self.standalone.start_error = None;
             }
             TextTarget::Elicitation(_) => {
                 if let Some(form) = self
@@ -6439,6 +6453,111 @@ mod tests {
         assert!(
             commands.try_recv().is_err(),
             "switching must not emit agents.start or agents.close"
+        );
+    }
+
+    fn agent_entry(name: &str) -> AgentCatalogEntry {
+        AgentCatalogEntry {
+            name: name.to_string(),
+            display_name: name.to_string(),
+            command: name.to_string(),
+            default: name == "opencode",
+            available: true,
+            capabilities: Default::default(),
+            sessions: Vec::new(),
+        }
+    }
+
+    fn catalog_providers() -> Vec<favetto_wire::rpc::ProviderInfo> {
+        vec![favetto_wire::rpc::ProviderInfo {
+            id: "deepseek".to_string(),
+            name: "DeepSeek".to_string(),
+            models: vec![
+                favetto_wire::rpc::ProviderModelInfo {
+                    id: "v4-flash".to_string(),
+                    name: "DeepSeek V4 Flash".to_string(),
+                },
+                favetto_wire::rpc::ProviderModelInfo {
+                    id: "v4-pro".to_string(),
+                    name: "DeepSeek V4 Pro".to_string(),
+                },
+            ],
+        }]
+    }
+
+    #[gpui::test]
+    fn the_agent_start_form_sends_the_exact_model_pair_or_neither(cx: &mut gpui::TestAppContext) {
+        let (runtime, commands) = Runtime::test_handle();
+        let state = cx.update(|cx| {
+            cx.new(|_cx| {
+                let mut state = test_state();
+                state.runtime = Some(runtime);
+                state.repos = vec![repo("favetto", true)];
+                state.active_repo = Some("favetto".to_string());
+                state.agents = vec![agent_entry("opencode")];
+                state.standalone.set_chosen_agent("opencode");
+                state
+                    .standalone
+                    .finish_provider_catalog("opencode", catalog_providers());
+                state
+            })
+        });
+
+        state.update(cx, |state, cx| state.start_standalone_agent(cx));
+        assert_eq!(
+            commands.try_recv(),
+            Ok(Command::StartAgent {
+                agent: Some("opencode".to_string()),
+                provider: None,
+                model: None,
+                cwd: Some(PathBuf::from("/code/favetto")),
+                new: true,
+            })
+        );
+
+        state.update(cx, |state, _cx| {
+            state.standalone.starting = false;
+            state.standalone.choose_model(2);
+        });
+        state.update(cx, |state, cx| state.start_standalone_agent(cx));
+        assert_eq!(
+            commands.try_recv(),
+            Ok(Command::StartAgent {
+                agent: Some("opencode".to_string()),
+                provider: Some("deepseek".to_string()),
+                model: Some("v4-pro".to_string()),
+                cwd: Some(PathBuf::from("/code/favetto")),
+                new: true,
+            })
+        );
+    }
+
+    #[gpui::test]
+    fn selecting_another_agent_clears_the_model_and_requests_its_catalog(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (runtime, commands) = Runtime::test_handle();
+        let state = cx.update(|cx| {
+            cx.new(|_cx| {
+                let mut state = test_state();
+                state.runtime = Some(runtime);
+                state.agents = vec![agent_entry("opencode"), agent_entry("claude")];
+                state.standalone.set_chosen_agent("opencode");
+                state
+                    .standalone
+                    .finish_provider_catalog("opencode", catalog_providers());
+                state.standalone.choose_model(1);
+                state
+            })
+        });
+
+        state.update(cx, |state, _cx| state.select_standalone_agent("claude"));
+        assert!(cx.update(|cx| state.read(cx).standalone.model.is_none()));
+        assert_eq!(
+            commands.try_recv(),
+            Ok(Command::LoadAgentProviders {
+                agent: "claude".to_string()
+            })
         );
     }
 

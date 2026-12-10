@@ -3798,3 +3798,63 @@ async fn tasks_delete_removes_terminal_runs_and_rejects_active_ones() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn providers_list_uses_the_cached_catalog_for_opencode() {
+    let dir = temp_dir("providers-cached");
+    let tasks_dir = dir.join("tasks");
+    std::fs::create_dir_all(&tasks_dir).unwrap();
+    let state = test_state(&dir, &tasks_dir).await;
+    state.providers_cache.lock().await.insert(
+        "opencode".to_string(),
+        vec![favetto_providers::Provider {
+            id: "deepseek".to_string(),
+            name: "DeepSeek".to_string(),
+            models: vec![favetto_providers::Model {
+                id: "deepseek-v4-flash".to_string(),
+                name: "DeepSeek V4 Flash".to_string(),
+                cost: None,
+            }],
+        }],
+    );
+
+    let resp = dispatch(
+        &state,
+        Request {
+            id: 1,
+            method: method::PROVIDERS_LIST.to_string(),
+            params: serde_json::json!({ "agent": "opencode" }),
+        },
+    )
+    .await;
+    let result = resp.result.expect("providers.list result");
+    assert_eq!(result["providers"][0]["id"], serde_json::json!("deepseek"));
+    assert_eq!(
+        result["providers"][0]["models"][0]["id"],
+        serde_json::json!("deepseek-v4-flash")
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn providers_list_is_empty_for_agents_without_a_pre_start_catalog() {
+    let dir = temp_dir("providers-empty");
+    let tasks_dir = dir.join("tasks");
+    std::fs::create_dir_all(&tasks_dir).unwrap();
+    let state = test_state(&dir, &tasks_dir).await;
+
+    let resp = dispatch(
+        &state,
+        Request {
+            id: 1,
+            method: method::PROVIDERS_LIST.to_string(),
+            params: serde_json::json!({ "agent": "claude" }),
+        },
+    )
+    .await;
+    let result = resp.result.expect("providers.list result");
+    assert_eq!(result["providers"], serde_json::json!([]));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -34,11 +34,11 @@ use favetto_wire::rpc::{
     AgentReplyParams, AgentReplyResult, AgentSetModeParams, AgentSetOptionParams,
     AgentsHistoryParams, AgentsHistoryResult, CatalogEntry, CatalogGetParams, ConfigGetCall,
     ConfigGetResult, ConfigSetCall, ConfigSetParams, ConfigSetResult, EmptyParams, PingParams,
-    PingResult, ReposActivateParams, ReposListResult, ScheduleDeleteParams, ScheduleUpsertParams,
-    SchedulesDeleteResult, SessionIdParams, StartAgentParams, StartOneshotParams,
-    StartOneshotResult, TaskIdParams, TasksDeleteResult, TasksEventsParams, TasksListParams,
-    TasksSessionResult, TasksStartParams, WorkflowCancelResultBody, WorkflowInspectParams,
-    WorkflowRetryParams,
+    PingResult, ProvidersListParams, ProvidersListResult, ReposActivateParams, ReposListResult,
+    ScheduleDeleteParams, ScheduleUpsertParams, SchedulesDeleteResult, SessionIdParams,
+    StartAgentParams, StartOneshotParams, StartOneshotResult, TaskIdParams, TasksDeleteResult,
+    TasksEventsParams, TasksListParams, TasksSessionResult, TasksStartParams,
+    WorkflowCancelResultBody, WorkflowInspectParams, WorkflowRetryParams,
 };
 use favetto_wire::workflow::WorkflowInspect;
 use uuid::Uuid;
@@ -95,6 +95,9 @@ pub enum Command {
     CloseAgent { session_id: String },
     /// Fetch durable Favetto-local session history (`agents.history`).
     LoadAgentHistory,
+    /// Fetch the selected agent's configured provider/model catalog
+    /// (`providers.list`); empty for agents without a pre-start source.
+    LoadAgentProviders { agent: String },
     /// Reattach a live/retained session by Favetto-local id (`agents.attach`).
     AttachAgentSession { session_id: String },
     /// Send `tasks.cancel` or `tasks.retry` for one task. `previous` is the row
@@ -248,6 +251,11 @@ pub enum Update {
     /// `agents.history` completed for the Agent panel's session switcher.
     AgentHistoryLoaded {
         result: Result<AgentsHistoryResult, ClientError>,
+    },
+    /// `providers.list` completed for one agent's pre-start model menu.
+    AgentProvidersLoaded {
+        agent: String,
+        result: Result<ProvidersListResult, ClientError>,
     },
     /// `agents.attach` completed for an explicit session switch.
     AgentAttached {
@@ -538,6 +546,11 @@ impl Runtime {
     /// Fetch durable Favetto-local session history for the switcher.
     pub fn load_agent_history(&self) {
         self.send(Command::LoadAgentHistory);
+    }
+
+    /// Fetch the selected agent's provider/model catalog for the start form.
+    pub fn load_agent_providers(&self, agent: String) {
+        self.send(Command::LoadAgentProviders { agent });
     }
 
     /// Reattach a live/retained session by its Favetto-local id.
@@ -835,6 +848,9 @@ async fn worker(config: ClientConfig, commands: Receiver<Command>, updates: Send
             }
             Command::LoadAgentHistory => {
                 spawn_agent_history(client.clone(), updates.clone());
+            }
+            Command::LoadAgentProviders { agent } => {
+                spawn_agent_providers(client.clone(), updates.clone(), agent);
             }
             Command::AttachAgentSession { session_id } => {
                 spawn_agent_attach(client.clone(), updates.clone(), session_id);
@@ -1159,6 +1175,18 @@ fn spawn_agent_history(client: Arc<RpcClient>, updates: Sender<Update>) {
             })
             .await;
         let _ = updates.try_send(Update::AgentHistoryLoaded { result });
+    });
+}
+
+/// Spawn one `providers.list` for the Agent panel's pre-start model menu.
+fn spawn_agent_providers(client: Arc<RpcClient>, updates: Sender<Update>, agent: String) {
+    tokio::spawn(async move {
+        let result = client
+            .providers_list(ProvidersListParams {
+                agent: Some(agent.clone()),
+            })
+            .await;
+        let _ = updates.try_send(Update::AgentProvidersLoaded { agent, result });
     });
 }
 

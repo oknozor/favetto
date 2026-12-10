@@ -124,9 +124,15 @@ with that repository's main checkout as `cwd`; it never falls back to the daemon
 cwd or a task worktree. With `repo: global` active, the panel asks you to select
 a repository instead of starting somewhere unexpected.
 
-Pick an available agent, optionally type a model override (a bare id or
-`provider/model`), and press **Start session** (`n` also starts a fresh
-session). The header freezes the start cwd; if you switch repositories while a
+Pick an available agent, optionally choose a model from its provider catalog,
+and press **Start session** (`n` also starts a fresh session). The model control
+is a select menu, not free text: OpenCode's catalog comes from `providers.list`,
+the current value is marked with `✓`, and `Agent default` (the first row) sends
+no override. `↑`/`↓`/`Home`/`End` move the highlight, `Enter` applies it and
+`Esc` closes the list. Switching agents clears an incompatible selection and
+refreshes the catalog. Agents without a pre-start catalog show a disabled
+`Agent default` control with an explanation; choose their model from the
+session strip after start. The header freezes the start cwd; if you switch repositories while a
 session is live, the existing session keeps its original cwd — start a new one
 for the new checkout. **i** interrupts the current turn, **x** closes the
 session through `agents.close`, and **m** focuses the same slash-command

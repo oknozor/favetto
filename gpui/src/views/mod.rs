@@ -11,6 +11,7 @@ pub mod detail;
 pub mod inbox;
 pub(crate) mod markdown;
 pub mod schedules;
+pub(crate) mod select;
 pub mod settings;
 pub mod tasks;
 pub mod workflows;

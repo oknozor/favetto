@@ -1,5 +1,6 @@
 //! Shared daemon state passed to every connection handler and background task.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -33,6 +34,8 @@ pub struct State {
     pub agents: AgentManager,
     /// Configured external agents, resolved once at startup.
     pub registry: AgentRegistry,
+    /// Cached provider/model catalogs, keyed by agent name (fetched lazily).
+    pub providers_cache: tokio::sync::Mutex<HashMap<String, Vec<favetto_providers::Provider>>>,
     /// Curated built-in actions a `kind = "action"` task can run.
     pub actions: ActionRegistry,
     /// Config resolved once at startup (external agents, executor/daemon defaults).
@@ -102,6 +105,7 @@ impl State {
             token: init.token,
             agents,
             registry: init.registry,
+            providers_cache: tokio::sync::Mutex::new(HashMap::new()),
             actions: ActionRegistry::new(),
             config: init.config,
             config_path: init.config_path,

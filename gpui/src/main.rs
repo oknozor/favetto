@@ -29,6 +29,7 @@ mod routes;
 mod runtime;
 mod schedules;
 mod search;
+mod select;
 mod selectable_text;
 mod selection;
 mod session_menu;

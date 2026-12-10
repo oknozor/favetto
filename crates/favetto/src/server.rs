@@ -1252,29 +1252,13 @@ async fn dispatch_method(state: &Arc<State>, req: &Request) -> Result<serde_json
         }
 
         method::PROVIDERS_LIST => {
-            // ACP agents expose model choices through session options; the
-            // one-shot wizard still uses the opencode-provider catalog for its
-            // provider/model steps.
-            let _: ProvidersListParams = parse_params(&req.method, &req.params)?;
-            let configured = favetto_providers::configured_providers().unwrap_or_default();
-            let catalog = crate::pricing::catalog().await;
-            let providers: Vec<ProviderInfo> = catalog
-                .into_iter()
-                .filter(|provider| configured.iter().any(|id| id == &provider.id))
-                .map(|provider| ProviderInfo {
-                    id: provider.id,
-                    name: provider.name,
-                    models: provider
-                        .models
-                        .into_iter()
-                        .map(|model| ProviderModelInfo {
-                            id: model.id,
-                            name: model.name,
-                        })
-                        .collect(),
-                })
-                .collect();
-            to_value(ProvidersListResult { providers })
+            let p: ProvidersListParams = parse_params(&req.method, &req.params)?;
+            match list_providers(state, p.agent.as_deref()).await {
+                Ok(providers) => to_value(ProvidersListResult {
+                    providers: providers.iter().map(provider_info).collect(),
+                }),
+                Err(e) => Err(RpcError::Internal(e.to_string())),
+            }
         }
 
         method::AGENTS_PROMPT => {
@@ -2376,6 +2360,62 @@ async fn task_and_definition(
         .find(|d| d.name == task.name)
         .cloned()?;
     Some((task, def))
+}
+
+/// Map the provider catalog's type into the wire type owned by `favetto-core`.
+fn provider_info(provider: &favetto_providers::Provider) -> ProviderInfo {
+    ProviderInfo {
+        id: provider.id.clone(),
+        name: provider.name.clone(),
+        models: provider
+            .models
+            .iter()
+            .map(|model| ProviderModelInfo {
+                id: model.id.clone(),
+                name: model.name.clone(),
+            })
+            .collect(),
+    }
+}
+
+/// Providers and models for the requested (or default) agent, cached per agent
+/// for the daemon's lifetime. Returns an empty list for an unknown agent or one
+/// without a pre-start provider source.
+async fn list_providers(
+    state: &Arc<State>,
+    requested: Option<&str>,
+) -> anyhow::Result<Vec<favetto_providers::Provider>> {
+    let agent = match requested {
+        Some(name) => state.registry.get(name),
+        None => state.registry.default_agent(),
+    };
+    let Some(agent) = agent else {
+        return Ok(Vec::new());
+    };
+    if !agent.descriptor().capabilities.providers {
+        return Ok(Vec::new());
+    }
+    let key = agent.descriptor().id.clone();
+
+    {
+        let cache = state.providers_cache.lock().await;
+        if let Some(providers) = cache.get(&key) {
+            return Ok(providers.clone());
+        }
+    }
+
+    // Reuse the process-wide models.dev cache (also used for pricing); keep
+    // only the providers the user has actually configured in auth.json.
+    let configured = favetto_providers::configured_providers().unwrap_or_default();
+    let providers: Vec<favetto_providers::Provider> = crate::pricing::catalog()
+        .await
+        .into_iter()
+        .filter(|provider| configured.iter().any(|id| id == &provider.id))
+        .collect();
+
+    let mut cache = state.providers_cache.lock().await;
+    cache.insert(key, providers.clone());
+    Ok(providers)
 }
 
 /// Start a one-shot task: an inline (non-catalog) task whose work is an

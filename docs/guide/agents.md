@@ -149,7 +149,11 @@ one first; it does not silently start elsewhere.
 
 The agent is fixed for an ACP session, so choosing another agent and starting a
 new session replaces the active one (the previous session is closed). The
-pre-start model field accepts a bare model id or `provider/model`. After start,
+pre-start model control is a select menu fed by `providers.list` for agents with
+a catalog (OpenCode), with `Agent default` first and provider-grouped models.
+Switching agents clears an incompatible choice and caches each catalog for the
+panel's lifetime. An agent without a catalog shows a disabled `Agent default`
+control with an explanation instead of a free-text field. After start,
 model, thinking level and build/plan mode are changed through the agent's
 advertised config options and modes (`agents.set_option` / `agents.set_mode`);
 the panel does not invent a model selector when the agent advertises none.

@@ -10,16 +10,61 @@ use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 
 use favetto_wire::model::AgentSessionInfo;
-use favetto_wire::rpc::{AgentAttachResult, AgentEventPush, AgentExitPush};
+use favetto_wire::rpc::{AgentAttachResult, AgentEventPush, AgentExitPush, ProviderInfo};
 
 use crate::conversation::Conversation;
 use crate::detail::{restored_session, SessionRestore};
+use crate::select::{Select, SelectRow, SelectTarget};
 use crate::session_menu::SessionMenu;
-use crate::text_input::TextInput;
 
 /// How many inactive session conversations the panel keeps alive. Switching
 /// back restores the feed, activity and composer draft without re-fetching.
 const MAX_CACHED_CONVERSATIONS: usize = 8;
+
+/// One model selected from an agent's pre-start provider catalog.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AgentModelChoice {
+    pub provider: Option<String>,
+    pub model: String,
+    pub name: String,
+}
+
+impl AgentModelChoice {
+    /// The `provider/model` label used by the trigger and list rows.
+    pub fn display(&self) -> String {
+        match &self.provider {
+            Some(provider) if !provider.is_empty() => format!("{provider}/{}", self.model),
+            _ => self.model.clone(),
+        }
+    }
+
+    /// The exact `(provider, model)` pair sent to `agents.start`.
+    pub fn pair(&self) -> (Option<String>, Option<String>) {
+        (self.provider.clone(), Some(self.model.clone()))
+    }
+}
+
+/// The pre-start model menu's loading state for one agent.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum ProviderCatalogState {
+    /// No request has been made for this agent yet.
+    #[default]
+    Unloaded,
+    /// `providers.list` is in flight.
+    Loading,
+    /// The daemon returned a catalog (possibly empty).
+    Loaded(Vec<ProviderInfo>),
+    /// The request failed; the message is shown in the form.
+    Failed(String),
+}
+
+/// The trigger label and availability derived from the selected agent's catalog.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AgentModelControl {
+    pub label: String,
+    pub openable: bool,
+    pub note: Option<String>,
+}
 
 /// The standalone Agent panel state. One lives on
 /// [`crate::state::ClientState`] for the panel's lifetime, so switching routes
@@ -41,10 +86,11 @@ pub struct StandaloneAgent {
     pub session: Option<AgentSessionInfo>,
     /// The configured agent chosen in the picker.
     pub chosen_agent: Option<String>,
-    /// The model override typed before the session starts.
-    pub model: TextInput,
-    /// Whether the model field owns the keyboard (a click focuses it).
-    pub model_focused: bool,
+    /// The structured model override selected before the session starts.
+    pub model: Option<AgentModelChoice>,
+    /// Provider/model catalogs fetched for each agent, cached for the panel's
+    /// lifetime so switching back does not re-fetch.
+    pub provider_catalogs: HashMap<String, ProviderCatalogState>,
     /// The active session's main-checkout cwd, frozen at start.
     pub cwd: Option<PathBuf>,
     /// The active repo name at start, frozen with the cwd.
@@ -83,8 +129,8 @@ impl Default for StandaloneAgent {
             session_id: None,
             session: None,
             chosen_agent: None,
-            model: TextInput::default(),
-            model_focused: false,
+            model: None,
+            provider_catalogs: HashMap::new(),
             cwd: None,
             repo: None,
             pending_cwd: None,
@@ -218,7 +264,6 @@ impl StandaloneAgent {
         self.start_error = None;
         self.closing = false;
         self.close_error = None;
-        self.model_focused = false;
         self.exit = None;
         self.pending_switch = None;
         self.switch_error = None;
@@ -276,7 +321,6 @@ impl StandaloneAgent {
         self.start_error = None;
         self.closing = false;
         self.close_error = None;
-        self.model_focused = false;
         self.exit = None;
         self.pending_switch = None;
         self.switch_error = None;
@@ -335,27 +379,213 @@ impl StandaloneAgent {
         self.closing = false;
         self.close_error = None;
         self.exit = None;
-        self.model_focused = false;
         self.pending_switch = None;
         self.switch_error = None;
         self.restore = None;
     }
+
+    /// Choose the agent for the next start, clearing a model that belonged to
+    /// the previous agent.
+    pub fn set_chosen_agent(&mut self, name: &str) {
+        if self.chosen_agent.as_deref() != Some(name) {
+            self.chosen_agent = Some(name.to_string());
+            self.model = None;
+        }
+        self.start_error = None;
+    }
+
+    /// Whether the selected agent's catalog still needs a `providers.list` call.
+    pub fn provider_catalog_needs_load(&self, agent: &str) -> bool {
+        matches!(
+            self.provider_catalogs.get(agent),
+            None | Some(ProviderCatalogState::Unloaded)
+        )
+    }
+
+    /// Mark one agent's catalog request as in flight.
+    pub fn begin_provider_catalog(&mut self, agent: &str) {
+        if self.provider_catalog_needs_load(agent) {
+            self.provider_catalogs
+                .insert(agent.to_string(), ProviderCatalogState::Loading);
+        }
+    }
+
+    /// Store a loaded catalog and drop a selection the agent no longer offers.
+    pub fn finish_provider_catalog(&mut self, agent: &str, providers: Vec<ProviderInfo>) {
+        if self.chosen_agent.as_deref() == Some(agent) {
+            if let Some(current) = self.model.as_ref() {
+                let still_offered = providers.iter().any(|provider| {
+                    current.provider.as_deref() == Some(provider.id.as_str())
+                        && provider
+                            .models
+                            .iter()
+                            .any(|model| model.id == current.model)
+                });
+                if !still_offered {
+                    self.model = None;
+                }
+            }
+        }
+        self.provider_catalogs
+            .insert(agent.to_string(), ProviderCatalogState::Loaded(providers));
+    }
+
+    /// Store one failed catalog request for an agent.
+    pub fn fail_provider_catalog(&mut self, agent: &str, message: String) {
+        self.provider_catalogs
+            .insert(agent.to_string(), ProviderCatalogState::Failed(message));
+    }
+
+    /// The selected agent's loaded models, flattened in provider order.
+    pub fn model_choices(&self) -> Vec<AgentModelChoice> {
+        let Some(agent) = self.chosen_agent.as_deref() else {
+            return Vec::new();
+        };
+        let Some(ProviderCatalogState::Loaded(providers)) = self.provider_catalogs.get(agent)
+        else {
+            return Vec::new();
+        };
+        providers
+            .iter()
+            .flat_map(|provider| {
+                provider.models.iter().map(|model| AgentModelChoice {
+                    provider: Some(provider.id.clone()),
+                    model: model.id.clone(),
+                    name: model.name.clone(),
+                })
+            })
+            .collect()
+    }
+
+    /// The trigger label, openability and explanation for the model control.
+    pub fn model_control(&self) -> AgentModelControl {
+        let Some(agent) = self.chosen_agent.as_deref() else {
+            return AgentModelControl {
+                label: "Agent default".to_string(),
+                openable: false,
+                note: Some("Choose an agent first.".to_string()),
+            };
+        };
+        match self.provider_catalogs.get(agent) {
+            None | Some(ProviderCatalogState::Unloaded) => AgentModelControl {
+                label: "Loading models…".to_string(),
+                openable: false,
+                note: Some("Loading the provider catalog…".to_string()),
+            },
+            Some(ProviderCatalogState::Loading) => AgentModelControl {
+                label: "Loading models…".to_string(),
+                openable: false,
+                note: Some("Loading the provider catalog…".to_string()),
+            },
+            Some(ProviderCatalogState::Failed(error)) => AgentModelControl {
+                label: "Agent default".to_string(),
+                openable: false,
+                note: Some(format!("Could not load the model catalog: {error}")),
+            },
+            Some(ProviderCatalogState::Loaded(providers)) if providers.is_empty() => {
+                AgentModelControl {
+                    label: "Agent default".to_string(),
+                    openable: false,
+                    note: Some(
+                        "This agent has no provider catalog; start the session to choose a \
+                         model from the session bar."
+                            .to_string(),
+                    ),
+                }
+            }
+            Some(ProviderCatalogState::Loaded(_)) => AgentModelControl {
+                label: self
+                    .model
+                    .as_ref()
+                    .map(AgentModelChoice::display)
+                    .unwrap_or_else(|| "Agent default".to_string()),
+                openable: true,
+                note: None,
+            },
+        }
+    }
+
+    /// Build the openable list for the selected agent, if it has one.
+    pub fn model_select(&self) -> Option<Select> {
+        let agent = self.chosen_agent.as_deref()?;
+        let ProviderCatalogState::Loaded(providers) = self.provider_catalogs.get(agent)? else {
+            return None;
+        };
+        if providers.is_empty() {
+            return None;
+        }
+        Some(build_model_menu(providers, self.model.as_ref()).0)
+    }
+
+    /// Apply one row of the model menu (row zero is `Agent default`).
+    pub fn choose_model(&mut self, index: usize) {
+        if index == 0 {
+            self.model = None;
+            self.start_error = None;
+            return;
+        }
+        let choices = self.model_choices();
+        if let Some(choice) = choices.get(index - 1).cloned() {
+            self.model = Some(choice);
+            self.start_error = None;
+        }
+    }
+
+    /// The exact `(provider, model)` pair sent to `agents.start`.
+    pub fn model_pair(&self) -> (Option<String>, Option<String>) {
+        self.model
+            .as_ref()
+            .map(AgentModelChoice::pair)
+            .unwrap_or((None, None))
+    }
 }
 
-/// Split an optional model override into the `provider`/`model` pair accepted by
-/// `agents.start`. A bare id stays a model; `provider/model` is split once. This
-/// matches the Catalog launch sheet's accepted syntax.
-pub fn model_override(value: &str) -> (Option<String>, Option<String>) {
-    let value = value.trim();
-    if value.is_empty() {
-        return (None, None);
-    }
-    match value.split_once('/') {
-        Some((provider, model)) if !provider.is_empty() && !model.is_empty() => {
-            (Some(provider.to_string()), Some(model.to_string()))
+/// Build the `Agent default` + grouped provider/model rows for one catalog.
+fn build_model_menu(
+    providers: &[ProviderInfo],
+    current: Option<&AgentModelChoice>,
+) -> (Select, Vec<AgentModelChoice>) {
+    let mut choices = Vec::new();
+    let mut rows = vec![SelectRow {
+        value: "-".to_string(),
+        name: "Agent default".to_string(),
+        description: Some("Use the agent's default model".to_string()),
+        group: None,
+        selected: current.is_none(),
+    }];
+    for provider in providers {
+        for model in &provider.models {
+            let choice = AgentModelChoice {
+                provider: Some(provider.id.clone()),
+                model: model.id.clone(),
+                name: model.name.clone(),
+            };
+            rows.push(SelectRow {
+                value: choice.display(),
+                name: model.name.clone(),
+                description: Some(choice.display()),
+                group: Some(provider.name.clone()),
+                selected: current == Some(&choice),
+            });
+            choices.push(choice);
         }
-        _ => (None, Some(value.to_string())),
     }
+    let current_value = current
+        .map(AgentModelChoice::display)
+        .unwrap_or_else(|| "-".to_string());
+    let current_name = current
+        .map(AgentModelChoice::display)
+        .unwrap_or_else(|| "Agent default".to_string());
+    (
+        Select::new(
+            SelectTarget::AgentModel,
+            "model",
+            current_value,
+            current_name,
+            rows,
+        ),
+        choices,
+    )
 }
 
 #[cfg(test)]
@@ -415,21 +645,118 @@ mod tests {
         }
     }
 
+    fn provider(id: &str, name: &str, models: &[(&str, &str)]) -> ProviderInfo {
+        ProviderInfo {
+            id: id.to_string(),
+            name: name.to_string(),
+            models: models
+                .iter()
+                .map(|(id, name)| favetto_wire::rpc::ProviderModelInfo {
+                    id: (*id).to_string(),
+                    name: (*name).to_string(),
+                })
+                .collect(),
+        }
+    }
+
     #[test]
-    fn model_override_accepts_a_bare_id_or_provider_model() {
-        assert_eq!(model_override(""), (None, None));
+    fn the_model_menu_starts_with_agent_default_and_groups_by_provider() {
+        let providers = vec![
+            provider("deepseek", "DeepSeek", &[("v4", "DeepSeek V4")]),
+            provider("mistral", "Mistral", &[("large", "Mistral Large")]),
+        ];
+        let mut agent = StandaloneAgent {
+            chosen_agent: Some("opencode".to_string()),
+            ..StandaloneAgent::default()
+        };
+        agent.finish_provider_catalog("opencode", providers);
+
+        let select = agent.model_select().expect("a non-empty catalog opens");
+        assert_eq!(select.target, SelectTarget::AgentModel);
         assert_eq!(
-            model_override("deepseek"),
-            (None, Some("deepseek".to_string()))
+            select
+                .rows
+                .iter()
+                .map(|row| (row.name.as_str(), row.group.as_deref()))
+                .collect::<Vec<_>>(),
+            vec![
+                ("Agent default", None),
+                ("DeepSeek V4", Some("DeepSeek")),
+                ("Mistral Large", Some("Mistral")),
+            ]
+        );
+        assert!(select.rows[0].selected);
+
+        agent.choose_model(2);
+        assert_eq!(
+            agent.model_pair(),
+            (Some("mistral".to_string()), Some("large".to_string()))
         );
         assert_eq!(
-            model_override("opencode-go/deepseek"),
-            (
-                Some("opencode-go".to_string()),
-                Some("deepseek".to_string())
-            )
+            agent.model_control().label,
+            "mistral/large",
+            "the trigger shows provider/model"
         );
-        assert_eq!(model_override(" bare "), (None, Some("bare".to_string())));
+
+        agent.choose_model(0);
+        assert_eq!(agent.model_pair(), (None, None));
+        assert_eq!(agent.model_control().label, "Agent default");
+    }
+
+    #[test]
+    fn switching_agents_clears_the_previous_model_and_keeps_cached_catalogs() {
+        let mut agent = StandaloneAgent {
+            chosen_agent: Some("opencode".to_string()),
+            ..StandaloneAgent::default()
+        };
+        agent.finish_provider_catalog(
+            "opencode",
+            vec![provider("deepseek", "DeepSeek", &[("v4", "DeepSeek V4")])],
+        );
+        agent.choose_model(1);
+        assert!(agent.model_pair().1.is_some());
+
+        agent.set_chosen_agent("claude");
+        assert!(agent.model.is_none(), "an incompatible choice is cleared");
+        assert!(agent.model_select().is_none());
+        assert!(!agent.provider_catalog_needs_load("opencode"));
+        assert!(agent.provider_catalog_needs_load("claude"));
+    }
+
+    #[test]
+    fn an_empty_or_failed_catalog_degrades_to_a_disabled_explanation() {
+        let mut agent = StandaloneAgent {
+            chosen_agent: Some("claude".to_string()),
+            ..StandaloneAgent::default()
+        };
+        agent.finish_provider_catalog("claude", Vec::new());
+        let empty = agent.model_control();
+        assert!(!empty.openable);
+        assert_eq!(empty.label, "Agent default");
+        assert!(empty
+            .note
+            .as_deref()
+            .unwrap_or_default()
+            .contains("no provider catalog"));
+        assert!(agent.model_select().is_none());
+
+        agent.fail_provider_catalog("claude", "network down".to_string());
+        let failed = agent.model_control();
+        assert!(!failed.openable);
+        assert!(failed
+            .note
+            .as_deref()
+            .unwrap_or_default()
+            .contains("network down"));
+
+        let mut loading = StandaloneAgent {
+            chosen_agent: Some("opencode".to_string()),
+            ..StandaloneAgent::default()
+        };
+        loading.begin_provider_catalog("opencode");
+        let control = loading.model_control();
+        assert!(!control.openable);
+        assert_eq!(control.label, "Loading models…");
     }
 
     #[test]

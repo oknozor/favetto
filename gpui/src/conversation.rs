@@ -12,8 +12,7 @@ use std::collections::HashMap;
 
 use favetto_wire::model::{
     AgentActivity, AgentCommand, AgentPlanEntry, AgentSessionInfo, AgentStateEvent,
-    AwaitingInputKind, ContentRole, InputRequest, MessageRole, RunSummary, SessionConfigChoices,
-    SessionConfigKind, SessionConfigOption, SessionModes,
+    AwaitingInputKind, ContentRole, InputRequest, MessageRole, RunSummary,
 };
 use favetto_wire::rpc::AgentEventPush;
 use uuid::Uuid;
@@ -1021,279 +1020,11 @@ impl Conversation {
     }
 }
 
-/// Which advertised session control an open select list edits.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub enum SessionSelectTarget {
-    /// The session's `SessionModes` snapshot (`agents.set_mode`).
-    Modes,
-    /// One `SessionConfigKind::Select` option (`agents.set_option`).
-    Option(String),
-}
-
-/// One advertised value in an open session select list.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SessionSelectRow {
-    /// The exact value id (or mode id) sent by the set RPC.
-    pub value: String,
-    /// Human-readable label.
-    pub name: String,
-    /// Optional agent-provided description.
-    pub description: Option<String>,
-    /// Group heading rendered before this row, when the agent grouped choices.
-    pub group: Option<String>,
-    /// Whether this is the value the session currently reports.
-    pub selected: bool,
-}
-
-/// A selector flattened into the list of values the agent advertises.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SessionSelect {
-    /// The control the chosen row is applied to.
-    pub target: SessionSelectTarget,
-    /// The selector label (`mode`, `model`, `thought_level`, …).
-    pub label: String,
-    /// The raw current value id.
-    pub current_value: String,
-    /// The current value's advertised name, or its raw id when it is missing.
-    pub current_name: String,
-    /// Every advertised value, in the agent's order.
-    pub rows: Vec<SessionSelectRow>,
-}
-
-impl SessionSelect {
-    /// Flatten `modes`, or `None` when there is nothing to choose.
-    pub fn modes(modes: &SessionModes) -> Option<Self> {
-        if modes.available_modes.len() < 2 {
-            return None;
-        }
-        let current_value = modes.current_mode_id.clone();
-        let rows: Vec<SessionSelectRow> = modes
-            .available_modes
-            .iter()
-            .map(|mode| SessionSelectRow {
-                value: mode.id.clone(),
-                name: mode.name.clone(),
-                description: mode.description.clone(),
-                group: None,
-                selected: mode.id == current_value,
-            })
-            .collect();
-        let current_name = rows
-            .iter()
-            .find(|row| row.value == current_value)
-            .map(|row| row.name.clone())
-            .unwrap_or_else(|| current_value.clone());
-        Some(Self {
-            target: SessionSelectTarget::Modes,
-            label: "mode".to_string(),
-            current_value,
-            current_name,
-            rows,
-        })
-    }
-
-    /// Flatten a `Select` option, or `None` for booleans, unsupported options
-    /// and single-choice lists (those stay read-only pills).
-    pub fn option(option: &SessionConfigOption) -> Option<Self> {
-        let SessionConfigKind::Select {
-            current_value,
-            choices,
-        } = &option.kind
-        else {
-            return None;
-        };
-        if choices.all().len() < 2 {
-            return None;
-        }
-        let rows = select_rows(choices, current_value);
-        let current_name = rows
-            .iter()
-            .find(|row| row.value == *current_value)
-            .map(|row| row.name.clone())
-            .unwrap_or_else(|| current_value.clone());
-        Some(Self {
-            target: SessionSelectTarget::Option(option.id.clone()),
-            label: option
-                .category
-                .clone()
-                .unwrap_or_else(|| option.name.clone()),
-            current_value: current_value.clone(),
-            current_name,
-            rows,
-        })
-    }
-
-    /// Whether the agent still advertises the current value. A stale id stays
-    /// visible as its raw value but is never marked as a list row.
-    pub fn current_is_advertised(&self) -> bool {
-        self.rows.iter().any(|row| row.value == self.current_value)
-    }
-}
-
-fn select_rows(choices: &SessionConfigChoices, current: &str) -> Vec<SessionSelectRow> {
-    let mut rows = Vec::new();
-    match choices {
-        SessionConfigChoices::Ungrouped { options } => {
-            for choice in options {
-                rows.push(SessionSelectRow {
-                    value: choice.value.clone(),
-                    name: choice.name.clone(),
-                    description: choice.description.clone(),
-                    group: None,
-                    selected: choice.value == current,
-                });
-            }
-        }
-        SessionConfigChoices::Grouped { groups } => {
-            for group in groups {
-                for choice in &group.options {
-                    rows.push(SessionSelectRow {
-                        value: choice.value.clone(),
-                        name: choice.name.clone(),
-                        description: choice.description.clone(),
-                        group: (!group.name.is_empty()).then(|| group.name.clone()),
-                        selected: choice.value == current,
-                    });
-                }
-            }
-        }
-    }
-    rows
-}
-
-/// One open select list and its keyboard highlight.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct OpenSessionSelect {
-    /// The flattened values and the control they apply to.
-    pub select: SessionSelect,
-    /// Index into [`SessionSelect::rows`].
-    pub highlighted: usize,
-}
-
-/// The per-conversation open/closed and keyboard state for a session selector.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct SessionSelectState {
-    open: Option<OpenSessionSelect>,
-}
-
-impl SessionSelectState {
-    /// Whether any select list is open.
-    pub fn is_open(&self) -> bool {
-        self.open.is_some()
-    }
-
-    /// Whether the open list edits `target`.
-    pub fn is_open_for(&self, target: &SessionSelectTarget) -> bool {
-        self.open
-            .as_ref()
-            .is_some_and(|open| &open.select.target == target)
-    }
-
-    /// The open list, if any.
-    pub fn select(&self) -> Option<&SessionSelect> {
-        self.open.as_ref().map(|open| &open.select)
-    }
-
-    /// The target of the open list, if any.
-    pub fn target(&self) -> Option<&SessionSelectTarget> {
-        self.open.as_ref().map(|open| &open.select.target)
-    }
-
-    /// Open `select`, highlighting its current row.
-    pub fn open(&mut self, select: SessionSelect) {
-        let highlighted = select.rows.iter().position(|row| row.selected).unwrap_or(0);
-        self.open = Some(OpenSessionSelect {
-            select,
-            highlighted,
-        });
-    }
-
-    /// Close the list without changing anything.
-    pub fn close(&mut self) {
-        self.open = None;
-    }
-
-    /// Replace the open list's rows with a fresh snapshot of the same target,
-    /// keeping the highlight on the same value when it is still advertised.
-    pub fn refresh(&mut self, select: SessionSelect) {
-        let Some(open) = self.open.as_mut() else {
-            return;
-        };
-        if open.select.target != select.target {
-            return;
-        }
-        let highlighted_value = open
-            .select
-            .rows
-            .get(open.highlighted)
-            .map(|row| row.value.clone());
-        open.select = select;
-        open.highlighted = highlighted_value
-            .and_then(|value| open.select.rows.iter().position(|row| row.value == value))
-            .unwrap_or(0)
-            .min(open.select.rows.len().saturating_sub(1));
-    }
-
-    /// The highlighted row index.
-    pub fn highlighted(&self) -> Option<usize> {
-        self.open.as_ref().map(|open| open.highlighted)
-    }
-
-    /// The highlighted row.
-    pub fn highlighted_row(&self) -> Option<&SessionSelectRow> {
-        let open = self.open.as_ref()?;
-        open.select.rows.get(open.highlighted)
-    }
-
-    /// Move the highlight by `delta`, clamped to the advertised rows.
-    pub fn move_highlight(&mut self, delta: isize) -> bool {
-        let Some(open) = self.open.as_mut() else {
-            return false;
-        };
-        let count = open.select.rows.len();
-        if count == 0 {
-            return false;
-        }
-        let next = (open.highlighted as isize + delta).clamp(0, count as isize - 1);
-        let next = next as usize;
-        if next == open.highlighted {
-            return false;
-        }
-        open.highlighted = next;
-        true
-    }
-
-    /// Highlight the first advertised row.
-    pub fn highlight_first(&mut self) -> bool {
-        let Some(open) = self.open.as_mut() else {
-            return false;
-        };
-        if open.highlighted == 0 || open.select.rows.is_empty() {
-            return false;
-        }
-        open.highlighted = 0;
-        true
-    }
-
-    /// Highlight the last advertised row.
-    pub fn highlight_last(&mut self) -> bool {
-        let Some(open) = self.open.as_mut() else {
-            return false;
-        };
-        let last = open.select.rows.len().saturating_sub(1);
-        if open.select.rows.is_empty() || open.highlighted == last {
-            return false;
-        }
-        open.highlighted = last;
-        true
-    }
-
-    /// The target and exact value of the highlighted row, ready to send.
-    pub fn confirm(&self) -> Option<(SessionSelectTarget, String)> {
-        let row = self.highlighted_row()?;
-        Some((self.target()?.clone(), row.value.clone()))
-    }
-}
+/// The shared select model lives in [`crate::select`]; these aliases keep the
+/// conversation session strip's vocabulary.
+pub use crate::select::{
+    Select as SessionSelect, SelectState as SessionSelectState, SelectTarget as SessionSelectTarget,
+};
 
 /// Fold one structured event into the derived activity label.
 fn note_activity(activity: &mut Option<AgentActivity>, event: &AgentStateEvent) {
@@ -1355,7 +1086,10 @@ fn prompts_match(local: &str, echoed: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use favetto_wire::model::{AgentSessionInfo, InputRequest, MessageRole};
+    use favetto_wire::model::{
+        AgentSessionInfo, InputRequest, MessageRole, SessionConfigChoices, SessionConfigKind,
+        SessionConfigOption, SessionModes,
+    };
 
     fn push(seq: u64, session: &str, event: AgentStateEvent) -> AgentEventPush {
         AgentEventPush {

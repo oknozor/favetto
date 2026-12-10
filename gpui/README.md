@@ -90,7 +90,11 @@ nor the navigation rail is squeezed. `↑`/`↓`, `Home`/`End`, `PageUp`/`PageDo
 and `Enter` act on the panel only while it has focus, `Esc` dismisses only the
 narrow drawer, and `n`/`i`/`x` keep working while the panel is visible but
 unfocused. With `repo: global` active the surface asks you to select a
-repository first. Model, thinking level
+repository first. Before a session starts, the model control is a select menu
+fed by `providers.list` for agents with a catalog (OpenCode); `Agent default`
+sends no override, and switching agents clears an incompatible choice and caches
+each agent's catalog. Agents without a catalog show a disabled `Agent default`
+control with an explanation, never a free-text field. Model, thinking level
 and build/plan mode come from the agent's advertised session options rather than
 a hardcoded selector. Clicking one opens a list of every advertised value
 (grouped and described as the agent reports them); pick a row with the mouse or

@@ -104,6 +104,11 @@ pub struct Agent {
 impl Agent {
     /// Build an agent from its `[agents.<name>]` entry.
     pub fn from_config(name: &str, config: &AgentConfig) -> Self {
+        // OpenCode's model catalog lives in its own auth.json + models.dev, so
+        // it is the one ACP preset that can advertise pre-start model choices.
+        // Other agents still expose their models through session config
+        // options once the session exists.
+        let provider_catalog = name == "opencode";
         let descriptor = AgentDescriptor {
             id: name.to_string(),
             name: format!("{name} (ACP)"),
@@ -113,6 +118,8 @@ impl Agent {
                 acp: true,
                 interactive: true,
                 headless: true,
+                model_selection: provider_catalog,
+                providers: provider_catalog,
                 structured_output: true,
                 reports_state: true,
                 permission_channel: true,
@@ -2120,6 +2127,28 @@ mod session_launch_tests {
             .is_some_and(|error| error.contains("cannot launch")));
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod provider_catalog_tests {
+    use super::Agent;
+    use crate::config::AgentConfig;
+
+    #[test]
+    fn opencode_advertises_a_pre_start_provider_catalog() {
+        let agent = Agent::from_config("opencode", &AgentConfig::default());
+        assert!(agent.descriptor().capabilities.providers);
+        assert!(agent.descriptor().capabilities.model_selection);
+    }
+
+    #[test]
+    fn other_acp_agents_use_only_their_session_options() {
+        for name in ["claude", "pi", "vibe", "custom"] {
+            let agent = Agent::from_config(name, &AgentConfig::default());
+            assert!(!agent.descriptor().capabilities.providers, "{name}");
+            assert!(!agent.descriptor().capabilities.model_selection, "{name}");
+        }
     }
 }
 

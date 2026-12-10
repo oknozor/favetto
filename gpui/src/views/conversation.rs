@@ -46,17 +46,10 @@ use crate::text_element::{state_text_element, TextElement};
 use crate::text_input::TextTarget;
 use crate::theme::Theme;
 use crate::views::markdown::{self as markdown_view, Tone};
+use crate::views::select::{anchored_pill, select_overlay};
 
 /// Pixels from the bottom within which the viewport counts as "at the tail".
 const FOLLOW_THRESHOLD: f32 = 24.0;
-
-/// The width of the anchored session select list. Wide enough for a model id
-/// plus its description, narrow enough to sit inside the detail column.
-const SESSION_SELECT_WIDTH: f32 = 280.0;
-
-/// The tallest the list may grow before it scrolls. It also clamps to the
-/// conversation surface so a long model catalogue never spills past the feed.
-const SESSION_SELECT_MAX_HEIGHT: f32 = 320.0;
 
 /// Stable selection keys for surfaces outside the virtualized feed.
 const OUTPUT_SELECTION_KEY: u64 = u64::MAX - 32;
@@ -596,6 +589,8 @@ impl ConversationPanel {
                     SessionConfigValue::ValueId { value },
                     cx,
                 ),
+                // The Agent panel owns its pre-start model target.
+                SessionSelectTarget::AgentModel => {}
             }
             cx.notify();
         });
@@ -681,160 +676,6 @@ impl ConversationPanel {
         } else {
             pill.into_any_element()
         }
-    }
-
-    /// The anchored popover listing every advertised value of the open
-    /// selector. It is a child of the conversation surface (not the strip) so
-    /// it paints above the feed and never reflows it.
-    fn session_select_overlay(
-        &self,
-        theme: &Theme,
-        surface: Option<Bounds<Pixels>>,
-        cx: &mut Context<Self>,
-    ) -> Option<Stateful<Div>> {
-        let select = self.session_select.select()?;
-        let (left, top, max_height) = match (surface, self.session_anchor) {
-            (Some(surface), Some(anchor)) => {
-                let max_left =
-                    (f32::from(surface.size.width) - SESSION_SELECT_WIDTH - theme.spacing.s2)
-                        .max(0.0);
-                let left = (f32::from(anchor.x - surface.origin.x)).clamp(0.0, max_left);
-                let top = (f32::from(anchor.y - surface.origin.y) + theme.spacing.s1).max(0.0);
-                let max_height = (f32::from(surface.size.height) - top - theme.spacing.s2)
-                    .clamp(theme.controls.min * 3.0, SESSION_SELECT_MAX_HEIGHT);
-                (left, top, max_height)
-            }
-            _ => (theme.spacing.s3, 44.0, SESSION_SELECT_MAX_HEIGHT),
-        };
-        let highlighted = self.session_select.highlighted().unwrap_or(0);
-        let mut rows: Vec<AnyElement> = Vec::new();
-        let mut previous_group: Option<&str> = None;
-        for (index, row) in select.rows.iter().enumerate() {
-            if row.group.as_deref() != previous_group {
-                if let Some(group) = row.group.as_deref() {
-                    rows.push(
-                        div()
-                            .px(px(theme.spacing.s2))
-                            .pt(px(theme.spacing.s1))
-                            .child(components::section_label(theme, &group.to_uppercase()))
-                            .into_any_element(),
-                    );
-                }
-                previous_group = row.group.as_deref();
-            }
-            let target = select.target.clone();
-            let value = row.value.clone();
-            let selected = row.selected;
-            let is_highlighted = index == highlighted;
-            rows.push(
-                div()
-                    .id(("session-select-row", index))
-                    .flex()
-                    .items_start()
-                    .gap(px(theme.spacing.s1))
-                    .min_h(px(theme.controls.min))
-                    .px(px(theme.spacing.s2))
-                    .py(px(theme.spacing.s1))
-                    .rounded(px(theme.radii.r4))
-                    .when(is_highlighted, |row| {
-                        row.bg(Hsla::from(theme.colors.accent).opacity(0.12))
-                            .border_1()
-                            .border_color(Hsla::from(theme.colors.accent).opacity(0.55))
-                    })
-                    .cursor_pointer()
-                    .hover(|style| style.bg(theme.colors.bg))
-                    .child(
-                        div()
-                            .w(px(12.0))
-                            .flex_shrink_0()
-                            .text_color(theme.colors.accent)
-                            .child(if selected { "✓" } else { "" }),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .flex_1()
-                            .min_w_0()
-                            .gap(px(1.0))
-                            .child(
-                                div()
-                                    .truncate()
-                                    .text_color(if selected {
-                                        theme.colors.accent
-                                    } else {
-                                        theme.colors.text
-                                    })
-                                    .child(row.name.clone()),
-                            )
-                            .when_some(row.description.clone(), |body, description| {
-                                body.child(
-                                    div()
-                                        .text_size(px(theme.font.xs))
-                                        .text_color(theme.colors.muted)
-                                        .child(description),
-                                )
-                            }),
-                    )
-                    .on_click(cx.listener(move |this, _event, _window, cx| {
-                        this.apply_session_choice(target.clone(), value.clone(), cx);
-                    }))
-                    .into_any_element(),
-            );
-        }
-
-        let current_note = (!select.current_is_advertised())
-            .then(|| format!("Current: {} (not advertised)", select.current_name.as_str()));
-
-        Some(
-            div()
-                .id("session-select")
-                .absolute()
-                .left(px(left))
-                .top(px(top))
-                .w(px(SESSION_SELECT_WIDTH))
-                .max_h(px(max_height))
-                .overflow_y_scroll()
-                .occlude()
-                .rounded(px(theme.radii.r8))
-                .border_1()
-                .border_color(theme.colors.border)
-                .bg(theme.colors.surface)
-                .text_size(px(theme.font.sm))
-                .text_color(theme.colors.text)
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(1.0))
-                        .px(px(theme.spacing.s2))
-                        .pt(px(theme.spacing.s2))
-                        .pb(px(theme.spacing.s1))
-                        .child(components::section_label(
-                            theme,
-                            &format!("SELECT {}", select.label.to_uppercase()),
-                        ))
-                        .when_some(current_note, |header, note| {
-                            header.child(
-                                div()
-                                    .text_size(px(theme.font.xs))
-                                    .text_color(theme.colors.muted)
-                                    .child(note),
-                            )
-                        }),
-                )
-                .children(rows)
-                .child(
-                    div()
-                        .border_t_1()
-                        .border_color(theme.colors.border)
-                        .px(px(theme.spacing.s2))
-                        .py(px(theme.spacing.s1))
-                        .text_size(px(theme.font.xs))
-                        .text_color(theme.colors.muted)
-                        .child("↑↓ move · ↵ apply · esc close"),
-                ),
-        )
     }
 
     /// A read-only string that supports mouse selection, wired to this panel's
@@ -3007,7 +2848,27 @@ impl Render for ConversationPanel {
         }
         let options_bar =
             session_options.and_then(|snapshot| self.session_options_bar(theme, snapshot, cx));
-        let session_overlay = self.session_select_overlay(theme, self.session_surface.get(), cx);
+        let session_overlay = self.session_select.select().map(|select| {
+            let select = select.clone();
+            let highlighted = self.session_select.highlighted().unwrap_or(0);
+            let surface = self.session_surface.get();
+            let anchor = self.session_anchor;
+            let target = select.target.clone();
+            let pick_select = select.clone();
+            select_overlay(
+                theme,
+                &select,
+                highlighted,
+                surface,
+                anchor,
+                cx,
+                move |this, index, _window, cx| {
+                    if let Some(value) = pick_select.rows.get(index).map(|row| row.value.clone()) {
+                        this.apply_session_choice(target.clone(), value, cx);
+                    }
+                },
+            )
+        });
         let session_backdrop = session_overlay.is_some().then(|| {
             div()
                 .id("session-select-backdrop")
@@ -3107,21 +2968,6 @@ impl Render for ConversationPanel {
             .when_some(session_overlay, |surface, overlay| surface.child(overlay))
             .when_some(elicitation_modal, |surface, modal| surface.child(modal))
     }
-}
-
-/// Wrap an openable pill so prepaint records its window-space bottom-left for
-/// the anchored overlay. The wrapper is zero-impact on the strip's layout.
-fn anchored_pill(pill: AnyElement, anchor: Rc<Cell<Option<Point<Pixels>>>>) -> AnyElement {
-    div()
-        .relative()
-        .key_context("SessionPill")
-        .on_children_prepainted(move |bounds, _window, _cx| {
-            if let Some(first) = bounds.first() {
-                anchor.set(Some(first.bottom_left()));
-            }
-        })
-        .child(pill)
-        .into_any_element()
 }
 
 fn read_only_pill(theme: &Theme, label: &str, value: String, hint: &str) -> AnyElement {
@@ -3841,6 +3687,8 @@ fn restore_detail_text(restore: &SessionRestore, feed_readable: bool, has_summar
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::select::SelectRow as SessionSelectRow;
+    use crate::views::select::{content_height, SELECT_MAX_VISIBLE_ROWS};
 
     #[test]
     fn feed_item_falls_back_to_raw_text_without_a_parsed_body() {
@@ -3905,5 +3753,52 @@ mod tests {
             !show_raw_transcript(true, false, true),
             "the transcript is not repeated above the summary"
         );
+    }
+
+    fn select_with_rows(count: usize) -> SessionSelect {
+        let rows = (0..count)
+            .map(|index| SessionSelectRow {
+                value: format!("v{index}"),
+                name: format!("Value {index}"),
+                description: None,
+                group: None,
+                selected: index == 0,
+            })
+            .collect();
+        SessionSelect {
+            target: SessionSelectTarget::Modes,
+            label: "mode".to_string(),
+            current_value: "v0".to_string(),
+            current_name: "Value 0".to_string(),
+            rows,
+        }
+    }
+
+    #[test]
+    fn select_popup_height_grows_with_rows_and_caps_at_eight() {
+        let theme = Theme::for_appearance(gpui::WindowAppearance::Dark);
+        let three = content_height(theme, &select_with_rows(3));
+        let eight = content_height(theme, &select_with_rows(8));
+        let twenty = content_height(theme, &select_with_rows(20));
+        assert!(
+            three < eight,
+            "the popup grows with the row count: {three} !< {eight}"
+        );
+        assert_eq!(eight, twenty, "beyond eight rows the cap stops growing");
+        let row = theme.controls.min + 2.0 * theme.spacing.s1;
+        assert!(
+            eight > f32::from(SELECT_MAX_VISIBLE_ROWS as u8) * row,
+            "the cap still fits eight rows plus the header and footer"
+        );
+    }
+
+    #[test]
+    fn grouped_select_rows_add_a_heading_to_the_popup_height() {
+        let theme = Theme::for_appearance(gpui::WindowAppearance::Dark);
+        let mut select = select_with_rows(4);
+        select.rows[2].group = Some("Group".to_string());
+        let grouped = content_height(theme, &select);
+        let plain = content_height(theme, &select_with_rows(4));
+        assert!(grouped > plain, "a group heading is taller than a bare row");
     }
 }
