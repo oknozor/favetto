@@ -478,6 +478,18 @@ pub fn feed_has_readable_text(items: &[FeedItem]) -> bool {
     })
 }
 
+/// Emit the folded usage for the turn, if the agent reported anything.
+///
+/// Empty usage (a default event) adds no information and is skipped, matching
+/// the durable summary fallback.
+fn flush_pending_usage(items: &mut Vec<FeedItem>, pending: &mut Option<AgentUsage>) {
+    if let Some(usage) = pending.take() {
+        if !usage.is_empty() {
+            items.push(FeedItem::Usage(usage));
+        }
+    }
+}
+
 /// Group an ordered event window into display items.
 ///
 /// Consecutive text deltas with the same role become one [`FeedItem::Message`],
@@ -501,6 +513,10 @@ pub fn build_feed_with_outgoing(
     let mut tools: HashMap<&str, usize> = HashMap::new();
     let mut pending_inputs: HashMap<&str, usize> = HashMap::new();
     let mut pending_elicitations: HashMap<&str, usize> = HashMap::new();
+    // Usage events are cumulative or incremental observations of the same
+    // turn. Fold them into one row, emitted at the turn boundary so a turn can
+    // never end with more than one usage line.
+    let mut pending_usage: Option<AgentUsage> = None;
     let mut outgoing = outgoing.iter().peekable();
 
     for push in events {
@@ -515,7 +531,7 @@ pub fn build_feed_with_outgoing(
             AgentStateEvent::Session { title, .. } => items.push(FeedItem::Session {
                 title: title.clone(),
             }),
-            AgentStateEvent::TurnStarted => {}
+            AgentStateEvent::TurnStarted => flush_pending_usage(&mut items, &mut pending_usage),
             AgentStateEvent::TextDelta { role, text } => match items.last_mut() {
                 Some(FeedItem::Message {
                     role: current_role,
@@ -765,7 +781,11 @@ pub fn build_feed_with_outgoing(
                     }
                 }
             }
-            AgentStateEvent::Usage { usage, .. } => items.push(FeedItem::Usage(usage.clone())),
+            AgentStateEvent::Usage { usage, snapshot } => match pending_usage.as_mut() {
+                Some(current) if *snapshot => current.apply_snapshot(usage),
+                Some(current) => current.merge_step(usage),
+                None => pending_usage = Some(usage.clone()),
+            },
             AgentStateEvent::Title { title } => items.push(FeedItem::Title(title.clone())),
             // Auth progress is rendered by the detail's pinned banner, which
             // reads the authoritative live session instead of duplicating an
@@ -777,6 +797,7 @@ pub fn build_feed_with_outgoing(
             | AgentStateEvent::CurrentMode { .. }
             | AgentStateEvent::Auth { .. } => {}
             AgentStateEvent::Idle { outcome } => {
+                flush_pending_usage(&mut items, &mut pending_usage);
                 for index in pending_inputs.drain().map(|(_, index)| index) {
                     if let FeedItem::InputRequest { resolved, .. } = &mut items[index] {
                         *resolved = true;
@@ -789,9 +810,14 @@ pub fn build_feed_with_outgoing(
                 }
                 items.push(FeedItem::Boundary(*outcome));
             }
-            AgentStateEvent::Error { message } => items.push(FeedItem::Error(message.clone())),
+            AgentStateEvent::Error { message } => {
+                flush_pending_usage(&mut items, &mut pending_usage);
+                items.push(FeedItem::Error(message.clone()));
+            }
         }
     }
+
+    flush_pending_usage(&mut items, &mut pending_usage);
 
     for message in outgoing {
         items.push(FeedItem::OutgoingUser {
@@ -2136,6 +2162,162 @@ mod tests {
             FeedItem::Boundary(IdleOutcome::Succeeded)
         ));
         assert!(matches!(&feed[6], FeedItem::Error(message) if message == "boom"));
+    }
+
+    #[test]
+    fn usage_updates_fold_into_one_row_at_the_end_of_a_turn() {
+        let context = AgentUsage {
+            context_used: Some(53_000),
+            context_size: Some(200_000),
+            ..Default::default()
+        };
+        let final_usage = AgentUsage {
+            input_tokens: 1_200,
+            output_tokens: 300,
+            cost_usd: Some(0.05),
+            ..Default::default()
+        };
+        let feed = build_feed(&[
+            push(1, AgentStateEvent::TurnStarted),
+            text(2, MessageRole::Assistant, "working"),
+            push(
+                3,
+                AgentStateEvent::Usage {
+                    usage: context,
+                    snapshot: true,
+                },
+            ),
+            text(4, MessageRole::Assistant, " done"),
+            push(
+                5,
+                AgentStateEvent::Usage {
+                    usage: final_usage,
+                    snapshot: false,
+                },
+            ),
+            push(
+                6,
+                AgentStateEvent::Idle {
+                    outcome: IdleOutcome::Succeeded,
+                },
+            ),
+        ]);
+
+        let usage: Vec<&AgentUsage> = feed
+            .iter()
+            .filter_map(|item| match item {
+                FeedItem::Usage(usage) => Some(usage),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(usage.len(), 1, "a turn renders one usage row");
+        let usage = usage[0];
+        assert_eq!(usage.context_used, Some(53_000));
+        assert_eq!(usage.context_size, Some(200_000));
+        assert_eq!(usage.input_tokens, 1_200);
+        assert_eq!(usage.output_tokens, 300);
+        assert_eq!(
+            usage.reported_cost(),
+            Some(favetto_wire::model::AgentCost::usd(0.05))
+        );
+        // The row closes the turn, immediately before its boundary.
+        assert!(matches!(&feed[feed.len() - 2], FeedItem::Usage(_)));
+        assert_eq!(
+            feed.last(),
+            Some(&FeedItem::Boundary(IdleOutcome::Succeeded))
+        );
+    }
+
+    #[test]
+    fn every_turn_keeps_its_own_single_usage_row() {
+        let feed = build_feed(&[
+            push(1, AgentStateEvent::TurnStarted),
+            push(
+                2,
+                AgentStateEvent::Usage {
+                    usage: AgentUsage {
+                        input_tokens: 10,
+                        ..Default::default()
+                    },
+                    snapshot: false,
+                },
+            ),
+            push(
+                3,
+                AgentStateEvent::Usage {
+                    usage: AgentUsage {
+                        input_tokens: 5,
+                        ..Default::default()
+                    },
+                    snapshot: false,
+                },
+            ),
+            push(
+                4,
+                AgentStateEvent::Idle {
+                    outcome: IdleOutcome::Succeeded,
+                },
+            ),
+            push(5, AgentStateEvent::TurnStarted),
+            push(
+                6,
+                AgentStateEvent::Usage {
+                    usage: AgentUsage {
+                        input_tokens: 7,
+                        ..Default::default()
+                    },
+                    snapshot: false,
+                },
+            ),
+            push(
+                7,
+                AgentStateEvent::Idle {
+                    outcome: IdleOutcome::Succeeded,
+                },
+            ),
+        ]);
+
+        let usage: Vec<&AgentUsage> = feed
+            .iter()
+            .filter_map(|item| match item {
+                FeedItem::Usage(usage) => Some(usage),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(usage.len(), 2, "each turn keeps one row");
+        assert_eq!(usage[0].input_tokens, 15, "steps accumulate in a turn");
+        assert_eq!(usage[1].input_tokens, 7, "a new turn starts from zero");
+        assert!(matches!(&feed[0], FeedItem::Usage(_)));
+        assert!(matches!(
+            &feed[1],
+            FeedItem::Boundary(IdleOutcome::Succeeded)
+        ));
+        assert!(matches!(&feed[2], FeedItem::Usage(_)));
+        assert!(matches!(
+            &feed[3],
+            FeedItem::Boundary(IdleOutcome::Succeeded)
+        ));
+    }
+
+    #[test]
+    fn empty_usage_events_do_not_add_a_row() {
+        let feed = build_feed(&[
+            push(
+                1,
+                AgentStateEvent::Usage {
+                    usage: AgentUsage::default(),
+                    snapshot: false,
+                },
+            ),
+            push(
+                2,
+                AgentStateEvent::Idle {
+                    outcome: IdleOutcome::Succeeded,
+                },
+            ),
+        ]);
+        assert!(!feed.iter().any(|item| matches!(item, FeedItem::Usage(_))));
+        assert_eq!(feed, vec![FeedItem::Boundary(IdleOutcome::Succeeded)]);
     }
 
     #[test]
