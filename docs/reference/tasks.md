@@ -284,7 +284,8 @@ The `repo:` prefix is reserved, so a global task path may not start with it.
 Repo-local tasks default their `cwd` to the repository root. Bare `needs`/`spawn`
 references inside a repo-local task resolve to the same repo's task when it
 exists (preserving any `:finished`/`:all_finished` suffix); cross-repo references
-must be spelled out in full. When two checkouts load the same catalog, a
-repo-qualified `needs` source starts only the duplicate from its own repo; the
-others are ignored and logged, so one completion triggers one workflow. See
+must be spelled out in full. Checkouts sharing a git origin load their catalog
+once, and a repo-qualified `needs` source starts only the dependent from its own
+repo; other duplicate checkouts of the same catalog are ignored and logged, so
+one completion triggers one workflow. See
 [Repository-local tasks](../guide/catalog#repository-local-tasks).

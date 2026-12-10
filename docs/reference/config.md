@@ -126,7 +126,9 @@ Repo-local task catalog settings (`[repos]`).
 registry survives config edits); `active` selects the daemon-wide active repo
 by name at startup. `base_dir`, when set, is scanned for repositories so
 cloned checkouts register themselves without a config edit. Repo task files
-live in `<repo>/.favetto/tasks/`.
+live in `<repo>/.favetto/tasks/`. Checkouts that share a git origin load
+their catalog once, preferring a pinned (`manual`) repo, then the active
+repo, then the first by name; ignored duplicates are logged.
 
 | Field | Type | Default | Required | Description |
 |-------|------|---------|----------|-------------|
