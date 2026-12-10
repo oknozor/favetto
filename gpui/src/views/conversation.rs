@@ -3529,10 +3529,8 @@ fn feed_item(
             div()
                 .flex()
                 .items_center()
-                .gap(px(theme.spacing.s1))
                 .text_size(px(theme.font.xs))
                 .text_color(theme.colors.muted)
-                .child("⚡")
                 .child(markdown_view::plain_selectable(
                     &mut paint,
                     plain_key(11),
