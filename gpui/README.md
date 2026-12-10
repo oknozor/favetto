@@ -150,12 +150,15 @@ pinned while the tab body scrolls:
 - **Runs** is the `tasks.runs` attempt table: attempt, status, exit code,
   duration and usage.
 
-On wide windows, the detail column's left edge is an invisible 8 px resize
-handle with a column-resize cursor. Dragging it clamps the width to 280 px at
-the minimum and, at the maximum, to the viewport less the sidebar and an 8 px
-grab gap: the working list collapses to that gap so the divider stops just short
-of the navigation rail and stays grabbable. The width lasts for the session; the
-narrow pushed page is unchanged.
+On wide windows, the detail column opens at half the content region — the window
+width less the 220 px sidebar — through the same clamp as a drag: 450 px at the
+1120 px breakpoint, 530 px at 1280 px and 850 px at 1920 px. Its left edge is an
+invisible 8 px resize handle with a column-resize cursor. Dragging it clamps the
+width to 280 px at the minimum and, at the maximum, to the viewport less the
+sidebar and an 8 px grab gap: the working list collapses to that gap so the
+divider stops just short of the navigation rail and stays grabbable. Until the
+divider is dragged, the default follows window resizes; after a drag, that width
+lasts for the session. The narrow pushed page is unchanged.
 
 The task detail's Output tab and the Agent surface use the same conversation
 implementation (`src/conversation.rs` for the model and
