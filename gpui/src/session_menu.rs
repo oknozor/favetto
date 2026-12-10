@@ -1,6 +1,6 @@
-//! The Agent panel's session switcher model.
+//! The Agent panel's persistent session-history model.
 //!
-//! The menu is a pure merge of the live/retained `agents.list` sessions and the
+//! The panel is a pure merge of the live/retained `agents.list` sessions and the
 //! on-demand `agents.history` records. It never starts, closes or replaces a
 //! session: choosing a row only asks the caller to attach (`agents.attach`) or
 //! load (`agents.load`) the explicitly selected Favetto-local id.
@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use favetto_wire::model::{
     AgentLoadState, AgentSessionHistoryEntry, AgentSessionInfo, AgentSessionState, Task,
 };
+use favetto_wire::Timestamp;
 
 /// The lifecycle label shown for one menu row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -38,7 +39,26 @@ pub enum SessionMenuAction {
     None,
 }
 
-/// One row in the Agent panel's session switcher.
+/// Which heading a row belongs under in the session panel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionMenuSection {
+    /// A live or retained `agents.list` session.
+    Live,
+    /// A durable `agents.history` record.
+    History,
+}
+
+impl SessionMenuSection {
+    /// The heading shown above this section's rows.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Live => "Live",
+            Self::History => "History",
+        }
+    }
+}
+
+/// One row in the Agent panel's session history.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionMenuRow {
     /// Favetto-local routing key, never the provider's ACP id.
@@ -61,6 +81,27 @@ pub struct SessionMenuRow {
     pub awaiting_input: bool,
     /// Whether this is the conversation currently on screen.
     pub current: bool,
+    /// Whether the row came from the live roster or durable history.
+    pub section: SessionMenuSection,
+    /// The durable record's last update, when this row has one.
+    pub updated_at: Option<Timestamp>,
+}
+
+/// One rendered section of the session panel.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionMenuGroup<'a> {
+    /// The heading for this group.
+    pub section: SessionMenuSection,
+    /// The row's position in the merged list plus the row itself.
+    pub rows: Vec<(usize, &'a SessionMenuRow)>,
+}
+
+impl SessionMenuGroup<'_> {
+    /// How many rows the heading count shows.
+    #[allow(clippy::len_without_is_empty)]
+    pub fn len(&self) -> usize {
+        self.rows.len()
+    }
 }
 
 impl SessionMenuRow {
@@ -110,6 +151,12 @@ impl SessionMenuRow {
             .filter(|cwd| !cwd.is_empty())
     }
 
+    /// When the durable record was last updated, using the shared formatter.
+    pub fn updated_label(&self) -> Option<String> {
+        self.updated_at
+            .map(|updated| format!("updated {}", crate::schedules::short_datetime(updated)))
+    }
+
     /// Why Enter/click cannot open this row.
     pub fn blocked_reason(&self) -> Option<String> {
         if self.current {
@@ -157,6 +204,7 @@ fn row_from_live(
     session: &AgentSessionInfo,
     title: Option<String>,
     cwd: Option<PathBuf>,
+    updated_at: Option<Timestamp>,
     tasks: &HashMap<String, &Task>,
     current: Option<&str>,
 ) -> SessionMenuRow {
@@ -187,6 +235,8 @@ fn row_from_live(
         detail,
         awaiting_input: session.awaiting_input.is_some(),
         current: current == Some(session.id.as_str()),
+        section: SessionMenuSection::Live,
+        updated_at,
     }
 }
 
@@ -226,6 +276,8 @@ fn row_from_history(
         detail,
         awaiting_input: false,
         current: current == Some(entry.id.as_str()),
+        section: SessionMenuSection::History,
+        updated_at: Some(entry.updated_at),
     }
 }
 
@@ -256,6 +308,10 @@ pub fn merge_rows(
         .iter()
         .map(|entry| (entry.id.as_str(), &entry.cwd))
         .collect();
+    let updated: HashMap<&str, Timestamp> = history
+        .iter()
+        .map(|entry| (entry.id.as_str(), entry.updated_at))
+        .collect();
     let live_ids: HashSet<&str> = live.iter().map(|session| session.id.as_str()).collect();
 
     let mut rows: Vec<SessionMenuRow> = live
@@ -267,6 +323,7 @@ pub fn merge_rows(
                     .get(session.id.as_str())
                     .map(|title| title.to_string()),
                 cwds.get(session.id.as_str()).map(|cwd| (*cwd).clone()),
+                updated.get(session.id.as_str()).copied(),
                 &task_names,
                 current,
             )
@@ -281,11 +338,31 @@ pub fn merge_rows(
     rows
 }
 
-/// The on-demand session switcher state.
+/// Split the merged rows into the **Live** and **History** headings.
+///
+/// The merged list stays the single ordering source; grouping only partitions
+/// it, so the highlighted index and the attach/load target never diverge.
+pub fn groups(rows: &[SessionMenuRow]) -> Vec<SessionMenuGroup<'_>> {
+    [SessionMenuSection::Live, SessionMenuSection::History]
+        .into_iter()
+        .filter_map(|section| {
+            let rows: Vec<(usize, &SessionMenuRow)> = rows
+                .iter()
+                .enumerate()
+                .filter(|(_, row)| row.section == section)
+                .collect();
+            (!rows.is_empty()).then_some(SessionMenuGroup { section, rows })
+        })
+        .collect()
+}
+
+/// The session panel's visibility, highlight and history cache.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct SessionMenu {
-    /// Whether the menu is visible.
+    /// Whether the panel is visible.
     open: bool,
+    /// Whether the first layout has chosen the wide/narrow default yet.
+    initialized: bool,
     /// The highlighted row index.
     highlighted: usize,
     /// The last `agents.history` result. Kept while a refresh is in flight.
@@ -297,7 +374,7 @@ pub struct SessionMenu {
 }
 
 impl SessionMenu {
-    /// Whether the menu is open.
+    /// Whether the panel is visible.
     pub fn is_open(&self) -> bool {
         self.open
     }
@@ -307,14 +384,31 @@ impl SessionMenu {
         self.highlighted
     }
 
-    /// Open the menu and request a fresh history read from the caller.
+    /// Apply the first layout's default: visible on wide windows, closed as a
+    /// narrow drawer. Returns whether this call opened the panel, so the caller
+    /// can fetch history. The user's later toggle wins for the client session.
+    pub fn apply_layout_default(&mut self, wide: bool) -> bool {
+        if self.initialized {
+            return false;
+        }
+        self.initialized = true;
+        if !wide {
+            return false;
+        }
+        self.open = true;
+        true
+    }
+
+    /// Open the panel and request a fresh history read from the caller.
     pub fn open(&mut self) {
+        self.initialized = true;
         self.open = true;
         self.begin_history_load();
     }
 
-    /// Close the menu without changing the conversation.
+    /// Close the panel without changing the conversation.
     pub fn close(&mut self) {
+        self.initialized = true;
         self.open = false;
     }
 
@@ -368,6 +462,28 @@ impl SessionMenu {
             .unwrap_or(0);
         let next = (current as isize + delta).rem_euclid(selectable.len() as isize) as usize;
         self.highlighted = selectable[next];
+    }
+
+    /// Move to the first or last selectable row.
+    pub fn select_edge(&mut self, rows: &[SessionMenuRow], end: bool) {
+        let selectable: Vec<usize> = rows
+            .iter()
+            .enumerate()
+            .filter_map(|(index, row)| row.selectable().then_some(index))
+            .collect();
+        let target = if end {
+            selectable.last().copied()
+        } else {
+            selectable.first().copied()
+        };
+        if let Some(target) = target {
+            self.highlighted = target;
+        }
+    }
+
+    /// Move the highlight to a row (used when a row receives focus).
+    pub fn highlight(&mut self, index: usize) {
+        self.highlighted = index;
     }
 
     /// The highlighted row, when it is selectable.
@@ -486,6 +602,83 @@ mod tests {
         assert_eq!(rows[1].action, SessionMenuAction::Load);
         assert_eq!(rows[2].id, "past-c");
         assert_eq!(rows[2].display_title(), "opencode · past-c");
+    }
+
+    #[test]
+    fn rows_are_grouped_live_then_history_with_their_merged_indices() {
+        let live = vec![session("live-a", true, None)];
+        let history = vec![
+            history("live-a", AgentSessionState::Active, true, None, None),
+            history("past-b", AgentSessionState::Ended, true, None, None),
+            history("past-c", AgentSessionState::Ended, true, None, None),
+        ];
+        let rows = merge_rows(&live, &history, &[], None);
+        let groups = groups(&rows);
+
+        assert_eq!(groups.len(), 2);
+        assert_eq!(groups[0].section, SessionMenuSection::Live);
+        assert_eq!(groups[0].len(), 1);
+        assert_eq!(groups[0].rows[0].0, 0);
+        assert_eq!(groups[1].section, SessionMenuSection::History);
+        assert_eq!(groups[1].len(), 2);
+        assert_eq!(groups[1].rows[0].0, 1);
+        assert_eq!(groups[1].rows[1].0, 2);
+        assert_eq!(groups[1].rows[1].1.title.as_deref(), None);
+    }
+
+    #[test]
+    fn history_rows_carry_an_updated_hint_and_live_rows_reuse_it() {
+        let live = vec![session("live-a", true, None)];
+        let history = vec![
+            history("live-a", AgentSessionState::Active, true, None, None),
+            history("past-b", AgentSessionState::Ended, true, None, None),
+        ];
+        let rows = merge_rows(&live, &history, &[], None);
+        assert!(rows[0]
+            .updated_label()
+            .is_some_and(|label| label.starts_with("updated ")));
+        assert_eq!(rows[1].section, SessionMenuSection::History);
+        assert!(rows[1]
+            .updated_label()
+            .is_some_and(|label| label.starts_with("updated ")));
+    }
+
+    #[test]
+    fn the_first_layout_opens_the_panel_only_on_wide_windows() {
+        let mut wide = SessionMenu::default();
+        assert!(wide.apply_layout_default(true));
+        assert!(wide.is_open());
+        assert!(
+            !wide.apply_layout_default(false),
+            "the choice is remembered"
+        );
+
+        let mut narrow = SessionMenu::default();
+        assert!(!narrow.apply_layout_default(false));
+        assert!(!narrow.is_open());
+
+        // An explicit toggle wins over the layout default.
+        narrow.open();
+        assert!(!narrow.apply_layout_default(true));
+        assert!(narrow.is_open());
+        narrow.close();
+        assert!(!narrow.apply_layout_default(true));
+        assert!(!narrow.is_open());
+    }
+
+    #[test]
+    fn edge_selection_skips_disabled_rows() {
+        let history = vec![
+            history("failed", AgentSessionState::Failed, false, None, None),
+            history("past", AgentSessionState::Ended, true, None, None),
+            history("current", AgentSessionState::Active, true, None, None),
+        ];
+        let rows = merge_rows(&[], &history, &[], Some("current"));
+        let mut menu = SessionMenu::default();
+        menu.select_edge(&rows, false);
+        assert_eq!(menu.highlighted(), 1);
+        menu.select_edge(&rows, true);
+        assert_eq!(menu.highlighted(), 1, "the only selectable row is 'past'");
     }
 
     #[test]

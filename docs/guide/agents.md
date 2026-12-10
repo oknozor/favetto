@@ -250,8 +250,8 @@ loadable row previews its local id, agent, title, directory and state, then
 loads when selected. Rows that are loading, failed, or cannot be loaded explain
 why and do nothing rather than opening a blank session.
 
-The desktop client now enumerates history on demand from the Agent surface's
-**Sessions** menu (`agents.history` merged with `agents.list`). Opening a task
+The desktop client now enumerates history from the Agent surface's persistent
+**Sessions** panel (`agents.history` merged with `agents.list`). Opening a task
 still issues one indexed, task-scoped `tasks.session` lookup; a live associated
 session is attached and an ended, loadable one is restored once with
 `agents.load`. The replayed conversation appears in the task detail's Output
@@ -305,7 +305,7 @@ is refused; close its local session first.
 The TUI **Ctrl+O** picker shows both local and provider rows. Provider rows are
 labelled `provider`; they can be resumed when load/resume is advertised and
 deleted (Ctrl+D in the TUI) when delete is advertised. Unsupported actions are
-absent or disabled with an inline explanation. The GPUI Agent **Sessions** menu
+absent or disabled with an inline explanation. The GPUI Agent **Sessions** panel
 lists only Favetto-local live and durable history rows; provider-owned sessions
 remain a TUI-only surface for now. Opening a task in GPUI restores only the
 session associated with that task.

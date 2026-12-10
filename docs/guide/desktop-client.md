@@ -127,18 +127,27 @@ session through `agents.close`, and **m** focuses the same slash-command
 composer as the task detail. Model, thinking level and build/plan mode appear in
 the shared session strip whenever the agent advertises them.
 
-**Sessions** (`s`) opens the on-demand session switcher. It lists live/retained
-sessions first, then durable Favetto history newest first, without showing the
-raw session id. A row shows the agent/title, lifecycle (`running`, `awaiting
-input`, `ended`, `loading`, `failed` or `cannot load`), cwd and any linked task;
-the current session is marked and cannot be selected. Choosing a live row sends
+**Sessions** (`s`) toggles a persistent session-history panel. On wide windows it
+docks to the left of the conversation; on narrow windows it opens as a drawer
+over the surface. **Sessions** reflects whether the panel is visible, and the
+open/closed choice lasts for the client session. The panel groups live/retained
+`agents.list` sessions under **Live** and durable Favetto history under
+**History** (newest first), without showing the raw session id. A row shows the
+agent/title, lifecycle (`running`, `awaiting input`, `ended`, `loading`, `failed`
+or `cannot load`), cwd, any linked task and the record's last-updated time; the
+current session is marked and cannot be selected. Choosing a live row sends
 `agents.attach`, choosing an ended loadable row sends `agents.load`, and failed
 or unsupported rows explain why they are disabled. Selecting a row never starts
 or closes a session: **New session** remains the only action that replaces the
-conversation. The panel keeps a bounded per-session conversation cache, so
-switching away and back preserves that session's feed, activity and composer
-draft. `↑`/`↓` move the highlight, `Enter` opens the row and `Esc` closes the
-menu.
+conversation, and the panel stays open. The panel keeps a bounded per-session
+conversation cache, so switching away and back preserves that session's feed,
+activity and composer draft. Its right-hand divider resizes the docked width
+(300 px by default, 240 px minimum) without squeezing the conversation, and
+refresh happens on first show, `r`, and after start/close/exit changes. When the
+panel has focus, `↑`/`↓` move the highlight, `Home`/`End` and
+`PageUp`/`PageDown` jump, and `Enter` opens the row; `Esc` closes a narrow
+drawer and returns focus to the **Sessions** button. While the panel is visible
+but unfocused, `n`, `i` and `x` keep their usual Agent meanings.
 
 A finished run's detail header also offers **Delete run**, which permanently
 removes the run, its recorded attempts and its dependency edges after a

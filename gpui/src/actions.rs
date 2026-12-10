@@ -35,12 +35,26 @@ actions!(
         GoAgent,
         /// Start a fresh standalone agent session (`n` on the Agent surface).
         AgentNewSession,
-        /// Open or close the Agent panel's live + history session switcher (`s`).
+        /// Open or close the Agent panel's live + history session panel (`s`).
         AgentSessions,
         /// Interrupt the standalone agent's current turn (`i`).
         AgentInterrupt,
         /// Close the standalone agent session (`x`).
         AgentClose,
+        /// Move the session-panel highlight up.
+        AgentSessionPrev,
+        /// Move the session-panel highlight down.
+        AgentSessionNext,
+        /// Jump to the first selectable session-panel row.
+        AgentSessionFirst,
+        /// Jump to the last selectable session-panel row.
+        AgentSessionLast,
+        /// Move the session-panel highlight one page up.
+        AgentSessionPageUp,
+        /// Move the session-panel highlight one page down.
+        AgentSessionPageDown,
+        /// Open the highlighted session-panel row.
+        AgentSessionOpen,
         /// Jump to the Catalog.
         GoCatalog,
         /// Jump to Workflows.
@@ -283,7 +297,7 @@ pub fn bindings() -> Vec<KeyBinding> {
             "n",
             AgentNewSession,
             Some(
-                "Agent && !Sessions && !Palette && !Shortcuts && !Search && !Confirm && !TextField",
+                "Agent && !SessionPanel && !Palette && !Shortcuts && !Search && !Confirm && !TextField",
             ),
         ),
         KeyBinding::new(
@@ -295,15 +309,53 @@ pub fn bindings() -> Vec<KeyBinding> {
             "i",
             AgentInterrupt,
             Some(
-                "Agent && !Sessions && !Palette && !Shortcuts && !Search && !Confirm && !TextField",
+                "Agent && !SessionPanel && !Palette && !Shortcuts && !Search && !Confirm && !TextField",
             ),
         ),
         KeyBinding::new(
             "x",
             AgentClose,
             Some(
-                "Agent && !Sessions && !Palette && !Shortcuts && !Search && !Confirm && !TextField",
+                "Agent && !SessionPanel && !Palette && !Shortcuts && !Search && !Confirm && !TextField",
             ),
+        ),
+        // The docked/drawer panel owns list keys only while focus is inside it.
+        // Its key context is not added to the root, so `n`, `i` and `x` keep
+        // working while the panel is merely visible.
+        KeyBinding::new(
+            "up",
+            AgentSessionPrev,
+            Some("Agent && SessionPanel && !Palette && !Shortcuts && !TextField"),
+        ),
+        KeyBinding::new(
+            "down",
+            AgentSessionNext,
+            Some("Agent && SessionPanel && !Palette && !Shortcuts && !TextField"),
+        ),
+        KeyBinding::new(
+            "home",
+            AgentSessionFirst,
+            Some("Agent && SessionPanel && !Palette && !Shortcuts && !TextField"),
+        ),
+        KeyBinding::new(
+            "end",
+            AgentSessionLast,
+            Some("Agent && SessionPanel && !Palette && !Shortcuts && !TextField"),
+        ),
+        KeyBinding::new(
+            "pageup",
+            AgentSessionPageUp,
+            Some("Agent && SessionPanel && !Palette && !Shortcuts && !TextField"),
+        ),
+        KeyBinding::new(
+            "pagedown",
+            AgentSessionPageDown,
+            Some("Agent && SessionPanel && !Palette && !Shortcuts && !TextField"),
+        ),
+        KeyBinding::new(
+            "enter",
+            AgentSessionOpen,
+            Some("Agent && SessionPanel && !Palette && !Shortcuts && !TextField"),
         ),
         KeyBinding::new(
             "g c",
@@ -1216,12 +1268,48 @@ mod tests {
                 predicate.contains("Agent"),
                 "{action} must be scoped to Agent"
             );
+            assert!(
+                !predicate.contains("!Sessions"),
+                "{action} must not depend on the removed transient menu context"
+            );
             if action != "AgentSessions" {
                 assert!(
-                    predicate.contains("!Sessions"),
-                    "{action} must not fire while the session switcher is open"
+                    predicate.contains("!SessionPanel"),
+                    "{action} must not fire while the session panel has focus"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn session_panel_keys_are_scoped_to_the_focused_panel() {
+        for (action, key) in [
+            ("AgentSessionPrev", "up"),
+            ("AgentSessionNext", "down"),
+            ("AgentSessionFirst", "home"),
+            ("AgentSessionLast", "end"),
+            ("AgentSessionPageUp", "pageup"),
+            ("AgentSessionPageDown", "pagedown"),
+            ("AgentSessionOpen", "enter"),
+        ] {
+            let matches: Vec<_> = bindings()
+                .into_iter()
+                .filter(|binding| {
+                    binding.action().name().ends_with(action)
+                        && binding
+                            .keystrokes()
+                            .iter()
+                            .any(|stroke| stroke.key() == key)
+                })
+                .collect();
+            assert_eq!(matches.len(), 1, "{action} must have one binding");
+            assert!(
+                matches[0].predicate().is_some_and(|predicate| {
+                    let predicate = predicate.to_string();
+                    predicate.contains("SessionPanel") && predicate.contains("Agent")
+                }),
+                "{action} must only fire while the session panel has focus"
+            );
         }
     }
 

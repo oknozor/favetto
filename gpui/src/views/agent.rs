@@ -9,19 +9,24 @@
 use std::path::PathBuf;
 
 use gpui::{
-    div, prelude::*, px, AnyElement, Context, Div, Entity, FocusHandle, Hsla, IntoElement, Render,
-    Stateful, Window,
+    div, prelude::*, px, AnyElement, Context, Div, Entity, FocusHandle, Hsla, IntoElement,
+    MouseButton, Render, ScrollHandle, Stateful, Window,
 };
 
+use crate::actions::{
+    AgentSessionFirst, AgentSessionLast, AgentSessionNext, AgentSessionOpen, AgentSessionPageDown,
+    AgentSessionPageUp, AgentSessionPrev,
+};
 use crate::components;
 use crate::detail;
-use crate::layout::{container_query, LayoutMode};
+use crate::layout::{clamp_session_panel_width, container_query, LayoutMode};
+use crate::resize::{ResizeDrag, ResizePreview, ResizeStart};
 use crate::routes::Route;
-use crate::session_menu::{SessionMenuRow, SessionMenuState};
+use crate::session_menu::{self, SessionMenuRow, SessionMenuState};
 use crate::state::ClientState;
 use crate::text_element::state_text_element;
 use crate::text_input::TextTarget;
-use crate::theme::Theme;
+use crate::theme::{Theme, RESIZE_HANDLE, SESSION_PANEL_WIDTH, SIDEBAR_WIDTH};
 use crate::views::conversation::ConversationPanel;
 
 /// The Agent surface view.
@@ -33,6 +38,12 @@ pub struct AgentView {
     sessions_focus: FocusHandle,
     interrupt_focus: FocusHandle,
     close_focus: FocusHandle,
+    session_panel_focus: FocusHandle,
+    session_refresh_focus: FocusHandle,
+    session_row_focuses: components::FocusRegistry,
+    session_scroll: ScrollHandle,
+    session_width: f32,
+    session_resize: Option<ResizeStart>,
 }
 
 impl AgentView {
@@ -47,7 +58,49 @@ impl AgentView {
             sessions_focus: cx.focus_handle().tab_index(44).tab_stop(true),
             interrupt_focus: cx.focus_handle().tab_index(42).tab_stop(true),
             close_focus: cx.focus_handle().tab_index(43).tab_stop(true),
+            session_panel_focus: cx.focus_handle().tab_index(45).tab_stop(true),
+            session_refresh_focus: cx.focus_handle().tab_index(46).tab_stop(true),
+            session_row_focuses: components::FocusRegistry::default(),
+            session_scroll: ScrollHandle::new(),
+            session_width: SESSION_PANEL_WIDTH,
+            session_resize: None,
         }
+    }
+
+    /// Close the narrow drawer and return the keyboard to its toggle.
+    pub fn dismiss_session_drawer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.state
+            .update(cx, |state, _cx| state.close_agent_sessions_menu());
+        window.focus(&self.sessions_focus);
+        cx.notify();
+    }
+
+    fn move_session_selection(&self, delta: isize, cx: &mut Context<Self>) {
+        self.state.update(cx, |state, cx| {
+            state.move_agent_session_selection(delta);
+            cx.notify();
+        });
+    }
+
+    fn jump_session_selection(&self, end: bool, cx: &mut Context<Self>) {
+        self.state.update(cx, |state, cx| {
+            state.jump_agent_session_selection(end);
+            cx.notify();
+        });
+    }
+
+    fn open_session(&self, cx: &mut Context<Self>) {
+        self.state.update(cx, |state, cx| {
+            state.open_highlighted_agent_session(cx);
+            cx.notify();
+        });
+    }
+
+    fn reload_history(&self, cx: &mut Context<Self>) {
+        self.state.update(cx, |state, cx| {
+            state.reload_agent_history();
+            cx.notify();
+        });
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -55,7 +108,7 @@ impl AgentView {
         &self,
         theme: &Theme,
         id: &'static str,
-        label: &'static str,
+        label: String,
         danger: bool,
         enabled: bool,
         spinning: bool,
@@ -149,7 +202,8 @@ impl AgentView {
                     "Interrupting…"
                 } else {
                     "Interrupt turn"
-                },
+                }
+                .to_string(),
                 false,
                 !busy,
                 cancel_pending,
@@ -166,7 +220,7 @@ impl AgentView {
             self.button(
                 theme,
                 "agent-close",
-                if data.closing { "Closing…" } else { "Close" },
+                if data.closing { "Closing…" } else { "Close" }.to_string(),
                 true,
                 !busy,
                 data.closing,
@@ -186,7 +240,8 @@ impl AgentView {
                 "New session"
             } else {
                 "Start session"
-            },
+            }
+            .to_string(),
             false,
             !busy,
             false,
@@ -206,9 +261,11 @@ impl AgentView {
             theme,
             "agent-sessions",
             if data.switching {
-                "Switching…"
+                "Switching…".to_string()
+            } else if data.sessions_visible {
+                "Sessions · shown".to_string()
             } else {
-                "Sessions"
+                "Sessions".to_string()
             },
             false,
             !busy,
@@ -357,127 +414,190 @@ impl AgentView {
             })
     }
 
-    fn session_menu(
+    fn session_row(
         &self,
         theme: &Theme,
-        rows: &[SessionMenuRow],
+        index: usize,
+        row: &SessionMenuRow,
         highlighted: usize,
-        loading: bool,
-        error: Option<&str>,
         cx: &mut Context<Self>,
-    ) -> Div {
+    ) -> Stateful<Div> {
+        let selectable = row.selectable();
+        let selected = index == highlighted && selectable;
+        let current = row.current;
+        let color = match row.state {
+            SessionMenuState::Active => theme.colors.success,
+            SessionMenuState::Loading => theme.colors.warning,
+            SessionMenuState::Ended => theme.colors.muted,
+            SessionMenuState::Failed | SessionMenuState::Unsupported => theme.colors.danger,
+        };
+        let id = row.id.clone();
+        let focus = self.session_row_focuses.handle(index as u64, cx);
+        let mut entry = div()
+            .id(("agent-session-row", index))
+            .flex()
+            .flex_col()
+            .gap(px(1.0))
+            .px(px(theme.spacing.s3))
+            .py(px(theme.spacing.s2))
+            .border_1()
+            .border_l_2()
+            .border_color(if selected {
+                theme.colors.accent
+            } else if current {
+                theme.colors.success
+            } else {
+                theme.colors.border
+            })
+            .bg(if selected {
+                Hsla::from(theme.colors.accent).opacity(0.12)
+            } else {
+                Hsla::from(theme.colors.bg).opacity(0.0)
+            })
+            .track_focus(&focus)
+            .focus(components::focus_ring(theme))
+            .when(selectable, |row| {
+                row.cursor_pointer()
+                    .hover(|style| style.bg(Hsla::from(theme.colors.bg).opacity(0.9)))
+            })
+            .when(!selectable, |row| row.opacity(0.72))
+            .on_click(cx.listener(move |this, _event, _window, cx| {
+                this.state.update(cx, |state, cx| {
+                    state.choose_agent_session(&id, cx);
+                    cx.notify();
+                });
+            }))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(theme.spacing.s2))
+                    .min_w_0()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(theme.font.sm))
+                            .text_color(theme.colors.text)
+                            .child(row.display_title()),
+                    )
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .px(px(theme.spacing.s1))
+                            .py(px(1.0))
+                            .rounded(px(theme.radii.r4))
+                            .border_1()
+                            .border_color(Hsla::from(color).opacity(0.45))
+                            .bg(Hsla::from(color).opacity(0.10))
+                            .text_size(px(theme.font.xs))
+                            .text_color(color)
+                            .child(row.state_label()),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_x(px(theme.spacing.s2))
+                    .text_size(px(theme.font.xs))
+                    .text_color(theme.colors.muted)
+                    .child(row.agent.clone())
+                    .when_some(row.location_label(), |meta, cwd| meta.child(cwd))
+                    .when_some(row.task.clone(), |meta, task| {
+                        meta.child(format!("task · {task}"))
+                    })
+                    .when_some(row.updated_label(), |meta, updated| meta.child(updated)),
+            );
+        if !selectable && !current {
+            if let Some(reason) = row.blocked_reason() {
+                entry = entry.child(
+                    div()
+                        .text_size(px(theme.font.xs))
+                        .text_color(theme.colors.danger)
+                        .child(reason),
+                );
+            }
+        }
+        entry
+    }
+
+    fn session_panel(
+        &self,
+        theme: &Theme,
+        data: SessionPanelData<'_>,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let refresh = self.button(
+            theme,
+            "agent-session-refresh",
+            "Refresh".to_string(),
+            false,
+            true,
+            data.loading,
+            &self.session_refresh_focus,
+            cx.listener(|this, _event, _window, cx| this.reload_history(cx)),
+        );
+        let close = data.narrow.then(|| {
+            div()
+                .id("agent-session-drawer-close")
+                .flex_shrink_0()
+                .px(px(theme.spacing.s2))
+                .py(px(2.0))
+                .rounded(px(theme.radii.r4))
+                .text_size(px(theme.font.sm))
+                .text_color(theme.colors.muted)
+                .cursor_pointer()
+                .hover(|style| style.text_color(theme.colors.text))
+                .child("×")
+                .on_click(cx.listener(|this, _event, window, cx| {
+                    this.dismiss_session_drawer(window, cx);
+                }))
+        });
+
         let mut list = div()
             .id("agent-session-list")
             .flex()
             .flex_col()
-            .gap(px(1.0))
-            .max_h(px(280.0))
-            .overflow_y_scroll();
-        if rows.is_empty() {
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .track_scroll(&self.session_scroll)
+            .py(px(theme.spacing.s1));
+        if data.rows.is_empty() {
             list = list.child(
                 div()
                     .px(px(theme.spacing.s3))
                     .py(px(theme.spacing.s2))
                     .text_size(px(theme.font.xs))
                     .text_color(theme.colors.muted)
-                    .child(if loading {
-                        "Loading sessions…"
+                    .child(if data.loading {
+                        "Refreshing history…"
                     } else {
                         "No live or recorded agent sessions yet."
                     }),
             );
         }
-        for (index, row) in rows.iter().enumerate() {
-            let selectable = row.selectable();
-            let selected = index == highlighted && selectable;
-            let current = row.current;
-            let color = match row.state {
-                SessionMenuState::Active => theme.colors.success,
-                SessionMenuState::Loading => theme.colors.warning,
-                SessionMenuState::Ended => theme.colors.muted,
-                SessionMenuState::Failed | SessionMenuState::Unsupported => theme.colors.danger,
-            };
-            let id = row.id.clone();
-            let mut entry = div()
-                .id(("agent-session-row", index))
-                .flex()
-                .flex_col()
-                .gap(px(1.0))
-                .px(px(theme.spacing.s3))
-                .py(px(theme.spacing.s2))
-                .border_l_2()
-                .border_color(if selected {
-                    theme.colors.accent
-                } else if current {
-                    theme.colors.success
-                } else {
-                    theme.colors.border
-                })
-                .bg(if selected {
-                    Hsla::from(theme.colors.accent).opacity(0.12)
-                } else {
-                    Hsla::from(theme.colors.bg).opacity(0.0)
-                })
-                .when(selectable, |row| {
-                    row.cursor_pointer()
-                        .hover(|style| style.bg(Hsla::from(theme.colors.bg).opacity(0.9)))
-                })
-                .when(!selectable, |row| row.opacity(0.72))
-                .on_click(cx.listener(move |this, _event, _window, cx| {
-                    this.state.update(cx, |state, cx| {
-                        state.choose_agent_session(&id, cx);
-                        cx.notify();
-                    });
-                }))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(theme.spacing.s2))
-                        .min_w_0()
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .text_size(px(theme.font.sm))
-                                .text_color(theme.colors.text)
-                                .child(row.display_title()),
-                        )
-                        .child(
-                            div()
-                                .flex_shrink_0()
-                                .text_size(px(theme.font.xs))
-                                .text_color(color)
-                                .child(row.state_label()),
-                        ),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .gap_x(px(theme.spacing.s2))
-                        .text_size(px(theme.font.xs))
-                        .text_color(theme.colors.muted)
-                        .child(row.agent.clone())
-                        .when_some(row.location_label(), |meta, cwd| meta.child(cwd))
-                        .when_some(row.task.clone(), |meta, task| {
-                            meta.child(format!("task · {task}"))
-                        }),
-                );
-            if !selectable && !current {
-                if let Some(reason) = row.blocked_reason() {
-                    entry = entry.child(
-                        div()
-                            .text_size(px(theme.font.xs))
-                            .text_color(theme.colors.danger)
-                            .child(reason),
-                    );
-                }
+        for group in session_menu::groups(data.rows) {
+            list = list.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(theme.spacing.s2))
+                    .px(px(theme.spacing.s3))
+                    .pt(px(theme.spacing.s2))
+                    .pb(px(theme.spacing.s1))
+                    .text_size(px(theme.font.xs))
+                    .text_color(theme.colors.muted)
+                    .child(components::section_label(theme, group.section.label()))
+                    .child(group.len().to_string()),
+            );
+            for (index, row) in group.rows {
+                list = list.child(self.session_row(theme, index, row, data.highlighted, cx));
             }
-            list = list.child(entry);
         }
-        if loading && !rows.is_empty() {
+        if data.loading && !data.rows.is_empty() {
             list = list.child(
                 div()
                     .px(px(theme.spacing.s3))
@@ -487,23 +607,76 @@ impl AgentView {
                     .child("Refreshing history…"),
             );
         }
-        if let Some(error) = error {
+        if let Some(error) = data.error {
             list = list.child(
                 div()
+                    .flex()
+                    .items_center()
+                    .gap(px(theme.spacing.s2))
                     .px(px(theme.spacing.s3))
                     .py(px(theme.spacing.s1))
                     .text_size(px(theme.font.xs))
                     .text_color(theme.colors.danger)
-                    .child(error.to_string()),
+                    .child(error.to_string())
+                    .child(
+                        div()
+                            .id("agent-session-retry")
+                            .flex_shrink_0()
+                            .px(px(theme.spacing.s1))
+                            .rounded(px(theme.radii.r4))
+                            .border_1()
+                            .border_color(Hsla::from(theme.colors.danger).opacity(0.45))
+                            .cursor_pointer()
+                            .child("Retry")
+                            .on_click(cx.listener(|this, _event, _window, cx| {
+                                this.reload_history(cx);
+                            })),
+                    ),
             );
         }
 
-        div()
+        let mut panel = div()
+            .id("agent-session-panel")
+            .key_context("SessionPanel")
+            .track_focus(&self.session_panel_focus)
+            .focus(components::focus_ring(theme))
+            .relative()
             .flex()
             .flex_col()
-            .border_b_1()
+            .h_full()
+            .w(px(data.width))
+            .flex_shrink_0()
+            .border_r_1()
             .border_color(theme.colors.border)
             .bg(theme.colors.surface)
+            .on_action(cx.listener(|this, _: &AgentSessionPrev, _window, cx| {
+                this.move_session_selection(-1, cx);
+                cx.stop_propagation();
+            }))
+            .on_action(cx.listener(|this, _: &AgentSessionNext, _window, cx| {
+                this.move_session_selection(1, cx);
+                cx.stop_propagation();
+            }))
+            .on_action(cx.listener(|this, _: &AgentSessionFirst, _window, cx| {
+                this.jump_session_selection(false, cx);
+                cx.stop_propagation();
+            }))
+            .on_action(cx.listener(|this, _: &AgentSessionLast, _window, cx| {
+                this.jump_session_selection(true, cx);
+                cx.stop_propagation();
+            }))
+            .on_action(cx.listener(|this, _: &AgentSessionPageUp, _window, cx| {
+                this.move_session_selection(-5, cx);
+                cx.stop_propagation();
+            }))
+            .on_action(cx.listener(|this, _: &AgentSessionPageDown, _window, cx| {
+                this.move_session_selection(5, cx);
+                cx.stop_propagation();
+            }))
+            .on_action(cx.listener(|this, _: &AgentSessionOpen, _window, cx| {
+                this.open_session(cx);
+                cx.stop_propagation();
+            }))
             .child(
                 div()
                     .flex()
@@ -511,16 +684,80 @@ impl AgentView {
                     .gap(px(theme.spacing.s2))
                     .px(px(theme.spacing.s3))
                     .py(px(theme.spacing.s2))
+                    .border_b_1()
+                    .border_color(theme.colors.border)
                     .child(components::section_label(theme, "SESSIONS"))
                     .child(div().flex_1())
-                    .child(
-                        div()
-                            .text_size(px(theme.font.xs))
-                            .text_color(theme.colors.muted)
-                            .child("↑↓ select · ↵ open · esc close"),
-                    ),
+                    .when_some(close, |header, close| header.child(close))
+                    .child(refresh),
             )
-            .child(list)
+            .child(
+                div()
+                    .px(px(theme.spacing.s3))
+                    .py(px(theme.spacing.s1))
+                    .text_size(px(theme.font.xs))
+                    .text_color(theme.colors.muted)
+                    .child("↑↓ select · home/end · ↵ open"),
+            )
+            .child(list);
+        if !data.narrow {
+            panel = panel.child(self.session_resize_handle(cx));
+        }
+        panel
+    }
+
+    /// The invisible 8 px hit area on the left-docked panel's right border.
+    fn session_resize_handle(&self, cx: &mut Context<Self>) -> AnyElement {
+        div()
+            .id("agent-session-resize")
+            .absolute()
+            .right(px(-(RESIZE_HANDLE / 2.0)))
+            .top_0()
+            .h_full()
+            .w(px(RESIZE_HANDLE))
+            .cursor_col_resize()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, event: &gpui::MouseDownEvent, _window, _cx| {
+                    this.session_resize = Some(ResizeStart::new(
+                        f32::from(event.position.x),
+                        this.session_width,
+                    ));
+                }),
+            )
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _event, _window, _cx| {
+                    this.session_resize = None;
+                }),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _event, _window, _cx| {
+                    this.session_resize = None;
+                }),
+            )
+            .on_drag(ResizeDrag, |_drag, _offset, _window, cx| {
+                cx.new(|_| ResizePreview)
+            })
+            .on_drag_move::<ResizeDrag>(cx.listener(
+                |this, event: &gpui::DragMoveEvent<ResizeDrag>, window, cx| {
+                    let Some(start) = this.session_resize else {
+                        return;
+                    };
+                    let pointer_x = f32::from(event.event.position.x);
+                    let available_width = f32::from(window.viewport_size().width) - SIDEBAR_WIDTH;
+                    let width = clamp_session_panel_width(
+                        start.requested_width_left_docked(pointer_x),
+                        available_width,
+                    );
+                    if width != this.session_width {
+                        this.session_width = width;
+                        cx.notify();
+                    }
+                },
+            ))
+            .into_any_element()
     }
 
     fn start_form(&self, theme: &Theme, data: StartFormData<'_>, cx: &mut Context<Self>) -> Div {
@@ -680,9 +917,20 @@ struct HeaderData<'a> {
     starting: bool,
     closing: bool,
     switching: bool,
+    sessions_visible: bool,
     start_error: Option<&'a str>,
     close_error: Option<&'a str>,
     switch_error: Option<&'a str>,
+}
+
+/// The session panel's content and layout variant.
+struct SessionPanelData<'a> {
+    rows: &'a [SessionMenuRow],
+    highlighted: usize,
+    loading: bool,
+    error: Option<&'a str>,
+    narrow: bool,
+    width: f32,
 }
 
 /// The pre-start form's data.
@@ -718,8 +966,18 @@ fn meta(theme: &Theme, label: &str, value: &str) -> Div {
 
 impl Render for AgentView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let viewport_width = f32::from(window.viewport_size().width);
         let theme = self.state.read(cx).theme(window.appearance());
         let narrow = container_query(window.viewport_size().width) == LayoutMode::Narrow;
+        // The first Agent render opens a wide dock but leaves a narrow drawer
+        // closed; the toggle's choice survives later route changes.
+        self.state.update(cx, |state, _cx| {
+            state.initialize_agent_session_panel(!narrow)
+        });
+        if !narrow {
+            self.session_width =
+                clamp_session_panel_width(self.session_width, viewport_width - SIDEBAR_WIDTH);
+        }
         let repo_path = self.state.read(cx).active_repo_path();
         let repo = self.state.read(cx).active_repo().map(str::to_string);
         let (
@@ -767,16 +1025,6 @@ impl Render for AgentView {
                 menu.history_error.clone(),
             )
         };
-        let menu = menu_open.then(|| {
-            self.session_menu(
-                theme,
-                &menu_rows,
-                menu_highlighted,
-                menu_loading,
-                menu_error.as_deref(),
-                cx,
-            )
-        });
         let _ = self.state.read(cx).agent_model_input();
         let has_session = session_id.is_some();
         let header_repo = if has_session {
@@ -784,42 +1032,6 @@ impl Render for AgentView {
         } else {
             repo.as_deref()
         };
-
-        if repo_path.is_none() && !has_session {
-            return div()
-                .size_full()
-                .flex()
-                .flex_col()
-                .bg(theme.colors.surface)
-                .child(self.header(
-                    theme,
-                    HeaderData {
-                        repo: header_repo,
-                        agent: chosen.as_deref(),
-                        cwd: cwd.as_ref(),
-                        session_id: session_id.as_deref(),
-                        session: session.as_ref(),
-                        exit: exit.as_ref(),
-                        starting,
-                        closing,
-                        switching,
-                        start_error: start_error.as_deref(),
-                        close_error: close_error.as_deref(),
-                        switch_error: switch_error.as_deref(),
-                    },
-                    narrow,
-                    cx,
-                ))
-                .when_some(menu, |surface, menu| surface.child(menu))
-                .child(components::empty_state(
-                    theme,
-                    "✦",
-                    "AGENT",
-                    "Select a repository",
-                    "The Agent panel starts a free-standing ACP session in the active repository's main checkout. Choose a repository in the top bar first; the daemon cwd and task worktrees are never used.",
-                    "Switch repository",
-                ));
-        }
 
         let header = self.header(
             theme,
@@ -836,6 +1048,7 @@ impl Render for AgentView {
                 starting,
                 closing,
                 switching,
+                sessions_visible: menu_open,
                 start_error: start_error.as_deref(),
                 close_error: close_error.as_deref(),
                 switch_error: switch_error.as_deref(),
@@ -843,9 +1056,10 @@ impl Render for AgentView {
             narrow,
             cx,
         );
+
         let session_ended =
             exit.is_some() || session.as_ref().is_some_and(|session| !session.running);
-        let start_form = (!has_session || session_ended).then(|| {
+        let start_form = (repo_path.is_some() && (!has_session || session_ended)).then(|| {
             self.start_form(
                 theme,
                 StartFormData {
@@ -859,8 +1073,20 @@ impl Render for AgentView {
             )
         });
 
-        let empty = if starting {
-            Some(components::animated_empty_state(
+        let main_body: AnyElement = if repo_path.is_none() && !has_session {
+            components::empty_state(
+                theme,
+                "✦",
+                "AGENT",
+                "Select a repository",
+                "The Agent panel starts a free-standing ACP session in the active repository's main checkout. Choose a repository in the top bar first; the daemon cwd and task worktrees are never used.",
+                "Switch repository",
+            )
+            .into_any_element()
+        } else if has_session {
+            self.conversation.clone().into_any_element()
+        } else if starting {
+            components::animated_empty_state(
                 theme,
                 "◐",
                 true,
@@ -868,15 +1094,8 @@ impl Render for AgentView {
                 "Starting the session…",
                 "The daemon is opening the agent in the active repository's main checkout.",
                 "Waiting for the agent",
-            ))
-        } else {
-            None
-        };
-
-        let body: AnyElement = if has_session {
-            self.conversation.clone().into_any_element()
-        } else if let Some(empty) = empty {
-            empty.into_any_element()
+            )
+            .into_any_element()
         } else {
             components::empty_state(
                 theme,
@@ -889,14 +1108,78 @@ impl Render for AgentView {
             .into_any_element()
         };
 
+        let main = div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .when_some(start_form, |main, form| main.child(form))
+            .child(div().flex().flex_col().flex_1().min_h_0().child(main_body));
+
+        let panel_width = if narrow {
+            (viewport_width * 0.82).min(SESSION_PANEL_WIDTH)
+        } else {
+            self.session_width
+        };
+        let panel = menu_open.then(|| {
+            self.session_panel(
+                theme,
+                SessionPanelData {
+                    rows: &menu_rows,
+                    highlighted: menu_highlighted,
+                    loading: menu_loading,
+                    error: menu_error.as_deref(),
+                    narrow,
+                    width: panel_width,
+                },
+                cx,
+            )
+        });
+
+        let content = if narrow {
+            let mut stack = div()
+                .relative()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_h_0()
+                .child(main);
+            if let Some(panel) = panel {
+                stack = stack.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .flex()
+                        .child(
+                            div()
+                                .id("agent-session-backdrop")
+                                .absolute()
+                                .inset_0()
+                                .bg(Hsla::from(theme.colors.bg).opacity(0.55))
+                                .on_click(cx.listener(|this, _event, window, cx| {
+                                    this.dismiss_session_drawer(window, cx);
+                                })),
+                        )
+                        .child(panel),
+                );
+            }
+            stack
+        } else {
+            div()
+                .flex()
+                .flex_1()
+                .min_h_0()
+                .when_some(panel, |row, panel| row.child(panel))
+                .child(main)
+        };
+
         div()
             .size_full()
             .flex()
             .flex_col()
             .bg(theme.colors.surface)
             .child(header)
-            .when_some(menu, |surface, menu| surface.child(menu))
-            .when_some(start_form, |surface, form| surface.child(form))
-            .child(div().flex_1().min_h_0().flex().flex_col().child(body))
+            .child(content)
     }
 }

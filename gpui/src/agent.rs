@@ -63,7 +63,7 @@ pub struct StandaloneAgent {
     pub close_error: Option<String>,
     /// The exit push for the active session, which leaves the composer disabled.
     pub exit: Option<AgentExitPush>,
-    /// The on-demand live + history session switcher.
+    /// The on-demand live + history session panel.
     pub session_menu: SessionMenu,
     /// The explicit switch target whose attach/load reply is in flight.
     pub pending_switch: Option<String>,
@@ -220,7 +220,6 @@ impl StandaloneAgent {
         self.close_error = None;
         self.model_focused = false;
         self.exit = None;
-        self.session_menu.close();
         self.pending_switch = None;
         self.switch_error = None;
         self.restore = None;
@@ -279,7 +278,6 @@ impl StandaloneAgent {
         self.close_error = None;
         self.model_focused = false;
         self.exit = None;
-        self.session_menu.close();
         self.pending_switch = None;
         self.switch_error = None;
         self.restore = restore;
@@ -341,7 +339,6 @@ impl StandaloneAgent {
         self.pending_switch = None;
         self.switch_error = None;
         self.restore = None;
-        self.session_menu.close();
     }
 }
 
@@ -519,7 +516,7 @@ mod tests {
     }
 
     #[test]
-    fn adopting_a_new_start_resets_stale_routing_and_the_menu() {
+    fn adopting_a_new_start_resets_stale_routing_but_keeps_the_panel_open() {
         let mut agent = StandaloneAgent::default();
         agent.adopt(attached("old"));
         agent.conversation.push_event(event(1, "old", "stale"));
@@ -532,9 +529,22 @@ mod tests {
         assert_eq!(agent.conversation.events_session, None);
         assert!(agent.conversation.events.is_empty());
         assert!(agent.pending_switch.is_none());
-        assert!(!agent.session_menu.is_open());
+        assert!(agent.session_menu.is_open());
         assert!(agent.switch_error.is_none());
         assert!(agent.restore.is_none());
+    }
+
+    #[test]
+    fn switching_and_clearing_keep_the_session_panel_visible() {
+        let mut agent = StandaloneAgent::default();
+        agent.session_menu.open();
+        agent.switch_to(attached("past"));
+        assert!(agent.session_menu.is_open());
+        agent.clear();
+        assert!(
+            agent.session_menu.is_open(),
+            "only an explicit toggle or drawer dismissal hides the panel"
+        );
     }
 
     #[test]

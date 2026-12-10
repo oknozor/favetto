@@ -245,7 +245,7 @@ pub enum Update {
     AgentStartFinished {
         result: Result<Box<AgentAttachResult>, ClientError>,
     },
-    /// `agents.history` completed for the Agent panel's session switcher.
+    /// `agents.history` completed for the Agent panel's session panel.
     AgentHistoryLoaded {
         result: Result<AgentsHistoryResult, ClientError>,
     },
@@ -1146,11 +1146,11 @@ fn spawn_close_agent(client: Arc<RpcClient>, updates: Sender<Update>, session_id
     });
 }
 
-/// How many durable history rows the session switcher reads. The daemon caps
+/// How many durable history rows the session panel reads. The daemon caps
 /// the value at 500; 100 keeps a normal history visible in one round trip.
 pub const AGENT_HISTORY_LIMIT: u64 = 100;
 
-/// Spawn one `agents.history` read for the Agent panel's session switcher.
+/// Spawn one `agents.history` read for the Agent panel's session panel.
 fn spawn_agent_history(client: Arc<RpcClient>, updates: Sender<Update>) {
     tokio::spawn(async move {
         let result = client

@@ -398,9 +398,10 @@ impl RootView {
                 cx.notify();
             }),
             Route::Agent => self.state.update(cx, |state, cx| {
-                if state.agent_sessions_menu_open() {
-                    state.move_agent_session_selection(delta);
-                } else if state.standalone_agent().session_id.is_none() {
+                // The session panel owns arrows only while it has focus; its
+                // own key context handles that. Otherwise the unfocused list
+                // keys keep the agent picker usable before a start.
+                if state.standalone_agent().session_id.is_none() {
                     state.cycle_standalone_agent(delta);
                 }
                 cx.notify();
@@ -496,9 +497,9 @@ impl RootView {
                 cx.notify();
             }),
             Route::Agent => self.state.update(cx, |state, cx| {
-                if state.agent_sessions_menu_open() {
-                    state.open_highlighted_agent_session(cx);
-                } else {
+                // Enter on the panel is scoped to its focused rows; with the
+                // shell focused the key still starts a session, as before.
+                if state.standalone_agent().session_id.is_none() {
                     state.start_standalone_agent(cx);
                 }
                 cx.notify();
@@ -2642,7 +2643,6 @@ impl Render for RootView {
             settings_typing,
             detail_prompt_active,
             detail_elicitation_active,
-            agent_sessions_open,
         ) = {
             let state = self.state.read(cx);
             (
@@ -2660,7 +2660,6 @@ impl Render for RootView {
                 state.settings().is_editing_text(),
                 state.detail_prompt_active(),
                 state.detail_elicitation().is_some(),
-                state.agent_sessions_menu_open(),
             )
         };
         let mut key_context = String::from("Root");
@@ -2675,9 +2674,6 @@ impl Render for RootView {
             }
         } else if route == Route::Agent {
             key_context.push_str(" Agent");
-            if agent_sessions_open {
-                key_context.push_str(" Sessions");
-            }
             if detail_prompt_active {
                 key_context.push_str(" Search");
             }
@@ -2772,11 +2768,11 @@ impl Render for RootView {
                 window.focus_prev();
                 cx.notify();
             }))
-            .on_action(cx.listener(|this, _: &CloseOverlay, window, cx| {
-                if this.state.read(cx).agent_sessions_menu_open() {
-                    this.state.update(cx, |state, _cx| {
-                        state.close_agent_sessions_menu();
-                    });
+            .on_action(cx.listener(move |this, _: &CloseOverlay, window, cx| {
+                if mode == LayoutMode::Narrow && this.state.read(cx).agent_sessions_menu_open() {
+                    this.views
+                        .agent
+                        .update(cx, |view, cx| view.dismiss_session_drawer(window, cx));
                     cx.stop_propagation();
                     return;
                 }

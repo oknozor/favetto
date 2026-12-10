@@ -9,7 +9,8 @@
 use gpui::{px, Pixels};
 
 use crate::theme::{
-    CATALOG_PREVIEW_MIN_WIDTH, DETAIL_MIN_WIDTH, NARROW_BREAKPOINT, PANE_MIN_GAP, SIDEBAR_WIDTH,
+    CATALOG_PREVIEW_MIN_WIDTH, CONVERSATION_MIN_WIDTH, DETAIL_MIN_WIDTH, NARROW_BREAKPOINT,
+    PANE_MIN_GAP, SESSION_PANEL_MIN_WIDTH, SIDEBAR_WIDTH,
 };
 
 /// Which layout the current width calls for.
@@ -55,6 +56,18 @@ pub fn clamp_detail_width(desired: f32, viewport_width: f32) -> f32 {
 pub fn clamp_catalog_preview_width(desired: f32, available_width: f32) -> f32 {
     let max = (available_width - PANE_MIN_GAP).max(CATALOG_PREVIEW_MIN_WIDTH);
     desired.clamp(CATALOG_PREVIEW_MIN_WIDTH, max)
+}
+
+/// Clamp the left-docked Agent session panel to the content region.
+///
+/// `available_width` excludes the navigation rail, so the panel can never cover
+/// it. The upper bound leaves [`CONVERSATION_MIN_WIDTH`] plus the grab gap for
+/// the conversation; a narrow window keeps the panel's minimum and switches to
+/// the overlay layout instead of squeezing the conversation below that floor.
+pub fn clamp_session_panel_width(desired: f32, available_width: f32) -> f32 {
+    let max =
+        (available_width - CONVERSATION_MIN_WIDTH - PANE_MIN_GAP).max(SESSION_PANEL_MIN_WIDTH);
+    desired.clamp(SESSION_PANEL_MIN_WIDTH, max)
 }
 
 /// The widest the shortcut sheet grows on a large window.
@@ -199,6 +212,37 @@ mod tests {
         assert_eq!(
             clamp_catalog_preview_width(10_000.0, 400.0 - SIDEBAR_WIDTH),
             CATALOG_PREVIEW_MIN_WIDTH
+        );
+    }
+
+    #[test]
+    fn session_panel_width_clamps_to_the_conversation_floor_and_the_grab_gap() {
+        use crate::theme::{RESIZE_HANDLE, SESSION_PANEL_WIDTH};
+
+        // The default survives at the narrow breakpoint's content width.
+        let at_breakpoint = NARROW_BREAKPOINT - SIDEBAR_WIDTH;
+        assert_eq!(
+            clamp_session_panel_width(SESSION_PANEL_WIDTH, at_breakpoint),
+            SESSION_PANEL_WIDTH
+        );
+
+        // The lower token bound wins for a too-small request.
+        assert_eq!(
+            clamp_session_panel_width(1.0, at_breakpoint),
+            SESSION_PANEL_MIN_WIDTH
+        );
+
+        // A wide viewport still reserves the conversation floor and grab gap.
+        let available = 1920.0 - SIDEBAR_WIDTH;
+        let expanded = clamp_session_panel_width(10_000.0, available);
+        assert_eq!(expanded, available - CONVERSATION_MIN_WIDTH - PANE_MIN_GAP);
+        assert_eq!(available - expanded - CONVERSATION_MIN_WIDTH, PANE_MIN_GAP);
+        assert!(available - expanded >= CONVERSATION_MIN_WIDTH + RESIZE_HANDLE);
+
+        // A tiny viewport cannot squeeze the panel below its minimum.
+        assert_eq!(
+            clamp_session_panel_width(10_000.0, 400.0),
+            SESSION_PANEL_MIN_WIDTH
         );
     }
 

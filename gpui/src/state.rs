@@ -652,6 +652,7 @@ impl ClientState {
                             self.standalone.conversation.turn_pending = false;
                         }
                         self.refresh_snapshot();
+                        self.reload_agent_history();
                     }
                     Push::UnsupportedAgentEvent { .. } => {}
                     Push::Unknown(_) => {}
@@ -839,6 +840,7 @@ impl ClientState {
                     let session = self.active_agent_session().cloned();
                     self.standalone.sync_status(session.as_ref());
                     self.refresh_snapshot();
+                    self.reload_agent_history();
                     self.show_toast(
                         ToastKind::Success,
                         "Started a free-standing agent session.".to_string(),
@@ -891,6 +893,7 @@ impl ClientState {
                     }
                 }
                 self.refresh_snapshot();
+                self.reload_agent_history();
             }
             Update::TaskLoaded { task } => {
                 if let Some(detail) = self.detail.as_mut() {
@@ -3300,7 +3303,7 @@ impl ClientState {
         &self.standalone
     }
 
-    /// The Agent panel's session switcher state.
+    /// The Agent panel's session panel state.
     pub fn agent_session_menu(&self) -> &SessionMenu {
         &self.standalone.session_menu
     }
@@ -3315,48 +3318,79 @@ impl ClientState {
         )
     }
 
-    /// Open or close the session switcher and refresh its history.
+    /// Open or close the session panel. Opening refreshes its history; the
+    /// passed through `r` action refreshes it again while it stays visible.
     pub fn toggle_agent_sessions_menu(&mut self, cx: &mut Context<Self>) {
         if self.standalone.session_menu.is_open() {
             self.close_agent_sessions_menu();
+            cx.notify();
             return;
         }
+        self.open_agent_sessions_panel(cx);
+    }
+
+    /// Show the session panel without taking focus from the composer.
+    pub fn open_agent_sessions_panel(&mut self, cx: &mut Context<Self>) {
         if self.standalone.starting || self.standalone.closing {
             return;
         }
-        if let Some(conversation) = self.active_conversation_mut() {
-            conversation.prompt_focused = false;
-            conversation.prompt_selected = None;
-        }
-        self.standalone.model_focused = false;
         self.standalone.switch_error = None;
         self.standalone.session_menu.open();
         let rows = self.agent_session_rows();
         self.standalone.session_menu.ensure_highlight(&rows);
+        self.reload_agent_history();
+        cx.notify();
+    }
+
+    /// Apply the first layout's wide/narrow default. Returns whether the panel
+    /// opened, in which case its first history read is already in flight.
+    pub fn initialize_agent_session_panel(&mut self, wide: bool) {
+        if self.standalone.session_menu.apply_layout_default(wide) {
+            self.reload_agent_history();
+        }
+    }
+
+    /// Close the session panel without changing the conversation.
+    pub fn close_agent_sessions_menu(&mut self) {
+        self.standalone.session_menu.close();
+    }
+
+    /// Read `agents.history` again, keeping the visible rows and selection.
+    pub fn reload_agent_history(&mut self) {
+        if !self.standalone.session_menu.is_open() {
+            return;
+        }
+        self.standalone.session_menu.begin_history_load();
         match &self.runtime {
             Some(runtime) => runtime.load_agent_history(),
             None => self.standalone.session_menu.fail_history(
                 "The transport is not running, so history is unavailable.".to_string(),
             ),
         }
-        cx.notify();
     }
 
-    /// Close the session switcher without changing the conversation.
-    pub fn close_agent_sessions_menu(&mut self) {
-        self.standalone.session_menu.close();
-    }
-
-    /// Whether the session switcher owns the Agent surface's list keys.
+    /// Whether the session panel is visible (wide dock or narrow drawer).
     pub fn agent_sessions_menu_open(&self) -> bool {
         self.standalone.session_menu.is_open()
     }
 
-    /// Move the switcher highlight, skipping the current and disabled rows.
+    /// Move the panel highlight, skipping the current and disabled rows.
     pub fn move_agent_session_selection(&mut self, delta: isize) {
         let rows = self.agent_session_rows();
         self.standalone.session_menu.ensure_highlight(&rows);
         self.standalone.session_menu.move_selection(delta, &rows);
+    }
+
+    /// Move the panel highlight to the first or last selectable row.
+    pub fn jump_agent_session_selection(&mut self, end: bool) {
+        let rows = self.agent_session_rows();
+        self.standalone.session_menu.ensure_highlight(&rows);
+        self.standalone.session_menu.select_edge(&rows, end);
+    }
+
+    /// Mark one row as highlighted when it receives keyboard focus.
+    pub fn highlight_agent_session(&mut self, index: usize) {
+        self.standalone.session_menu.highlight(index);
     }
 
     /// Open the highlighted row (Enter on the switcher).
@@ -3397,7 +3431,6 @@ impl ClientState {
         }
         self.standalone.pending_switch = Some(row.id.clone());
         self.standalone.switch_error = None;
-        self.standalone.session_menu.close();
         match (row.action, &self.runtime) {
             (SessionMenuAction::Attach, Some(runtime)) => {
                 runtime.attach_agent_session(row.id);
@@ -3455,6 +3488,7 @@ impl ClientState {
                 let sessions = self.sessions.clone();
                 self.standalone.conversation.sync_elicitation(&sessions);
                 self.refresh_snapshot();
+                self.reload_agent_history();
                 self.show_toast(
                     ToastKind::Success,
                     "Switched to the selected agent session.".to_string(),
@@ -3609,7 +3643,11 @@ impl ClientState {
     /// status bar and repo label stay honest).
     pub fn refresh_active(&mut self) {
         match self.active_route {
-            Route::Inbox | Route::Tasks | Route::Agent => self.refresh_snapshot(),
+            Route::Inbox | Route::Tasks => self.refresh_snapshot(),
+            Route::Agent => {
+                self.refresh_snapshot();
+                self.reload_agent_history();
+            }
             Route::Catalog => self.refresh_catalog(),
             Route::Workflows => {
                 self.refresh_snapshot();
@@ -6197,7 +6235,12 @@ mod tests {
                 .standalone
                 .session_menu
                 .set_history(vec![menu_history("ses_past")]);
+            state.standalone.session_menu.open();
             state.choose_agent_session("ses_live", cx);
+            assert!(
+                state.agent_sessions_menu_open(),
+                "choosing a row keeps the persistent panel visible"
+            );
         });
         assert_eq!(
             commands.try_recv(),
@@ -6222,6 +6265,53 @@ mod tests {
         assert!(
             commands.try_recv().is_err(),
             "switching must not emit agents.start or agents.close"
+        );
+    }
+
+    #[gpui::test]
+    fn session_panel_visibility_survives_navigation_and_reloads_without_switching(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (runtime, commands) = Runtime::test_handle();
+        let state = cx.update(|cx| {
+            cx.new(|_cx| {
+                let mut state = test_state();
+                state.runtime = Some(runtime);
+                state
+            })
+        });
+
+        state.update(cx, |state, _cx| {
+            state.initialize_agent_session_panel(true);
+            assert!(state.agent_sessions_menu_open());
+            state.standalone.session_id = Some("ses_selected".to_string());
+        });
+        assert_eq!(commands.try_recv(), Ok(Command::LoadAgentHistory));
+
+        // Leaving and re-entering the Agent route keeps the user's state.
+        state.update(cx, |state, _cx| {
+            state.navigate(Route::Tasks);
+            state.navigate(Route::Agent);
+            assert!(state.agent_sessions_menu_open());
+        });
+        while commands.try_recv().is_ok() {}
+        state.update(cx, |state, _cx| state.reload_agent_history());
+        assert_eq!(commands.try_recv(), Ok(Command::LoadAgentHistory));
+        assert_eq!(
+            cx.update(|cx| state.read(cx).standalone_agent().session_id.clone()),
+            Some("ses_selected".to_string()),
+            "refreshing history never changes the selected session"
+        );
+
+        state.update(cx, |state, cx| state.toggle_agent_sessions_menu(cx));
+        assert!(!cx.update(|cx| state.read(cx).agent_sessions_menu_open()));
+        state.update(cx, |state, _cx| {
+            state.navigate(Route::Inbox);
+            state.navigate(Route::Agent);
+        });
+        assert!(
+            !cx.update(|cx| state.read(cx).agent_sessions_menu_open()),
+            "the closed choice is remembered for the client session"
         );
     }
 
