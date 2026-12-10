@@ -79,6 +79,8 @@ A `Request` carries `id`, `method`, and `params`; the matching `Response` carrie
 | `repos.remove` | Remove a known repository by name. |
 | `repos.activate` | Set (or clear) the daemon-wide active repository. |
 | `repos.refresh` | Re-scan the base directory and reconcile the repository registry. |
+| `files.list` | List the mentionable files in a session's frozen checkout. Discovery runs on the daemon against the session's persisted cwd and returns a bounded snapshot the client filters locally. |
+| `skills.list` | List the agent skills discoverable from a session's checkout and the daemon host's global skill directories, with frontmatter name/description and source scope. Duplicate ids resolve by source precedence. |
 | `mcp.list` | List registered MCP server definitions. Secret values are never returned; each entry reports only its source and `has_value`. |
 | `mcp.get` | Fetch one registered MCP server definition by name (secrets redacted). |
 | `mcp.add` | Register an already-installed MCP server by stdio command or HTTP/SSE URL. `approve` records stdio launch consent. |
@@ -1218,6 +1220,44 @@ object
 |-------|------|---------|----------|-------------|
 | `repos` | RepoInfo[] | — | yes |  |
 | `active` | string (optional) | null | no |  |
+
+### `files.list`
+
+List the mentionable files in a session's frozen checkout. Discovery runs on the daemon against the session's persisted cwd and returns a bounded snapshot the client filters locally.
+
+**Request**
+
+| Field | Type | Default | Required | Description |
+|-------|------|---------|----------|-------------|
+| `session_id` | string | — | yes |  |
+
+**Response**
+
+| Field | Type | Default | Required | Description |
+|-------|------|---------|----------|-------------|
+| `session_id` | string | — | yes | The session the snapshot belongs to. |
+| `cwd` | string | — | yes | The daemon-side checkout the files were discovered in. |
+| `files` | string[] | — | yes | Repo-relative paths using `/` separators, sorted for stable filtering. |
+| `truncated` | boolean | `false` | no | Whether the snapshot hit the discovery cap. |
+| `unavailable_sources` | string[] | `[]` | no | Skill sources that could not be read, when known. |
+
+### `skills.list`
+
+List the agent skills discoverable from a session's checkout and the daemon host's global skill directories, with frontmatter name/description and source scope. Duplicate ids resolve by source precedence.
+
+**Request**
+
+| Field | Type | Default | Required | Description |
+|-------|------|---------|----------|-------------|
+| `session_id` | string | — | yes |  |
+
+**Response**
+
+| Field | Type | Default | Required | Description |
+|-------|------|---------|----------|-------------|
+| `session_id` | string | — | yes | The session the discovery belongs to. |
+| `skills` | ContextSkill[] | `[]` | no | Skills sorted by id. |
+| `unavailable_sources` | string[] | `[]` | no | Skill sources that could not be read, when known. |
 
 ### `mcp.list`
 

@@ -1645,12 +1645,16 @@ impl RootView {
             ("Interrupt the turn", "i"),
             ("Close the session", "x"),
             ("Send the prompt", "↵"),
-            ("Complete a slash command", "tab"),
+            ("Complete / accept a picker row", "tab ↵"),
+            ("Mention a file", "@"),
+            ("Browse skills", "/skills"),
         ];
         let detail = [
             ("Send the prompt", "↵"),
-            ("Complete a slash command", "tab"),
-            ("Select a command", "↑ ↓"),
+            ("Complete / accept a picker row", "tab ↵"),
+            ("Select a command, file or skill", "↑ ↓"),
+            ("Mention a file / browse skills", "@ · /skills"),
+            ("Close the picker", "esc"),
             ("Leave the composer", "esc"),
         ];
         let text_fields = [
@@ -3155,11 +3159,17 @@ impl Render for RootView {
                     return;
                 }
                 if this.state.read(cx).detail_prompt_active() {
-                    this.state.update(cx, |state, cx| {
-                        state.blur_detail_prompt();
+                    let closed_picker = this.state.update(cx, |state, cx| {
+                        let closed = state.close_detail_prompt_picker();
+                        if !closed {
+                            state.blur_detail_prompt();
+                        }
                         cx.notify();
+                        closed
                     });
-                    window.focus(&this.root_focus);
+                    if !closed_picker {
+                        window.focus(&this.root_focus);
+                    }
                     cx.stop_propagation();
                     return;
                 }

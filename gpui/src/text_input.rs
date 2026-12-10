@@ -175,6 +175,26 @@ impl TextInput {
         self.selection_reversed = false;
     }
 
+    /// Replace an arbitrary byte range, placing the caret after the new text.
+    ///
+    /// Used by the composer pickers to rewrite only the token they triggered
+    /// on, leaving the surrounding draft untouched. Both ends are snapped to
+    /// grapheme boundaries.
+    pub fn replace_range(&mut self, range: Range<usize>, text: &str) {
+        let start = self.snap_boundary(range.start.min(self.value.len()));
+        let end = self.snap_boundary(range.end.min(self.value.len()));
+        let (start, end) = if start <= end {
+            (start, end)
+        } else {
+            (end, start)
+        };
+        self.value.replace_range(start..end, text);
+        let caret = start + text.len();
+        self.selected_range = caret..caret;
+        self.selection_reversed = false;
+        self.marked_range = None;
+    }
+
     /// Insert one typed character.
     pub fn push_char(&mut self, character: char) {
         if character.is_control() {

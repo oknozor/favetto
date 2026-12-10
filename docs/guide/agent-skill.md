@@ -56,6 +56,31 @@ cp -r skills/favetto-task-authoring .claude/skills/
 lists the skill's files. Point a client at it by base URL, and it downloads each
 file from `<base-url>/favetto-task-authoring/<file>`.
 
+## Discover skills in the desktop client
+
+The GPUI composer's `/skills` picker asks the daemon to discover skills in the
+active session's frozen checkout. It scans these project sources:
+
+- `skills/`
+- `.agents/skills/`
+- `.claude/skills/`
+- `.opencode/skills/`
+
+and these global sources on the daemon host:
+
+- `~/.config/opencode/skills/`
+- `~/.claude/skills/`
+- `~/.agents/skills/`
+
+A source may contain root-level `*.md` skills or nested `<name>/SKILL.md`
+directories. Discovery does not descend into a directory that already contains
+`SKILL.md`, skips hidden paths and `node_modules`, and stops six levels below a
+source. Skill ids come from the path, not the frontmatter `name`; duplicate ids
+are resolved by precedence, with project sources outranking global ones and
+`.opencode` outranking the other project agent directories. Choosing a row
+inserts `@<skill-id>` into the composer. The daemon reports any source it could
+not read, and a missing source is simply absent.
+
 ## Use
 
 Once installed, the agent advertises the skill when a request is about writing a

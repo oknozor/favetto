@@ -2597,7 +2597,6 @@ mod tests {
         assert!(detail.complete_command());
         assert_eq!(detail.prompt, "/test ");
         detail.prompt.push_char('x');
-        detail.prompt_selected = Some(0);
         detail.prompt.backspace();
         assert_eq!(detail.prompt, "/test ");
     }

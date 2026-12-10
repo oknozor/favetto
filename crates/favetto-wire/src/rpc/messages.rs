@@ -978,6 +978,76 @@ pub struct UsageStatsParams {
 pub type UsageStatsResult = UsageStats;
 
 // ---------------------------------------------------------------------------
+// context (files + skills)
+// ---------------------------------------------------------------------------
+
+/// `files.list` params: the Favetto-local session whose frozen checkout is
+/// scanned. The client never supplies an arbitrary path.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct FilesListParams {
+    pub session_id: String,
+}
+
+/// `files.list` result: a bounded, repo-relative file snapshot.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct FilesListResult {
+    /// The session the snapshot belongs to.
+    pub session_id: String,
+    /// The daemon-side checkout the files were discovered in.
+    pub cwd: String,
+    /// Repo-relative paths using `/` separators, sorted for stable filtering.
+    pub files: Vec<String>,
+    /// Whether the snapshot hit the discovery cap.
+    #[serde(default)]
+    pub truncated: bool,
+    /// Skill sources that could not be read, when known.
+    #[serde(default)]
+    pub unavailable_sources: Vec<String>,
+}
+
+/// `skills.list` params: the Favetto-local session whose checkout and host are
+/// scanned for agent skills.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct SkillsListParams {
+    pub session_id: String,
+}
+
+/// One agent skill discovered for the composer picker.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct ContextSkill {
+    /// The path-derived id inserted as `@<id>`.
+    pub id: String,
+    /// The frontmatter display name, falling back to the id.
+    pub name: String,
+    /// The optional frontmatter description.
+    #[serde(default)]
+    pub description: Option<String>,
+    /// The source directory the skill came from, so duplicates are
+    /// distinguishable.
+    pub source: String,
+    /// `project` or `global`.
+    pub scope: String,
+}
+
+/// `skills.list` result: every discoverable skill, deduplicated by id.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct SkillsListResult {
+    /// The session the discovery belongs to.
+    pub session_id: String,
+    /// Skills sorted by id.
+    #[serde(default)]
+    pub skills: Vec<ContextSkill>,
+    /// Skill sources that could not be read, when known.
+    #[serde(default)]
+    pub unavailable_sources: Vec<String>,
+}
+
+// ---------------------------------------------------------------------------
 // repos
 // ---------------------------------------------------------------------------
 
@@ -1314,6 +1384,10 @@ rpc_calls! {
     ReposActivateCall => method::REPOS_ACTIVATE, ReposActivateParams, ReposActivateResult;
     /// Typed call for `repos.refresh`.
     ReposRefreshCall => method::REPOS_REFRESH, EmptyParams, ReposRefreshResult;
+    /// Typed call for `files.list`.
+    FilesListCall => method::FILES_LIST, FilesListParams, FilesListResult;
+    /// Typed call for `skills.list`.
+    SkillsListCall => method::SKILLS_LIST, SkillsListParams, SkillsListResult;
     /// Typed call for `mcp.list`.
     McpListCall => method::MCP_LIST, EmptyParams, McpListResult;
     /// Typed call for `mcp.get`.
@@ -1631,6 +1705,16 @@ pub const CLIENT_CALLS: &[RpcCallSpec] = &[
         method: method::REPOS_REFRESH,
         params_schema: schema_of::<EmptyParams>,
         result_schema: schema_of::<ReposRefreshResult>,
+    },
+    RpcCallSpec {
+        method: method::FILES_LIST,
+        params_schema: schema_of::<FilesListParams>,
+        result_schema: schema_of::<FilesListResult>,
+    },
+    RpcCallSpec {
+        method: method::SKILLS_LIST,
+        params_schema: schema_of::<SkillsListParams>,
+        result_schema: schema_of::<SkillsListResult>,
     },
     RpcCallSpec {
         method: method::MCP_LIST,

@@ -916,6 +916,62 @@ impl ClientState {
                 self.refresh_snapshot();
                 self.refresh_agent_session_history();
             }
+            Update::ContextFilesLoaded { session_id, result } => {
+                if let Err(error) = &result {
+                    if error.is_unauthorized() {
+                        self.connection = ConnectionState::Unauthorized {
+                            token_path: self.config.token_source.label(),
+                        };
+                    }
+                }
+                let result = result.map_err(|error| error.to_string());
+                let mut matched = false;
+                if let Some(detail) = self.detail.as_mut() {
+                    matched = detail
+                        .conversation
+                        .context
+                        .apply_files(&session_id, result.clone());
+                    if matched {
+                        let count = detail.conversation.picker_rows().len();
+                        detail.conversation.picker.clamp(count);
+                    }
+                }
+                if !matched {
+                    let conversation = &mut self.standalone.conversation;
+                    if conversation.context.apply_files(&session_id, result) {
+                        let count = conversation.picker_rows().len();
+                        conversation.picker.clamp(count);
+                    }
+                }
+            }
+            Update::ContextSkillsLoaded { session_id, result } => {
+                if let Err(error) = &result {
+                    if error.is_unauthorized() {
+                        self.connection = ConnectionState::Unauthorized {
+                            token_path: self.config.token_source.label(),
+                        };
+                    }
+                }
+                let result = result.map_err(|error| error.to_string());
+                let mut matched = false;
+                if let Some(detail) = self.detail.as_mut() {
+                    matched = detail
+                        .conversation
+                        .context
+                        .apply_skills(&session_id, result.clone());
+                    if matched {
+                        let count = detail.conversation.picker_rows().len();
+                        detail.conversation.picker.clamp(count);
+                    }
+                }
+                if !matched {
+                    let conversation = &mut self.standalone.conversation;
+                    if conversation.context.apply_skills(&session_id, result) {
+                        let count = conversation.picker_rows().len();
+                        conversation.picker.clamp(count);
+                    }
+                }
+            }
             Update::TaskLoaded { task } => {
                 if let Some(detail) = self.detail.as_mut() {
                     if detail.task_id == task.id {
@@ -3393,7 +3449,7 @@ impl ClientState {
         }
         if let Some(conversation) = self.active_conversation_mut() {
             conversation.prompt_focused = false;
-            conversation.prompt_selected = None;
+            conversation.close_picker();
         }
         self.standalone.model_select.close();
         self.standalone.switch_error = None;
@@ -4541,8 +4597,21 @@ impl ClientState {
                 self.daemon_config.after_control_edit(index)
             }
             TextTarget::DetailPrompt => {
+                let enabled = self.detail_prompt_enabled();
+                let focused = self
+                    .active_conversation()
+                    .is_some_and(|conversation| conversation.prompt_focused);
+                let mut load_context = false;
                 if let Some(conversation) = self.active_conversation_mut() {
-                    conversation.prompt_selected = None;
+                    if enabled && focused {
+                        conversation.sync_picker();
+                        load_context = conversation.picker.is_open();
+                    } else {
+                        conversation.close_picker();
+                    }
+                }
+                if load_context {
+                    self.ensure_detail_context();
                 }
             }
             TextTarget::Elicitation(_) => {
@@ -5541,6 +5610,40 @@ impl ClientState {
             conversation.prompt_focused = true;
             conversation.prompt_error = None;
         }
+        self.ensure_detail_context();
+    }
+
+    /// Load the active session's file/skill snapshot once.
+    ///
+    /// Discovery runs on the daemon against the session's persisted cwd, so a
+    /// remote client never reads its own filesystem. A failed context call only
+    /// disables that picker, never the composer.
+    pub fn ensure_detail_context(&mut self) {
+        let Some(session_id) = self.detail_agent_session_id() else {
+            return;
+        };
+        let should_load = {
+            let Some(conversation) = self.active_conversation_mut() else {
+                return;
+            };
+            conversation.context.begin(&session_id)
+        };
+        if !should_load {
+            return;
+        }
+        match &self.runtime {
+            Some(runtime) => runtime.load_context(session_id),
+            None => {
+                if let Some(conversation) = self.active_conversation_mut() {
+                    conversation.context.loading_files = false;
+                    conversation.context.loading_skills = false;
+                    conversation.context.files_error =
+                        Some("the transport is not running".to_string());
+                    conversation.context.skills_error =
+                        Some("the transport is not running".to_string());
+                }
+            }
+        }
     }
 
     /// Release the composer, returning keyboard focus to the detail/shell
@@ -5548,29 +5651,46 @@ impl ClientState {
     pub fn blur_detail_prompt(&mut self) {
         if let Some(conversation) = self.active_conversation_mut() {
             conversation.prompt_focused = false;
-            conversation.prompt_selected = None;
+            conversation.close_picker();
         }
     }
 
-    /// Move the highlighted slash-command completion.
+    /// Close only the composer picker, keeping focus in the composer.
+    pub fn close_detail_prompt_picker(&mut self) -> bool {
+        let Some(conversation) = self.active_conversation_mut() else {
+            return false;
+        };
+        if !conversation.picker.is_open() {
+            return false;
+        }
+        conversation.close_picker();
+        true
+    }
+
+    /// Move the highlighted slash-command/mention/skills completion.
     pub fn detail_prompt_move_command(&mut self, delta: isize) {
         if let Some(conversation) = self.active_conversation_mut() {
-            conversation.move_command(delta);
+            conversation.move_picker(delta);
         }
     }
 
-    /// Accept the highlighted (or first) slash-command completion.
+    /// Accept the highlighted (or first) picker row.
     pub fn detail_prompt_complete_command(&mut self) -> bool {
-        self.active_conversation_mut()
-            .is_some_and(Conversation::complete_command)
+        let accepted = self
+            .active_conversation_mut()
+            .is_some_and(Conversation::accept_picker);
+        if accepted {
+            self.ensure_detail_context();
+        }
+        accepted
     }
 
-    /// Fill a clicked command into the draft (an explicit accept).
+    /// Fill a clicked picker row into the draft (an explicit accept).
     pub fn detail_prompt_choose_command(&mut self, index: usize) {
         if let Some(conversation) = self.active_conversation_mut() {
-            conversation.prompt_selected = Some(index);
-            conversation.complete_command();
+            conversation.choose_picker(index);
         }
+        self.ensure_detail_context();
     }
 
     /// Send the raw draft through `agents.prompt`. Slash commands and unknown
@@ -5580,6 +5700,21 @@ impl ClientState {
             return;
         };
         if conversation.prompt_sending {
+            return;
+        }
+        if conversation.picker.is_open() {
+            // Enter accepts the highlighted row instead of sending while a
+            // picker owns the keyboard.
+            self.detail_prompt_complete_command();
+            return;
+        }
+        if conversation.is_skills_command() {
+            // `/skills` is a client-side command and is never sent to the
+            // agent, even if the picker has no rows to accept.
+            if let Some(conversation) = self.active_conversation_mut() {
+                conversation.open_skills_picker();
+            }
+            self.ensure_detail_context();
             return;
         }
         let prompt = conversation.prompt.value().trim().to_string();
@@ -6704,5 +6839,49 @@ mod tests {
             .update(|cx| cx.read_from_clipboard().and_then(|item| item.text()))
             .is_none());
         assert!(cx.update(|cx| state.read(cx).toast().is_none()));
+    }
+    #[gpui::test]
+    fn the_exact_skills_command_opens_the_picker_without_sending(cx: &mut gpui::TestAppContext) {
+        let (runtime, commands) = Runtime::test_handle();
+        let state = cx.update(|cx| {
+            cx.new(|_cx| {
+                let mut state = test_state();
+                state.runtime = Some(runtime);
+                state
+            })
+        });
+
+        state.update(cx, |state, cx| {
+            state.active_route = Route::Agent;
+            state.standalone.session_id = Some("ses_skills".to_string());
+            state.standalone.conversation = Conversation::for_session("ses_skills");
+            state.standalone.conversation.prompt_focused = true;
+            state
+                .standalone
+                .conversation
+                .prompt
+                .set_value("/skills".to_string());
+            state.send_detail_prompt(cx);
+        });
+
+        let mut prompted = false;
+        while let Ok(command) = commands.try_recv() {
+            if matches!(command, Command::Prompt { .. }) {
+                prompted = true;
+            }
+        }
+        assert!(!prompted, "/skills must never be sent to the agent");
+        state.update(cx, |state, _cx| {
+            assert_eq!(
+                state
+                    .standalone
+                    .conversation
+                    .picker
+                    .open
+                    .as_ref()
+                    .map(|open| open.kind),
+                Some(crate::conversation::PickerKind::Skills)
+            );
+        });
     }
 }

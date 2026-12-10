@@ -9,19 +9,21 @@
 //! wrap this model and add only their own surface-specific state.
 
 use std::collections::HashMap;
+use std::ops::Range;
 
 use favetto_wire::model::{
     AgentActivity, AgentCommand, AgentPlanEntry, AgentSessionInfo, AgentStateEvent,
     AwaitingInputKind, ContentRole, InputRequest, MessageRole, RunSummary, SessionConfigChoices,
     SessionConfigKind, SessionConfigOption, SessionModes,
 };
-use favetto_wire::rpc::AgentEventPush;
+use favetto_wire::rpc::{AgentEventPush, ContextSkill, FilesListResult, SkillsListResult};
 use uuid::Uuid;
 
 use crate::detail::{
     build_feed_with_outgoing, command_query, matching_commands, summary_feed, FeedItem,
     PendingElicitation, PendingRequest, MAX_RETAINED_EVENTS,
 };
+use crate::search::{self, SearchField, SearchQuery};
 use crate::text_input::TextInput;
 
 /// What a shared conversation belongs to.
@@ -109,6 +111,276 @@ pub struct ActivityIndicator {
     pub tone: ActivityTone,
 }
 
+/// Which composer picker currently owns the keyboard.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PickerKind {
+    /// Advertised slash commands plus the client-side `/skills` built-in.
+    Commands,
+    /// Checkout files triggered by an `@` token at the caret.
+    Mentions,
+    /// Agent skills, opened by accepting `/skills` or typing `/skills <query>`.
+    Skills,
+}
+
+/// One open composer picker plus the draft span its accept replaces.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OpenComposerPicker {
+    /// The picker's data source and row shape.
+    pub kind: PickerKind,
+    /// The filter text (without the leading `@` or `/skills`).
+    pub query: String,
+    /// Byte range in the draft replaced by the accepted row.
+    pub span: Range<usize>,
+    /// Index into [`Conversation::picker_rows`].
+    pub highlighted: usize,
+}
+
+/// The per-conversation picker state. Only one picker can be open at a time.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ComposerPickers {
+    /// The open picker, if any.
+    pub open: Option<OpenComposerPicker>,
+}
+
+impl ComposerPickers {
+    /// Whether a picker is open.
+    pub fn is_open(&self) -> bool {
+        self.open.is_some()
+    }
+
+    /// The open picker, if any.
+    #[allow(dead_code)] // A convenience accessor for callers outside the composer.
+    pub fn get(&self) -> Option<&OpenComposerPicker> {
+        self.open.as_ref()
+    }
+
+    /// Move the highlight by `delta` across `count` rows.
+    pub fn move_highlight(&mut self, delta: isize, count: usize) -> bool {
+        let Some(open) = self.open.as_mut() else {
+            return false;
+        };
+        if count == 0 {
+            open.highlighted = 0;
+            return false;
+        }
+        let next = (open.highlighted as isize + delta).clamp(0, count as isize - 1) as usize;
+        if next == open.highlighted {
+            return false;
+        }
+        open.highlighted = next;
+        true
+    }
+
+    /// Clamp the highlight after the row count or query changed.
+    pub fn clamp(&mut self, count: usize) {
+        if let Some(open) = self.open.as_mut() {
+            open.highlighted = open.highlighted.min(count.saturating_sub(1));
+        }
+    }
+}
+
+/// Backwards-compatible name for the picker state.
+#[allow(dead_code)]
+pub type PickerState = ComposerPickers;
+
+/// A `@file` token at the caret, with the draft span it occupies.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MentionQuery {
+    /// The token's byte range, from `@` through the caret.
+    pub span: Range<usize>,
+    /// The text after `@`.
+    pub query: String,
+}
+
+/// A `/skills` or `/skills <query>` draft prefix.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SkillsQuery {
+    /// The draft prefix replaced by an accepted skill.
+    pub span: Range<usize>,
+    /// The text after the `/skills` token.
+    pub query: String,
+}
+
+/// Detect an `@` token ending at the caret's token boundary.
+///
+/// Emails and handles (`foo@bar`) never start a token with `@`, so they are not
+/// picker triggers. A caret inside a token rather than at its end also returns
+/// `None`, which closes the picker when the user moves the caret.
+pub fn mention_query(input: &TextInput) -> Option<MentionQuery> {
+    if input.has_selection() {
+        return None;
+    }
+    mention_token(input.value(), input.caret())
+}
+
+/// [`mention_query`] over a raw value and caret offset.
+pub fn mention_token(value: &str, caret: usize) -> Option<MentionQuery> {
+    let caret = caret.min(value.len());
+    if !value.is_char_boundary(caret) {
+        return None;
+    }
+    let token_start = value[..caret]
+        .char_indices()
+        .rev()
+        .find(|(_, character)| character.is_whitespace())
+        .map(|(index, character)| index + character.len_utf8())
+        .unwrap_or(0);
+    let token_end = value[caret..]
+        .char_indices()
+        .find(|(_, character)| character.is_whitespace())
+        .map(|(index, _)| caret + index)
+        .unwrap_or(value.len());
+    if caret != token_end {
+        return None;
+    }
+    let token = &value[token_start..token_end];
+    let query = token.strip_prefix('@')?;
+    Some(MentionQuery {
+        span: token_start..caret,
+        query: query.to_string(),
+    })
+}
+
+/// Detect the `/skills` built-in command's filtering form.
+///
+/// Exactly `/skills` is left to slash-command completion so the user sees the
+/// built-in row first; a trailing space or a query opens the skills picker
+/// directly.
+pub fn skills_query(value: &str) -> Option<SkillsQuery> {
+    let rest = value.strip_prefix("/skills")?;
+    if !rest.starts_with(char::is_whitespace) {
+        return None;
+    }
+    Some(SkillsQuery {
+        span: 0..value.len(),
+        query: rest.trim().to_string(),
+    })
+}
+
+/// One row rendered by an open composer picker.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ComposerRow {
+    /// An advertised slash command or the `/skills` built-in.
+    Command {
+        /// Position in [`Conversation::completion_commands`].
+        index: usize,
+        /// Command name without the slash.
+        name: String,
+        /// Agent-provided description.
+        description: String,
+        /// Optional input hint.
+        hint: Option<String>,
+    },
+    /// A checkout file mention.
+    File {
+        /// Repo-relative path.
+        path: String,
+    },
+    /// A discoverable agent skill.
+    Skill {
+        /// Path-derived id inserted after `@`.
+        id: String,
+        /// Display name.
+        name: String,
+        /// Optional frontmatter description.
+        description: Option<String>,
+        /// Source directory.
+        source: String,
+        /// `project` or `global`.
+        scope: String,
+    },
+}
+
+/// The per-conversation file/skill snapshot loaded from the daemon.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SessionContext {
+    /// The Favetto-local session the snapshot was requested for.
+    pub session_id: Option<String>,
+    /// Repo-relative mentionable files.
+    pub files: Option<Vec<String>>,
+    /// Whether the daemon capped the file snapshot.
+    pub files_truncated: bool,
+    /// File discovery failure.
+    pub files_error: Option<String>,
+    /// Discovered skills.
+    pub skills: Option<Vec<ContextSkill>>,
+    /// Skill discovery failure.
+    pub skills_error: Option<String>,
+    /// Sources that existed but could not be read.
+    pub unavailable_sources: Vec<String>,
+    /// Whether the file request is in flight.
+    pub loading_files: bool,
+    /// Whether the skill request is in flight.
+    pub loading_skills: bool,
+}
+
+impl SessionContext {
+    /// Begin loading `session_id` if it is not already loaded or in flight.
+    pub fn begin(&mut self, session_id: &str) -> bool {
+        if self.session_id.as_deref() == Some(session_id)
+            && (self.files.is_some()
+                || self.skills.is_some()
+                || self.loading_files
+                || self.loading_skills)
+        {
+            return false;
+        }
+        self.session_id = Some(session_id.to_string());
+        self.files = None;
+        self.files_truncated = false;
+        self.files_error = None;
+        self.skills = None;
+        self.skills_error = None;
+        self.unavailable_sources.clear();
+        self.loading_files = true;
+        self.loading_skills = true;
+        true
+    }
+
+    /// Fold a `files.list` result for `session_id`.
+    pub fn apply_files(
+        &mut self,
+        session_id: &str,
+        result: Result<FilesListResult, String>,
+    ) -> bool {
+        if self.session_id.as_deref() != Some(session_id) {
+            return false;
+        }
+        self.loading_files = false;
+        match result {
+            Ok(files) => {
+                self.files = Some(files.files);
+                self.files_truncated = files.truncated;
+                self.files_error = None;
+                self.unavailable_sources = files.unavailable_sources;
+            }
+            Err(error) => self.files_error = Some(error),
+        }
+        true
+    }
+
+    /// Fold a `skills.list` result for `session_id`.
+    pub fn apply_skills(
+        &mut self,
+        session_id: &str,
+        result: Result<SkillsListResult, String>,
+    ) -> bool {
+        if self.session_id.as_deref() != Some(session_id) {
+            return false;
+        }
+        self.loading_skills = false;
+        match result {
+            Ok(skills) => {
+                self.skills = Some(skills.skills);
+                self.skills_error = None;
+                self.unavailable_sources = skills.unavailable_sources;
+            }
+            Err(error) => self.skills_error = Some(error),
+        }
+        true
+    }
+}
+
 /// The task-neutral structured conversation.
 #[derive(Clone, Debug)]
 pub struct Conversation {
@@ -158,8 +430,10 @@ pub struct Conversation {
     pub commands: Option<Vec<AgentCommand>>,
     /// The follow-up prompt draft.
     pub prompt: TextInput,
-    /// The highlighted command completion in the prompt.
-    pub prompt_selected: Option<usize>,
+    /// The open command / mention / skills picker.
+    pub picker: ComposerPickers,
+    /// The session's file and skill snapshot for the pickers.
+    pub context: SessionContext,
     /// Whether an `agents.prompt` is in flight.
     pub prompt_sending: bool,
     /// Whether the follow-up composer is open and owns the keyboard.
@@ -209,7 +483,8 @@ impl Conversation {
             plan: None,
             commands: None,
             prompt: TextInput::default(),
-            prompt_selected: None,
+            picker: ComposerPickers::default(),
+            context: SessionContext::default(),
             prompt_sending: false,
             prompt_focused: false,
             prompt_error: None,
@@ -238,10 +513,12 @@ impl Conversation {
         self.terminal = terminal;
         self.awaiting_input = awaiting_input;
         if terminal {
-            // A terminal run/session must never keep a spinner alive.
+            // A terminal run/session must never keep a spinner alive or a
+            // picker open over a composer that can no longer send.
             self.activity = None;
             self.turn_pending = false;
             self.prompt_sending = false;
+            self.picker.open = None;
             for message in &mut self.outgoing {
                 if message.state == OutgoingState::Sending {
                     message.state = OutgoingState::Sent;
@@ -275,7 +552,8 @@ impl Conversation {
         self.plan = None;
         self.commands = None;
         self.prompt.set_value(String::new());
-        self.prompt_selected = None;
+        self.picker.open = None;
+        self.context = SessionContext::default();
         self.prompt_sending = false;
         self.prompt_focused = false;
         self.prompt_error = None;
@@ -297,6 +575,7 @@ impl Conversation {
         self.new_events = 0;
         self.plan = None;
         self.commands = None;
+        self.picker.open = None;
         self.session_option_pending = None;
         self.outgoing.clear();
         self.outgoing_session = None;
@@ -892,11 +1171,13 @@ impl Conversation {
     }
 
     /// The `/prefix` currently being completed, only for a bare first token.
+    #[allow(dead_code)]
     pub fn command_query(&self) -> Option<&str> {
         command_query(self.prompt.value())
     }
 
     /// Advertised commands matching the current query, most relevant first.
+    #[allow(dead_code)]
     pub fn command_matches(&self) -> Vec<&AgentCommand> {
         if self.command_query().is_none() {
             return Vec::new();
@@ -910,32 +1191,193 @@ impl Conversation {
             .collect()
     }
 
-    /// Move the highlighted completion by `delta`, clamped to the matches.
-    pub fn move_command(&mut self, delta: isize) -> bool {
-        let count = self.command_matches().len();
-        if count == 0 {
-            self.prompt_selected = None;
-            return false;
+    /// Advertised commands plus the client-side `/skills` built-in.
+    ///
+    /// The built-in is present even when the connected agent advertises no
+    /// commands. If the agent advertises its own `skills` command, that row is
+    /// kept but accepting the exact `/skills` token still opens the built-in
+    /// picker.
+    pub fn completion_commands(&self) -> Vec<AgentCommand> {
+        let mut commands = self.commands();
+        if !commands.iter().any(|command| command.name == "skills") {
+            commands.insert(
+                0,
+                AgentCommand {
+                    name: "skills".to_string(),
+                    description: "Browse agent skills in this checkout".to_string(),
+                    input_hint: Some("filter".to_string()),
+                },
+            );
         }
-        let current = self.prompt_selected.unwrap_or(0).min(count - 1);
-        let next = (current as isize + delta).clamp(0, count as isize - 1);
-        self.prompt_selected = Some(next as usize);
-        true
+        commands
     }
 
-    /// Accept the highlighted (or first) command into the draft. Only an
-    /// explicit accept rewrites the prompt; unknown text is never altered.
-    pub fn complete_command(&mut self) -> bool {
-        let name = self
-            .command_matches()
-            .get(self.prompt_selected.unwrap_or(0))
-            .map(|command| command.name.clone());
-        let Some(name) = name else {
+    /// Recompute the single open picker from the current draft and caret.
+    ///
+    /// Called after every edit or caret move. At most one picker is open; an
+    /// ordinary draft closes all of them.
+    pub fn sync_picker(&mut self) {
+        let value = self.prompt.value();
+        let next = if let Some(mention) = mention_query(&self.prompt) {
+            Some((PickerKind::Mentions, mention.span, mention.query))
+        } else if let Some(skills) = skills_query(value) {
+            Some((PickerKind::Skills, skills.span, skills.query))
+        } else {
+            command_query(value)
+                .map(|query| (PickerKind::Commands, 0..value.len(), query.to_string()))
+        };
+
+        match next {
+            Some((kind, span, query)) => {
+                let keep = self.picker.open.as_ref().is_some_and(|open| {
+                    open.kind == kind && open.span == span && open.query == query
+                });
+                let highlighted = if keep {
+                    self.picker
+                        .open
+                        .as_ref()
+                        .map(|open| open.highlighted)
+                        .unwrap_or(0)
+                } else {
+                    0
+                };
+                self.picker.open = Some(OpenComposerPicker {
+                    kind,
+                    query,
+                    span,
+                    highlighted,
+                });
+                let count = self.picker_rows().len();
+                self.picker.clamp(count);
+            }
+            None => self.picker.open = None,
+        }
+    }
+
+    /// The rows the open picker should render, ranked most relevant first.
+    pub fn picker_rows(&self) -> Vec<ComposerRow> {
+        let Some(open) = self.picker.open.as_ref() else {
+            return Vec::new();
+        };
+        match open.kind {
+            PickerKind::Commands => {
+                let commands = self.completion_commands();
+                let prompt = format!("/{}", open.query);
+                matching_commands(&commands, &prompt)
+                    .into_iter()
+                    .map(|(index, command)| ComposerRow::Command {
+                        index,
+                        name: command.name.clone(),
+                        description: command.description.clone(),
+                        hint: command.input_hint.clone(),
+                    })
+                    .collect()
+            }
+            PickerKind::Mentions => {
+                let files = self.context.files.as_deref().unwrap_or(&[]);
+                rank_paths(files, &open.query)
+                    .into_iter()
+                    .map(|path| ComposerRow::File { path: path.clone() })
+                    .collect()
+            }
+            PickerKind::Skills => {
+                let skills = self.context.skills.as_deref().unwrap_or(&[]);
+                rank_skills(skills, &open.query)
+                    .into_iter()
+                    .map(|skill| ComposerRow::Skill {
+                        id: skill.id.clone(),
+                        name: skill.name.clone(),
+                        description: skill.description.clone(),
+                        source: skill.source.clone(),
+                        scope: skill.scope.clone(),
+                    })
+                    .collect()
+            }
+        }
+    }
+
+    /// Move the open picker's highlight by `delta`, clamped to its rows.
+    pub fn move_picker(&mut self, delta: isize) -> bool {
+        if !self.picker.is_open() {
+            self.sync_picker();
+        }
+        let count = self.picker_rows().len();
+        self.picker.move_highlight(delta, count)
+    }
+
+    /// Accept the highlighted (or first) picker row.
+    ///
+    /// Commands rewrite the whole draft, file mentions replace only the typed
+    /// `@token`, and skills replace the `/skills` prefix. Unknown text is never
+    /// altered.
+    pub fn accept_picker(&mut self) -> bool {
+        if !self.picker.is_open() {
+            self.sync_picker();
+        }
+        let Some(open) = self.picker.open.clone() else {
             return false;
         };
-        self.prompt.set_value(format!("/{name} "));
-        self.prompt_selected = None;
-        true
+        let rows = self.picker_rows();
+        let Some(row) = rows.get(open.highlighted).cloned() else {
+            return false;
+        };
+        match row {
+            ComposerRow::Command { name, .. } if name == "skills" => {
+                let value = self.prompt.value().to_string();
+                let query = skills_query(&value)
+                    .map(|skills| skills.query)
+                    .unwrap_or_default();
+                self.picker.open = Some(OpenComposerPicker {
+                    kind: PickerKind::Skills,
+                    query,
+                    span: 0..value.len(),
+                    highlighted: 0,
+                });
+                let count = self.picker_rows().len();
+                self.picker.clamp(count);
+                true
+            }
+            ComposerRow::Command { name, .. } => {
+                self.prompt.set_value(format!("/{name} "));
+                self.picker.open = None;
+                self.prompt_error = None;
+                true
+            }
+            ComposerRow::File { path } => {
+                let text = mention_insertion(&path);
+                self.prompt.replace_range(open.span, &text);
+                self.picker.open = None;
+                self.prompt_error = None;
+                true
+            }
+            ComposerRow::Skill { id, .. } => {
+                let text = format!("@{id} ");
+                self.prompt.replace_range(open.span, &text);
+                self.picker.open = None;
+                self.prompt_error = None;
+                true
+            }
+        }
+    }
+
+    /// Highlight and accept the picker row at `index`.
+    pub fn choose_picker(&mut self, index: usize) {
+        if let Some(open) = self.picker.open.as_mut() {
+            open.highlighted = index;
+        }
+        self.accept_picker();
+    }
+
+    /// Move the highlighted slash-command completion (legacy name).
+    #[allow(dead_code)]
+    pub fn move_command(&mut self, delta: isize) -> bool {
+        self.move_picker(delta)
+    }
+
+    /// Accept the highlighted command completion (legacy name).
+    #[allow(dead_code)]
+    pub fn complete_command(&mut self) -> bool {
+        self.accept_picker()
     }
 
     /// The exact matched command's input hint, when present.
@@ -943,6 +1385,9 @@ impl Conversation {
     pub fn command_hint(&self) -> Option<&str> {
         let rest = self.prompt.value().strip_prefix('/')?;
         let name = rest.split_whitespace().next().unwrap_or_default();
+        if name == "skills" {
+            return Some("filter");
+        }
         self.commands
             .as_ref()?
             .iter()
@@ -950,10 +1395,71 @@ impl Conversation {
             .and_then(|command| command.input_hint.as_deref())
     }
 
+    /// Whether the draft is the exact client-side `/skills` command.
+    pub fn is_skills_command(&self) -> bool {
+        let value = self.prompt.value();
+        value == "/skills" || value.starts_with("/skills ")
+    }
+
+    /// Open the skills picker from the current `/skills <query>` prefix.
+    pub fn open_skills_picker(&mut self) -> bool {
+        let value = self.prompt.value().to_string();
+        if !(value == "/skills" || value.starts_with("/skills ")) {
+            return false;
+        }
+        let query = skills_query(&value)
+            .map(|skills| skills.query)
+            .unwrap_or_default();
+        self.picker.open = Some(OpenComposerPicker {
+            kind: PickerKind::Skills,
+            query,
+            span: 0..value.len(),
+            highlighted: 0,
+        });
+        let count = self.picker_rows().len();
+        self.picker.clamp(count);
+        true
+    }
+
+    /// Close the open picker without changing the draft.
+    pub fn close_picker(&mut self) {
+        self.picker.open = None;
+    }
+
+    /// Whether the open picker is still fetching its rows.
+    pub fn picker_loading(&self) -> bool {
+        match self.picker.open.as_ref().map(|open| open.kind) {
+            Some(PickerKind::Mentions) => self.context.loading_files,
+            Some(PickerKind::Skills) => self.context.loading_skills,
+            _ => false,
+        }
+    }
+
+    /// The open picker's discovery failure, if any.
+    pub fn picker_error(&self) -> Option<&str> {
+        match self.picker.open.as_ref().map(|open| open.kind) {
+            Some(PickerKind::Mentions) => self.context.files_error.as_deref(),
+            Some(PickerKind::Skills) => self.context.skills_error.as_deref(),
+            _ => None,
+        }
+    }
+
+    /// Empty-state copy for the open file/skill picker.
+    pub fn picker_empty_state(&self) -> Option<&'static str> {
+        if self.picker_loading() || self.picker_error().is_some() {
+            return None;
+        }
+        match self.picker.open.as_ref().map(|open| open.kind) {
+            Some(PickerKind::Mentions) => Some("No matching files in this checkout"),
+            Some(PickerKind::Skills) => Some("No skills found in this checkout"),
+            _ => None,
+        }
+    }
+
     /// Clear the prompt without sending.
     pub fn clear_prompt(&mut self) {
         self.prompt.set_value(String::new());
-        self.prompt_selected = None;
+        self.picker.open = None;
         self.prompt_error = None;
     }
 
@@ -1019,6 +1525,66 @@ impl Conversation {
             false
         }
     }
+}
+
+/// Rank repo-relative paths with the shared fuzzy matcher.
+fn rank_paths<'a>(paths: &'a [String], query: &str) -> Vec<&'a String> {
+    let query = SearchQuery::new(query);
+    let matcher = search::matcher();
+    let mut scored: Vec<(i64, usize, &String)> = paths
+        .iter()
+        .enumerate()
+        .filter_map(|(index, path)| {
+            let fields = [SearchField::new(path, search::weight::LABEL)];
+            query
+                .score(&matcher, &fields)
+                .map(|matched| (matched.score, index, path))
+        })
+        .collect();
+    scored.sort_by(|left, right| right.0.cmp(&left.0).then(left.1.cmp(&right.1)));
+    scored.into_iter().map(|(_, _, path)| path).collect()
+}
+
+/// Rank skills by id, display name and description.
+fn rank_skills<'a>(skills: &'a [ContextSkill], query: &str) -> Vec<&'a ContextSkill> {
+    let query = SearchQuery::new(query);
+    let matcher = search::matcher();
+    let mut scored: Vec<(i64, usize, &ContextSkill)> = skills
+        .iter()
+        .enumerate()
+        .filter_map(|(index, skill)| {
+            let description = skill.description.as_deref().unwrap_or_default();
+            let fields = [
+                SearchField::new(&skill.id, search::weight::LABEL),
+                SearchField::new(&skill.name, search::weight::LABEL),
+                SearchField::new(description, search::weight::META),
+                SearchField::new(&skill.source, search::weight::META),
+            ];
+            query
+                .score(&matcher, &fields)
+                .map(|matched| (matched.score, index, skill))
+        })
+        .collect();
+    scored.sort_by(|left, right| right.0.cmp(&left.0).then(left.1.cmp(&right.1)));
+    scored.into_iter().map(|(_, _, skill)| skill).collect()
+}
+
+/// Build the `@path` mention inserted for a picked file.
+///
+/// Whitespace and backslashes are backslash-escaped so a path with spaces stays
+/// a single token. Agents that do not understand escapes still get an
+/// unambiguous relative path.
+pub fn mention_insertion(path: &str) -> String {
+    let mut escaped = String::with_capacity(path.len() + 2);
+    escaped.push('@');
+    for character in path.chars() {
+        if character.is_whitespace() || character == '\\' {
+            escaped.push('\\');
+        }
+        escaped.push(character);
+    }
+    escaped.push(' ');
+    escaped
 }
 
 /// Which advertised session control an open select list edits.
@@ -2008,6 +2574,182 @@ mod tests {
             conversation.activity_indicator().map(|a| a.label),
             Some("Responding".to_string())
         );
+    }
+
+    #[test]
+    fn mention_trigger_requires_a_token_boundary_and_an_end_caret() {
+        let at_start = TextInput::from("@src");
+        assert_eq!(
+            mention_query(&at_start),
+            Some(MentionQuery {
+                span: 0..4,
+                query: "src".to_string(),
+            })
+        );
+
+        let after_space = TextInput::from("look at @src");
+        assert_eq!(
+            mention_query(&after_space).map(|q| q.query),
+            Some("src".to_string())
+        );
+
+        let email = TextInput::from("mail foo@bar");
+        assert_eq!(mention_query(&email), None, "emails are not mentions");
+
+        let mut inside = TextInput::from("@src");
+        inside.move_to(2);
+        assert_eq!(
+            mention_query(&inside),
+            None,
+            "a caret inside the token closes it"
+        );
+
+        let mut surrounded = TextInput::from("look @src now");
+        surrounded.move_to(9);
+        assert_eq!(mention_query(&surrounded).map(|q| q.span), Some(5..9));
+    }
+
+    #[test]
+    fn accepting_a_file_replaces_only_the_typed_mention_token() {
+        let mut conversation = Conversation::for_session("ses_a");
+        conversation.context.files = Some(vec![
+            "src/lib.rs".to_string(),
+            "src/main.rs".to_string(),
+            "docs/readme.md".to_string(),
+        ]);
+        conversation
+            .prompt
+            .set_value("please read @lib".to_string());
+        conversation.sync_picker();
+        assert_eq!(
+            conversation.picker.open.as_ref().map(|open| open.kind),
+            Some(PickerKind::Mentions)
+        );
+        assert!(conversation.accept_picker());
+        assert_eq!(conversation.prompt, "please read @src/lib.rs ");
+        assert!(!conversation.picker.is_open());
+    }
+
+    #[test]
+    fn file_mentions_escape_whitespace_and_backslashes() {
+        assert_eq!(mention_insertion("src/lib.rs"), "@src/lib.rs ");
+        assert_eq!(mention_insertion("docs/a file.md"), "@docs/a\\ file.md ");
+        assert_eq!(mention_insertion("a\\b"), "@a\\\\b ");
+    }
+
+    #[test]
+    fn the_shared_matcher_ranks_file_paths() {
+        let paths = vec![
+            "src/state.rs".to_string(),
+            "docs/state-machine.md".to_string(),
+            "src/search.rs".to_string(),
+        ];
+        let ranked = rank_paths(&paths, "search");
+        assert_eq!(
+            ranked.first().map(|path| path.as_str()),
+            Some("src/search.rs")
+        );
+    }
+
+    #[test]
+    fn skills_is_a_builtin_command_and_accepting_it_opens_the_picker() {
+        let mut conversation = Conversation::for_session("ses_a");
+        conversation.prompt.set_value("/skills".to_string());
+        conversation.sync_picker();
+        assert_eq!(
+            conversation.picker.open.as_ref().map(|open| open.kind),
+            Some(PickerKind::Commands)
+        );
+        let rows = conversation.picker_rows();
+        assert!(
+            matches!(&rows[0], ComposerRow::Command { name, .. } if name == "skills"),
+            "the built-in row is present even with no advertised commands"
+        );
+        assert!(conversation.accept_picker());
+        assert_eq!(
+            conversation.picker.open.as_ref().map(|open| open.kind),
+            Some(PickerKind::Skills)
+        );
+        assert_eq!(conversation.prompt, "/skills");
+    }
+
+    #[test]
+    fn skills_query_filters_by_id_name_and_description() {
+        let mut conversation = Conversation::for_session("ses_a");
+        conversation.context.skills = Some(vec![
+            ContextSkill {
+                id: "task-authoring".to_string(),
+                name: "Task authoring".to_string(),
+                description: Some("Write catalog task files".to_string()),
+                source: "skills".to_string(),
+                scope: "project".to_string(),
+            },
+            ContextSkill {
+                id: "review".to_string(),
+                name: "Code review".to_string(),
+                description: Some("Review a diff".to_string()),
+                source: ".opencode/skills".to_string(),
+                scope: "project".to_string(),
+            },
+        ]);
+        conversation.prompt.set_value("/skills catalog".to_string());
+        conversation.sync_picker();
+        assert_eq!(
+            conversation.picker.open.as_ref().map(|open| open.kind),
+            Some(PickerKind::Skills)
+        );
+        let rows = conversation.picker_rows();
+        assert_eq!(rows.len(), 1);
+        assert!(matches!(&rows[0], ComposerRow::Skill { id, .. } if id == "task-authoring"));
+        assert!(conversation.accept_picker());
+        assert_eq!(conversation.prompt, "@task-authoring ");
+    }
+
+    #[test]
+    fn only_one_picker_opens_and_ordinary_text_closes_it() {
+        let mut conversation = Conversation::for_session("ses_a");
+        conversation.prompt.set_value("@".to_string());
+        conversation.sync_picker();
+        assert_eq!(
+            conversation.picker.open.as_ref().map(|open| open.kind),
+            Some(PickerKind::Mentions)
+        );
+
+        conversation.prompt.set_value("plain text".to_string());
+        conversation.sync_picker();
+        assert!(!conversation.picker.is_open());
+    }
+
+    #[test]
+    fn context_results_are_ignored_for_a_superseded_session() {
+        let mut context = SessionContext::default();
+        assert!(context.begin("ses_a"));
+        assert!(!context.begin("ses_a"), "a second request is coalesced");
+        let files = FilesListResult {
+            session_id: "ses_a".to_string(),
+            cwd: "/repo".to_string(),
+            files: vec!["a.rs".to_string()],
+            truncated: false,
+            unavailable_sources: Vec::new(),
+        };
+        assert!(!context.apply_files("ses_b", Ok(files.clone())));
+        assert!(context.apply_files("ses_a", Ok(files)));
+        assert_eq!(context.files.as_deref(), Some(&["a.rs".to_string()][..]));
+        assert!(!context.loading_files);
+
+        let skills = SkillsListResult {
+            session_id: "ses_a".to_string(),
+            skills: vec![ContextSkill {
+                id: "one".to_string(),
+                name: "One".to_string(),
+                description: None,
+                source: "skills".to_string(),
+                scope: "project".to_string(),
+            }],
+            unavailable_sources: Vec::new(),
+        };
+        assert!(context.apply_skills("ses_a", Ok(skills)));
+        assert_eq!(context.skills.as_ref().unwrap()[0].id, "one");
     }
 
     #[test]

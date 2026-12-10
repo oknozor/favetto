@@ -234,6 +234,15 @@ pub mod method {
     pub const REPOS_ACTIVATE: &str = "repos.activate";
     /// Re-scan the base directory and reconcile the repository registry.
     pub const REPOS_REFRESH: &str = "repos.refresh";
+    /// List the mentionable files in a session's frozen checkout.
+    ///
+    /// Files are discovered on the daemon against the session's persisted cwd,
+    /// so the client never assumes it can read the checkout itself. The result
+    /// is a bounded snapshot; clients filter it locally with the shared matcher.
+    pub const FILES_LIST: &str = "files.list";
+    /// List the agent skills discoverable from a session's checkout and the
+    /// daemon host's global skill directories.
+    pub const SKILLS_LIST: &str = "skills.list";
     /// List registered MCP server definitions with secrets redacted.
     pub const MCP_LIST: &str = "mcp.list";
     /// Fetch one registered MCP server definition.
@@ -505,6 +514,18 @@ pub const CLIENT_METHODS: &[(&str, &str)] = &[
         "Re-scan the base directory and reconcile the repository registry.",
     ),
     (
+        method::FILES_LIST,
+        "List the mentionable files in a session's frozen checkout. Discovery runs \
+         on the daemon against the session's persisted cwd and returns a bounded \
+         snapshot the client filters locally.",
+    ),
+    (
+        method::SKILLS_LIST,
+        "List the agent skills discoverable from a session's checkout and the \
+         daemon host's global skill directories, with frontmatter name/description \
+         and source scope. Duplicate ids resolve by source precedence.",
+    ),
+    (
         method::MCP_LIST,
         "List registered MCP server definitions. Secret values are never \
          returned; each entry reports only its source and `has_value`.",
@@ -715,6 +736,8 @@ mod tests {
             method::REPOS_REMOVE,
             method::REPOS_ACTIVATE,
             method::REPOS_REFRESH,
+            method::FILES_LIST,
+            method::SKILLS_LIST,
             method::MCP_LIST,
             method::MCP_GET,
             method::MCP_ADD,
