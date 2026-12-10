@@ -168,6 +168,27 @@ pub async fn run(args: DaemonArgs) -> anyhow::Result<()> {
     crate::executor::spawn(state.clone());
     crate::scheduler::reconcile_catalog_schedules(&state).await?;
 
+    // Re-estimate historical runs that stored a false zero from an adapter that
+    // reports `cost.amount = 0` while sending real token totals. The catalog is
+    // fetched once (cached process-wide) and a failure leaves the rows untouched.
+    {
+        let pool = state.db.clone();
+        tokio::spawn(async move {
+            if !crate::pricing::warm().await {
+                return;
+            }
+            match db::backfill_run_costs(&pool, |model| model.and_then(crate::pricing::lookup))
+                .await
+            {
+                Ok(report) if report.updated > 0 => {
+                    tracing::info!(?report, "re-estimated historical run costs")
+                }
+                Ok(_) => {}
+                Err(error) => tracing::warn!(error = %error, "historical cost backfill failed"),
+            }
+        });
+    }
+
     // Reclaim worktrees left by finished tasks once at startup. Never fatal.
     match crate::executor::prune_worktrees(&state).await {
         Ok(stats) if stats != crate::executor::WorktreePruneStats::default() => {

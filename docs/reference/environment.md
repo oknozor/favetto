@@ -32,7 +32,8 @@ and integration secrets. Anything not listed here is configured in
 
 | Variable | Used by | Description |
 |----------|---------|-------------|
-| `OPENCODE_MODELS_URL` | daemon | Overrides the model catalog URL (`https://models.dev/api.json`). |
+| `OPENCODE_MODELS_URL` | daemon | Overrides the model catalog URL (`https://models.dev/api.json`). Its `cost` data prices runs whose ACP agent reports no cost. |
+| `FAVETTO_NO_PRICING_NETWORK` | daemon | Set to skip fetching the model-pricing catalog, for hermetic tests or offline deployments. Existing cached pricing is still used. |
 
 `[git].passphrase_env` names any variable of your choosing that holds a signing
 passphrase; the docs use `FAVETTO_GIT_SIGNING_PASSPHRASE` as the example. The

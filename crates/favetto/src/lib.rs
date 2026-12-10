@@ -50,6 +50,7 @@ mod git;
 mod mcp;
 mod metrics;
 mod notify;
+mod pricing;
 mod repos;
 mod scheduler;
 mod server;

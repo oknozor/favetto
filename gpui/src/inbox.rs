@@ -1011,5 +1011,9 @@ mod tests {
             format_cost(Some(&AgentCost::new(2.5, "credits"))).as_deref(),
             Some("2.5000 credits")
         );
+        assert_eq!(
+            format_cost(Some(&AgentCost::estimated(0.0123, AgentCost::USD))).as_deref(),
+            Some("~$0.0123")
+        );
     }
 }

@@ -63,12 +63,12 @@ use favetto_core::elicitation::{
 };
 use favetto_core::mcp::{McpSessionState, McpTransport};
 use favetto_core::model::{
-    AgentAuthMethod, AgentAuthMethodKind, AgentAuthState, AgentAuthStatus, AgentCommand,
+    AgentAuthMethod, AgentAuthMethodKind, AgentAuthState, AgentAuthStatus, AgentCommand, AgentCost,
     AgentLoadState, AgentPlanEntry, AgentPlanPriority, AgentPlanStatus, AgentStateEvent,
-    AwaitingInputKind, ContentRole, InputReply, InputRequest, MessageContent, MessageRole,
-    PermissionPolicy, RunSummary, SessionConfigChoice, SessionConfigChoices, SessionConfigGroup,
-    SessionConfigKind, SessionConfigOption, SessionConfigValue, SessionMode, SessionModes,
-    ToolCallDetail, ToolCallStatus, ToolContent, ToolKind, ToolLocation,
+    AgentUsage, AwaitingInputKind, ContentRole, InputReply, InputRequest, MessageContent,
+    MessageRole, PermissionPolicy, RunSummary, SessionConfigChoice, SessionConfigChoices,
+    SessionConfigGroup, SessionConfigKind, SessionConfigOption, SessionConfigValue, SessionMode,
+    SessionModes, ToolCallDetail, ToolCallStatus, ToolContent, ToolKind, ToolLocation,
 };
 
 use super::session_store::SessionBinding;
@@ -199,6 +199,9 @@ pub(crate) struct AcpLaunch {
     /// The `provider/model` the task requested, applied through the agent's
     /// model config option when it exposes one.
     pub model: Option<String>,
+    /// Published pricing for the selected model, resolved once at launch. When
+    /// absent the session resolves it from the model the agent reports at setup.
+    pub pricing: Option<favetto_providers::ModelCost>,
     /// A prompt to send as soon as the session is ready.
     pub prompt: Option<String>,
     /// Close the session (and kill the server) after the first turn.
@@ -838,6 +841,7 @@ pub(crate) fn spawn(
         AcpSessionMode::Load { .. } | AcpSessionMode::ProviderResume { .. } => None,
     };
     let requested_model = launch.model.clone();
+    let launch_pricing = launch.pricing;
     let agent_name = launch.agent.clone();
     let setup_deadline = launch.setup_timeout;
     let close_after_turn = launch.close_after_turn;
@@ -1201,6 +1205,7 @@ pub(crate) fn spawn(
                     // Auth-required is not a failure: the process stays alive and
                     // the loop waits for an agent-handled sign-in before retrying.
                     let mut pending_auth_reply: Option<oneshot::Sender<Result<(), String>>> = None;
+                    let mut session_pricing = launch_pricing;
                     let (
                         session_id,
                         external_session_id,
@@ -1723,7 +1728,7 @@ pub(crate) fn spawn(
                     let _ = events_tx.send(AcpEvent::State(AgentStateEvent::Session {
                         session_id: Some(external_session_id),
                         title: None,
-                        model: chosen_model,
+                        model: chosen_model.clone(),
                     }));
                     let _ = events_tx.send(AcpEvent::State(AgentStateEvent::ConfigOptions {
                         options: config_options,
@@ -1809,10 +1814,19 @@ pub(crate) fn spawn(
                                 // the state task folds events in order, so the
                                 // durable summary and live snapshot both carry it
                                 // before a waiter observes the turn boundary.
+                                // A launch may not name a model (an ordinary
+                                // interactive session uses the agent's default).
+                                // Resolve pricing for the effective model at the
+                                // first turn boundary, after readiness is
+                                // published. A missing catalog is not fatal.
+                                if session_pricing.is_none() {
+                                    session_pricing =
+                                        crate::pricing::resolve(chosen_model.as_deref()).await;
+                                }
                                 if let Some(usage) = response.usage.as_ref() {
                                     let _ = events_tx.send(AcpEvent::State(
                                         AgentStateEvent::Usage {
-                                            usage: prompt_usage(usage),
+                                            usage: prompt_usage(usage, session_pricing.as_ref()),
                                             snapshot: false,
                                         },
                                     ));
@@ -3019,15 +3033,26 @@ fn tool_name(detail: &ToolCallDetail) -> String {
 /// Headless task runs submit exactly one prompt, so emitting the value as an
 /// incremental step is correct for both. Multi-turn interactive sessions with a
 /// cumulative adapter are a documented follow-up.
-fn prompt_usage(usage: &AcpUsage) -> favetto_core::model::AgentUsage {
-    favetto_core::model::AgentUsage {
+///
+/// ACP v1's prompt response has no cost field, so when the selected model has
+/// catalog pricing the turn's tokens are priced here. That estimate is folded
+/// like the token counters (additive per turn) and is replaced by any positive
+/// cost the agent later reports.
+fn prompt_usage(usage: &AcpUsage, pricing: Option<&favetto_providers::ModelCost>) -> AgentUsage {
+    let mut mapped = AgentUsage {
         input_tokens: usage.input_tokens,
         output_tokens: usage.output_tokens,
         reasoning_tokens: usage.thought_tokens.unwrap_or(0),
         cache_read_tokens: usage.cached_read_tokens.unwrap_or(0),
         cache_write_tokens: usage.cached_write_tokens.unwrap_or(0),
         ..Default::default()
+    };
+    if let Some(pricing) = pricing {
+        if let Some(cost) = crate::pricing::estimate_cost(&mapped, pricing) {
+            mapped.set_cost(Some(cost));
+        }
     }
+    mapped
 }
 
 /// Fold one update into the transcript/outcome and queue its normalized events.
@@ -3179,11 +3204,14 @@ fn map_update(
                 context_size: Some(usage.size),
                 ..Default::default()
             };
+            // ACP allows an agent-defined unit (e.g. `credits`). A zero amount is
+            // a context-only snapshot for the shipped opencode adapter, not an
+            // authoritative free run: ignore it so it cannot fabricate `$0.0000`
+            // or erase a locally estimated cost.
             if let Some(cost) = &usage.cost {
-                reported.set_cost(Some(favetto_core::model::AgentCost::new(
-                    cost.amount,
-                    cost.currency.clone(),
-                )));
+                if cost.amount.is_finite() && cost.amount > 0.0 {
+                    reported.set_cost(Some(AgentCost::new(cost.amount, cost.currency.clone())));
+                }
             }
             // ACP reports the session's current cumulative state, not a delta.
             vec![AgentStateEvent::Usage {
@@ -3694,15 +3722,87 @@ mod tests {
             .thought_tokens(5)
             .cached_read_tokens(4)
             .cached_write_tokens(2);
-        let mapped = prompt_usage(&usage);
+        let mapped = prompt_usage(&usage, None);
         assert_eq!(mapped.input_tokens, 120);
         assert_eq!(mapped.output_tokens, 30);
         assert_eq!(mapped.reasoning_tokens, 5);
         assert_eq!(mapped.cache_read_tokens, 4);
         assert_eq!(mapped.cache_write_tokens, 2);
-        // The prompt response never fabricates a cost or a context window.
+        // Without catalog pricing the prompt response fabricates no cost or
+        // context window.
         assert_eq!(mapped.reported_cost(), None);
         assert_eq!(mapped.context_used, None);
+    }
+
+    #[test]
+    fn prompt_response_usage_is_priced_from_catalog_tokens() {
+        let usage = AcpUsage::new(1_000_120, 1_000_000, 1_000_000)
+            .thought_tokens(1_000_000)
+            .cached_read_tokens(1_000_000);
+        let pricing = favetto_providers::ModelCost {
+            input: Some(0.15),
+            output: Some(0.60),
+            reasoning: None,
+            cache_read: Some(0.003),
+            cache_write: None,
+        };
+        let mapped = prompt_usage(&usage, Some(&pricing));
+        let cost = mapped.reported_cost().expect("a priced estimate");
+        assert!(cost.estimated);
+        assert!(cost.amount > 0.0);
+        // 1M input + 1M output + 1M reasoning (output rate) + 1M cache read.
+        assert!((cost.amount - (0.15 + 0.60 + 0.60 + 0.003)).abs() < 1e-9);
+    }
+
+    #[test]
+    fn zero_agent_cost_and_token_estimate_fold_into_a_positive_cost() {
+        let harness = Harness::new();
+        // The context snapshot reports a zero cost: it must not be trusted.
+        let snapshot = harness.map(&SessionUpdate::UsageUpdate(
+            UsageUpdate::new(88_491, 1_000_000).cost(Cost::new(0.0, "USD")),
+        ));
+        match &snapshot[0] {
+            AgentStateEvent::Usage { usage, .. } => {
+                assert_eq!(usage.reported_cost(), None);
+                assert_eq!(usage.context_used, Some(88_491));
+            }
+            other => panic!("expected a usage snapshot, got {other:?}"),
+        }
+
+        let pricing = favetto_providers::ModelCost {
+            input: Some(0.15),
+            output: Some(0.60),
+            reasoning: Some(0.60),
+            cache_read: Some(0.003),
+            cache_write: None,
+        };
+        let prompt = AcpUsage::new(96_564, 88_481, 8_083)
+            .thought_tokens(7_342)
+            .cached_read_tokens(2_391_296);
+        let mut summary = RunSummary::default();
+        summary.apply_event(&snapshot[0]);
+        summary.apply_event(&AgentStateEvent::Usage {
+            usage: prompt_usage(&prompt, Some(&pricing)),
+            snapshot: false,
+        });
+        // A second zero-cost context snapshot cannot erase the estimate.
+        summary.apply_event(&snapshot[0]);
+
+        let cost = summary.usage.reported_cost().expect("an estimated cost");
+        assert!(cost.estimated);
+        assert!(cost.amount > 0.0);
+        assert_eq!(summary.usage.input_tokens, 88_481);
+        assert_eq!(summary.usage.output_tokens, 8_083);
+
+        // A positive agent report wins over the estimate.
+        summary.apply_event(&AgentStateEvent::Usage {
+            usage: AgentUsage {
+                cost: Some(AgentCost::usd(0.42)),
+                ..Default::default()
+            },
+            snapshot: true,
+        });
+        assert_eq!(summary.usage.reported_cost(), Some(AgentCost::usd(0.42)));
     }
 
     #[test]
@@ -4532,6 +4632,7 @@ mod tests {
         let launch = AcpLaunch {
             agent: "demo".to_string(),
             model: None,
+            pricing: None,
             program: "/bin/true".into(),
             args: Vec::new(),
             env: BTreeMap::new(),

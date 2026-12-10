@@ -13,8 +13,8 @@ use ratatui::widgets::{
 use ratatui::Frame;
 
 use favetto_core::model::{
-    AgentAuthMethodKind, AgentAuthState, AgentAuthStatus, AgentBackend, FailureKind, Task,
-    TaskStatus, UsagePeriod,
+    AgentAuthMethodKind, AgentAuthState, AgentAuthStatus, AgentBackend, AgentCost, FailureKind,
+    Task, TaskStatus, UsagePeriod,
 };
 use favetto_core::workflow::{WorkflowInspect, WorkflowState};
 
@@ -2523,7 +2523,7 @@ fn draw_usage(frame: &mut Frame, app: &mut App, area: Rect, theme: Theme) {
         short_tokens(stats.totals.total_tokens()),
         short_tokens(stats.totals.usage.input_tokens),
         short_tokens(stats.totals.usage.output_tokens),
-        format_cost(stats.totals.usage.cost_usd),
+        format_cost(stats.totals.usage.reported_cost().as_ref()),
     );
     let mut summary = vec![
         Line::from(Span::styled(totals, theme.selected())),
@@ -2581,9 +2581,9 @@ fn draw_usage(frame: &mut Frame, app: &mut App, area: Rect, theme: Theme) {
         .map(|bucket| {
             Bar::with_label(
                 bucket_label(period, bucket.start),
-                cost_bar_value(bucket.usage.cost_usd),
+                cost_bar_value(bucket.usage.reported_cost().as_ref()),
             )
-            .text_value(format_cost(bucket.usage.cost_usd))
+            .text_value(format_cost(bucket.usage.reported_cost().as_ref()))
         })
         .collect();
     let cost_chart = BarChart::vertical(cost_bars)
@@ -2622,21 +2622,21 @@ fn short_tokens(tokens: u64) -> String {
 }
 
 /// Format a cost for a bar label, keeping sub-cent precision. `None` means no run
-/// in the bucket reported a cost and must stay visually distinct from a reported
-/// zero, which renders as `$0.0000`.
-fn format_cost(cost: Option<f64>) -> String {
-    match cost {
-        Some(cost) if cost.is_finite() => format!("${cost:.4}"),
-        _ => "—".to_string(),
+/// in the bucket reported or estimated a cost and must stay visually distinct
+/// from a zero, which renders as `$0.0000`. Estimates carry a `~` prefix.
+fn format_cost(cost: Option<&AgentCost>) -> String {
+    match cost.filter(|cost| cost.amount.is_finite()) {
+        Some(cost) => cost.display(),
+        None => "—".to_string(),
     }
 }
 
 /// Convert a USD cost into the integer the `BarChart` needs, using micro-dollars
 /// so sub-cent amounts still produce a visible bar.
-fn cost_bar_value(cost: Option<f64>) -> u64 {
-    match cost {
-        Some(cost) if cost.is_finite() && cost > 0.0 => (cost * 1_000_000.0).round() as u64,
-        _ => 0,
+fn cost_bar_value(cost: Option<&AgentCost>) -> u64 {
+    match cost.filter(|cost| cost.is_usd() && cost.amount > 0.0) {
+        Some(cost) => (cost.amount * 1_000_000.0).round() as u64,
+        None => 0,
     }
 }
 

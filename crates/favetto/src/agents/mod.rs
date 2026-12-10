@@ -321,7 +321,7 @@ impl AgentLiveState {
                 if *snapshot {
                     live.apply_snapshot(usage);
                 } else {
-                    live.merge(usage);
+                    live.merge_step(usage);
                 }
             }
             AgentStateEvent::Plan { entries } => self.plan = entries.clone(),
@@ -717,6 +717,10 @@ impl AgentManager {
         });
         let mcp_state = Arc::new(Mutex::new(launch.mcp.state()));
         let mcp_servers = launch.mcp.servers.clone();
+        // Resolve published pricing once per launch; it is cached process-wide,
+        // so this is not a per-event network request. A missing catalog is not a
+        // launch failure.
+        let pricing = crate::pricing::resolve(launch.model.as_deref()).await;
 
         let (handles, events) = match acp::spawn(acp::AcpLaunch {
             agent: name.to_string(),
@@ -731,6 +735,7 @@ impl AgentManager {
                 .or(agent.config.permission)
                 .unwrap_or_default(),
             model: launch.model,
+            pricing,
             prompt: launch.prompt,
             close_after_turn: launch.headless,
             permission_timeout: acp::PERMISSION_TIMEOUT,
@@ -963,6 +968,7 @@ impl AgentManager {
             // or submit a prompt. Follow-up prompts still flow through the
             // manager.
             model: None,
+            pricing: None,
             prompt: None,
             close_after_turn: false,
             permission_timeout: acp::PERMISSION_TIMEOUT,

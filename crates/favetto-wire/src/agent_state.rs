@@ -91,6 +91,11 @@ pub struct AgentCost {
     pub amount: f64,
     /// ISO 4217 currency code or another agent-defined unit.
     pub currency: String,
+    /// Whether the amount was estimated locally from token counters and catalog
+    /// pricing rather than reported by the agent. Estimates render with a `~`
+    /// prefix so they are never mistaken for billed amounts.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub estimated: bool,
 }
 
 impl AgentCost {
@@ -101,6 +106,17 @@ impl AgentCost {
         Self {
             amount,
             currency: currency.into(),
+            estimated: false,
+        }
+    }
+
+    /// A locally estimated amount, marked so clients can distinguish it from a
+    /// value the agent reported.
+    pub fn estimated(amount: f64, currency: impl Into<String>) -> Self {
+        Self {
+            amount,
+            currency: currency.into(),
+            estimated: true,
         }
     }
 
@@ -121,23 +137,28 @@ impl AgentCost {
             return false;
         }
         self.amount += other.amount;
+        // The sum is exact only when both operands are exact: a reported amount
+        // makes the merged total reported rather than estimated.
+        self.estimated &= other.estimated;
         true
     }
 
     /// Render the amount with an explicit unit: `$0.0123` for USD and
-    /// `2.5000 credits` (or `1.5000 EUR`) for anything else.
+    /// `2.5000 credits` (or `1.5000 EUR`) for anything else. Estimated amounts
+    /// carry a `~` prefix.
     pub fn display(&self) -> String {
         if !self.amount.is_finite() {
             return "—".to_string();
         }
+        let estimated = if self.estimated { "~" } else { "" };
         if self.is_usd() {
-            format!("${:.4}", self.amount)
+            format!("{estimated}${:.4}", self.amount)
         } else {
             let unit = self.currency.trim();
             if unit.is_empty() {
-                format!("{:.4}", self.amount)
+                format!("{estimated}{:.4}", self.amount)
             } else {
-                format!("{:.4} {unit}", self.amount)
+                format!("{estimated}{:.4} {unit}", self.amount)
             }
         }
     }
@@ -178,14 +199,12 @@ pub struct AgentUsage {
 impl AgentUsage {
     /// Fold `other` into `self` (per-step usage summed into a run total).
     ///
-    /// This is the additive path: use [`Self::apply_snapshot`] for an agent
-    /// snapshot whose values are already cumulative.
+    /// This is the plain additive path used for aggregation: costs are summed
+    /// whenever the units match. Use [`Self::merge_step`] when folding agent
+    /// events, and [`Self::apply_snapshot`] for an agent snapshot whose values
+    /// are already cumulative.
     pub fn merge(&mut self, other: &AgentUsage) {
-        self.input_tokens += other.input_tokens;
-        self.output_tokens += other.output_tokens;
-        self.reasoning_tokens += other.reasoning_tokens;
-        self.cache_read_tokens += other.cache_read_tokens;
-        self.cache_write_tokens += other.cache_write_tokens;
+        self.add_counters(other);
         if let Some(other_cost) = other.reported_cost() {
             match self.reported_cost() {
                 None => self.set_cost(Some(other_cost)),
@@ -197,6 +216,44 @@ impl AgentUsage {
                 }
             }
         }
+        self.merge_context(other);
+    }
+
+    /// Fold one incremental *agent event* into a run total.
+    ///
+    /// Like [`Self::merge`], but a reported cumulative amount wins over a local
+    /// estimate instead of being added to it, because both describe the same
+    /// tokens. A genuine free estimate (`0`) is still folded normally.
+    pub fn merge_step(&mut self, other: &AgentUsage) {
+        self.add_counters(other);
+        if let Some(other_cost) = other.reported_cost() {
+            match self.reported_cost() {
+                None => self.set_cost(Some(other_cost)),
+                Some(mut cost) => {
+                    if other_cost.estimated && !cost.estimated && cost.amount > 0.0 {
+                        // Keep the agent's reported total.
+                    } else if !other_cost.estimated && cost.estimated && other_cost.amount > 0.0 {
+                        // The agent's report is authoritative over an estimate.
+                        self.set_cost(Some(other_cost));
+                    } else if cost.merge(&other_cost) {
+                        self.set_cost(Some(cost));
+                    }
+                    // Different units cannot be summed; keep the known cost.
+                }
+            }
+        }
+        self.merge_context(other);
+    }
+
+    fn add_counters(&mut self, other: &AgentUsage) {
+        self.input_tokens += other.input_tokens;
+        self.output_tokens += other.output_tokens;
+        self.reasoning_tokens += other.reasoning_tokens;
+        self.cache_read_tokens += other.cache_read_tokens;
+        self.cache_write_tokens += other.cache_write_tokens;
+    }
+
+    fn merge_context(&mut self, other: &AgentUsage) {
         // A context snapshot is state, not a per-step total: keep the latest.
         if let Some(used) = other.context_used {
             self.context_used = Some(used);
@@ -217,8 +274,10 @@ impl AgentUsage {
     /// - token counters are replaced when the snapshot carries any, otherwise
     ///   the existing totals are kept;
     /// - context used/size are updated when reported;
-    /// - a reported cost replaces the previous cumulative amount, while an
-    ///   absent cost leaves the known value alone.
+    /// - a positive reported or estimated cost replaces the previous cumulative
+    ///   amount. A zero amount is ignored: ACP sends context-only snapshots with
+    ///   `cost.amount = 0`, and that must neither erase an estimate nor turn
+    ///   unknown pricing into a fabricated free run.
     ///
     /// This makes a late `usage_update` harmless regardless of whether it
     /// arrives before or after the prompt-response usage.
@@ -236,7 +295,10 @@ impl AgentUsage {
         if let Some(size) = other.context_size {
             self.context_size = Some(size);
         }
-        if let Some(cost) = other.reported_cost() {
+        // A zero amount is not authoritative: ACP sends context-only snapshots
+        // with `cost.amount = 0` while the real token totals arrive separately.
+        // Ignoring it keeps an existing estimate and keeps unknown unknown.
+        if let Some(cost) = other.reported_cost().filter(|cost| cost.amount > 0.0) {
             self.set_cost(Some(cost));
         }
     }
@@ -1173,7 +1235,7 @@ impl RunSummary {
                 if *snapshot {
                     self.usage.apply_snapshot(usage);
                 } else {
-                    self.usage.merge(usage);
+                    self.usage.merge_step(usage);
                 }
             }
             AgentStateEvent::Idle { outcome } => self.outcome = Some(*outcome),
@@ -1358,6 +1420,68 @@ mod tests {
         usage.set_cost(Some(AgentCost::usd(0.25)));
         assert_eq!(usage.cost_usd, Some(0.25));
         assert_eq!(usage.cost, Some(AgentCost::usd(0.25)));
+    }
+
+    #[test]
+    fn estimated_costs_render_with_a_marker_and_read_back_from_the_wire() {
+        let cost = AgentCost::estimated(0.0123, AgentCost::USD);
+        assert_eq!(cost.display(), "~$0.0123");
+        assert_eq!(
+            AgentCost::estimated(2.5, "credits").display(),
+            "~2.5000 credits"
+        );
+
+        // An explicit free model still renders as an exact zero.
+        assert_eq!(AgentCost::usd(0.0).display(), "$0.0000");
+
+        let usage = AgentUsage {
+            cost: Some(cost.clone()),
+            ..Default::default()
+        };
+        let json = serde_json::to_value(&usage).unwrap();
+        assert_eq!(json["cost"]["estimated"], true);
+        let back: AgentUsage = serde_json::from_value(json).unwrap();
+        assert_eq!(back.reported_cost(), Some(cost));
+    }
+
+    #[test]
+    fn zero_snapshots_never_erase_or_fabricate_a_cost() {
+        let mut usage = AgentUsage::default();
+        // A zero amount from a context snapshot is not authoritative.
+        usage.apply_snapshot(&AgentUsage {
+            input_tokens: 10,
+            cost: Some(AgentCost::usd(0.0)),
+            ..Default::default()
+        });
+        assert_eq!(usage.reported_cost(), None);
+
+        // An estimate survives a later zero snapshot.
+        usage.set_cost(Some(AgentCost::estimated(0.01, AgentCost::USD)));
+        usage.apply_snapshot(&AgentUsage {
+            context_used: Some(1_000),
+            cost: Some(AgentCost::usd(0.0)),
+            ..Default::default()
+        });
+        assert_eq!(
+            usage.reported_cost(),
+            Some(AgentCost::estimated(0.01, AgentCost::USD))
+        );
+
+        // A positive reported cost always wins over an estimate.
+        usage.apply_snapshot(&AgentUsage {
+            cost: Some(AgentCost::usd(0.02)),
+            ..Default::default()
+        });
+        assert_eq!(usage.reported_cost(), Some(AgentCost::usd(0.02)));
+
+        // Merging an estimate into a reported total must not double-count it.
+        usage.merge_step(&AgentUsage {
+            input_tokens: 10,
+            cost: Some(AgentCost::estimated(0.5, AgentCost::USD)),
+            ..Default::default()
+        });
+        assert_eq!(usage.reported_cost(), Some(AgentCost::usd(0.02)));
+        assert_eq!(usage.input_tokens, 20);
     }
 
     #[test]

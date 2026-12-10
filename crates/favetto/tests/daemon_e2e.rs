@@ -173,6 +173,7 @@ impl DaemonHarness {
             .stderr(Stdio::from(log))
             .env_remove("FAVETTO_CONFIG")
             .env_remove("FAVETTO_DATA_DIR")
+            .env("FAVETTO_NO_PRICING_NETWORK", "1")
             .envs(daemon_env.iter().copied())
             .spawn()
             .expect("spawn favetto daemon");
@@ -482,6 +483,38 @@ async fn acp_prompt_usage_and_final_context_update_are_persisted() {
     assert_eq!(usage["context_used"], serde_json::json!(53_000));
     assert_eq!(usage["context_size"], serde_json::json!(200_000));
     assert_eq!(usage["cost_usd"], serde_json::json!(0.0123));
+
+    wait_for_agent_exit(&daemon).await;
+}
+
+#[tokio::test]
+async fn acp_zero_cost_is_not_persisted_as_a_reported_cost() {
+    let daemon = DaemonHarness::spawn_with(|root| {
+        let mut env = marker_env(root);
+        env.push((
+            "FAKE_ACP_PROMPT_USAGE".to_string(),
+            r#"{"totalTokens":155,"inputTokens":120,"outputTokens":30,"thoughtTokens":5,"cachedReadTokens":4,"cachedWriteTokens":2}"#.to_string(),
+        ));
+        // The shipped opencode adapter reports `amount: 0` in every context
+        // snapshot even for priced models. Without a catalog in this fixture the
+        // honest result is "unknown", never a fabricated free run.
+        env.push((
+            "FAKE_ACP_USAGE_UPDATE".to_string(),
+            r#"{"used":88491,"size":1000000,"cost":{"amount":0,"currency":"USD"}}"#.to_string(),
+        ));
+        env
+    });
+    let task = run_echo_task(&daemon).await;
+    assert_eq!(task["status"], "succeeded");
+    let usage = &task["latest_usage"];
+    assert_eq!(usage["input_tokens"], serde_json::json!(120));
+    assert_eq!(usage["output_tokens"], serde_json::json!(30));
+    assert_eq!(usage["context_used"], serde_json::json!(88_491));
+    assert!(
+        usage.get("cost_usd").is_none(),
+        "a zero agent cost must stay unknown, not `$0.0000`: {usage}"
+    );
+    assert!(usage.get("cost").is_none(), "{usage}");
 
     wait_for_agent_exit(&daemon).await;
 }
