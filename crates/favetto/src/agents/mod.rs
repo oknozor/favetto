@@ -274,6 +274,9 @@ pub struct AgentLiveState {
     pub activity: Option<AgentActivity>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage: Option<AgentUsage>,
+    /// The latest non-empty title the agent reported for this session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
     /// The latest complete plan reported by the agent.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub plan: Vec<AgentPlanEntry>,
@@ -306,6 +309,12 @@ pub struct TaskFeed {
     pub next_cursor: u64,
     pub plan: Option<Vec<AgentPlanEntry>>,
     pub commands: Option<Vec<AgentCommand>>,
+}
+
+/// Trim an agent-reported title, treating whitespace-only text as unknown.
+fn normalized_title(title: &str) -> Option<String> {
+    let title = title.trim();
+    (!title.is_empty()).then(|| title.to_string())
 }
 
 impl AgentLiveState {
@@ -382,9 +391,16 @@ impl AgentLiveState {
                     modes.current_mode_id = mode_id.clone();
                 }
             }
-            AgentStateEvent::Error { .. } => {}
-            AgentStateEvent::Session { .. }
-            | AgentStateEvent::Title { .. }
+            AgentStateEvent::Session {
+                title: Some(title), ..
+            }
+            | AgentStateEvent::Title { title } => {
+                if let Some(title) = normalized_title(title) {
+                    self.title = Some(title);
+                }
+            }
+            AgentStateEvent::Error { .. }
+            | AgentStateEvent::Session { title: None, .. }
             | AgentStateEvent::Auth { .. } => {}
         }
     }
@@ -437,6 +453,7 @@ impl Session {
             running: self.running.load(Ordering::SeqCst),
             headless: self.headless,
             session_id: self.external_session_id.lock().clone(),
+            title: live.title.clone(),
             awaiting_input: self.awaiting_input.lock().clone(),
             activity: live.activity.clone(),
             usage: live.usage.clone(),
@@ -903,6 +920,7 @@ impl AgentManager {
             live: Arc::new(Mutex::new(AgentLiveState {
                 activity: Some(AgentActivity::Starting),
                 usage: None,
+                title: None,
                 plan: Vec::new(),
                 commands: Vec::new(),
                 config_options: Vec::new(),
@@ -1137,6 +1155,7 @@ impl AgentManager {
             live: Arc::new(Mutex::new(AgentLiveState {
                 activity: Some(AgentActivity::Starting),
                 usage: None,
+                title: None,
                 plan: Vec::new(),
                 commands: Vec::new(),
                 config_options: Vec::new(),
@@ -2307,6 +2326,37 @@ mod model_selector_tests {
 mod live_state_tests {
     use super::{AgentLiveState, AgentStateEvent, AgentUsage};
     use favetto_core::model::AgentCost;
+
+    #[test]
+    fn title_events_and_session_updates_fill_the_live_title() {
+        let mut live = AgentLiveState::default();
+        assert!(live.title.is_none());
+
+        live.apply(&AgentStateEvent::Title {
+            title: "  Fix the widget  ".to_string(),
+        });
+        assert_eq!(live.title.as_deref(), Some("Fix the widget"));
+
+        // A setup Session event may carry the initial title too.
+        live.apply(&AgentStateEvent::Session {
+            session_id: None,
+            title: Some("Renamed run".to_string()),
+            model: None,
+        });
+        assert_eq!(live.title.as_deref(), Some("Renamed run"));
+
+        // Whitespace-only titles never replace a known one or create a placeholder.
+        live.apply(&AgentStateEvent::Title {
+            title: "   ".to_string(),
+        });
+        assert_eq!(live.title.as_deref(), Some("Renamed run"));
+
+        let mut empty = AgentLiveState::default();
+        empty.apply(&AgentStateEvent::Title {
+            title: "".to_string(),
+        });
+        assert!(empty.title.is_none());
+    }
 
     #[test]
     fn cumulative_usage_snapshots_replace_cost_without_erasing_tokens() {

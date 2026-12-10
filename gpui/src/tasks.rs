@@ -179,6 +179,9 @@ pub struct TaskRow {
     /// The task name with only a well-formed repo prefix stripped. The fuzzy
     /// search scores this title and nothing else.
     pub name: String,
+    /// The agent's generated session title, when it reported one. Display-only
+    /// metadata: it is deliberately not part of the search haystack.
+    pub session_title: Option<String>,
     /// The repo namespace of a repo-local task.
     pub repo: Option<String>,
     /// The agent that owns a session for this task, when there is one.
@@ -270,11 +273,15 @@ pub fn build(
 ) -> TaskList {
     let mut agents: HashMap<&str, &str> = HashMap::new();
     let mut costs: HashMap<&str, AgentCost> = HashMap::new();
+    let mut titles: HashMap<&str, String> = HashMap::new();
     for session in sessions {
         let Some(task_id) = session.task_id.as_deref() else {
             continue;
         };
         agents.entry(task_id).or_insert(session.agent.as_str());
+        if let Some(title) = session.title.as_deref().and_then(inbox::normalized_title) {
+            titles.entry(task_id).or_insert(title);
+        }
         if let Some(cost) = session
             .usage
             .as_ref()
@@ -329,6 +336,11 @@ pub fn build(
                 id: task.id,
                 status: task.status,
                 name,
+                session_title: titles
+                    .get(key.as_str())
+                    .map(String::as_str)
+                    .or(task.session_title.as_deref())
+                    .and_then(inbox::normalized_title),
                 repo,
                 agent,
                 attempt: task.attempt,
@@ -433,6 +445,7 @@ mod tests {
             running: true,
             headless: true,
             session_id: None,
+            title: None,
             awaiting_input: None,
             activity: None,
             usage: None,
@@ -501,10 +514,11 @@ mod tests {
     #[test]
     fn search_matches_only_the_task_title() {
         let tasks = fixture();
-        let sessions = vec![
-            session("s1", Some(Uuid::from_u128(1)), "opencode"),
-            session("s2", Some(Uuid::from_u128(4)), "claude"),
-        ];
+        let mut first = session("s1", Some(Uuid::from_u128(1)), "opencode");
+        first.title = Some("Free-standing title".to_string());
+        let mut second = session("s2", Some(Uuid::from_u128(4)), "claude");
+        second.title = Some("Another session title".to_string());
+        let sessions = vec![first, second];
         let now = at(0);
         let query = |query: &str| build(&tasks, &sessions, query, TaskFilter::All, None, now).rows;
 
@@ -515,6 +529,10 @@ mod tests {
         assert!(
             query("claude").is_empty(),
             "the agent is metadata, not a title"
+        );
+        assert!(
+            query("Free-standing title").is_empty(),
+            "the session title is display metadata, not a search haystack"
         );
         assert!(query("web").is_empty(), "the repo is metadata, not a title");
         assert!(
@@ -699,6 +717,51 @@ mod tests {
             inbox::format_cost(row.cost.as_ref()).as_deref(),
             Some("$0.0400")
         );
+    }
+
+    #[test]
+    fn rows_prefer_the_live_session_title_and_trim_it() {
+        let now = at(0);
+        let mut running = task(1, "repo:favetto/live", TaskStatus::Running, at(-10));
+        running.started_at = Some(at(-10));
+        running.session_title = Some("Old persisted title".to_string());
+        let mut live = session("s1", Some(running.id), "opencode");
+        live.title = Some("  Live title  ".to_string());
+
+        let list = build(&[running], &[live], "", TaskFilter::All, None, now);
+        let row = list.rows.first().expect("row");
+        assert_eq!(row.session_title.as_deref(), Some("Live title"));
+    }
+
+    #[test]
+    fn finished_rows_fall_back_to_the_persisted_task_title() {
+        let now = at(0);
+        let mut done = task(1, "repo:favetto/done", TaskStatus::Succeeded, at(-10));
+        done.session_title = Some("Persisted title".to_string());
+
+        let list = build(&[done], &[], "", TaskFilter::All, None, now);
+        let row = list.rows.first().expect("row");
+        assert_eq!(row.session_title.as_deref(), Some("Persisted title"));
+    }
+
+    #[test]
+    fn empty_and_whitespace_only_titles_are_ignored() {
+        let now = at(0);
+        let mut done = task(1, "done", TaskStatus::Succeeded, at(-10));
+        done.session_title = Some("   ".to_string());
+        let mut running = task(2, "live", TaskStatus::Running, at(-5));
+        running.started_at = Some(at(-5));
+        let mut live = session("s2", Some(running.id), "opencode");
+        live.title = Some("".to_string());
+
+        let list = build(&[done, running], &[live], "", TaskFilter::All, None, now);
+        assert!(list.rows.iter().all(|row| row.session_title.is_none()));
+    }
+
+    #[test]
+    fn a_row_without_a_title_keeps_a_none_title() {
+        let list = build(&fixture(), &[], "", TaskFilter::All, None, at(0));
+        assert!(list.rows.iter().all(|row| row.session_title.is_none()));
     }
 
     #[test]

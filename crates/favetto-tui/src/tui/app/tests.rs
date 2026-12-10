@@ -201,6 +201,7 @@ fn session_with_backend(
         running,
         headless,
         session_id: None,
+        title: None,
         awaiting_input: awaiting.then(|| favetto_core::model::AwaitingInputReason {
             kind: favetto_core::model::AwaitingInputKind::Other,
             message: "allow?".to_string(),

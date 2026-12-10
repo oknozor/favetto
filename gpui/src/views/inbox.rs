@@ -397,6 +397,16 @@ impl InboxView {
                                     .child(elapsed),
                             ),
                     )
+                    .when_some(row.session_title.clone(), |body, title| {
+                        body.child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(px(theme.font.xs))
+                                .text_color(theme.colors.muted)
+                                .child(title),
+                        )
+                    })
                     .when_some(row.detail.clone(), |body, detail| {
                         body.child(
                             div()
@@ -522,10 +532,28 @@ impl InboxView {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .truncate()
-                    .text_size(px(theme.font.sm))
-                    .text_color(theme.colors.text)
-                    .child(row.name.clone()),
+                    .flex()
+                    .items_center()
+                    .gap(px(theme.spacing.s2))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .flex_shrink()
+                            .truncate()
+                            .text_size(px(theme.font.sm))
+                            .text_color(theme.colors.text)
+                            .child(row.name.clone()),
+                    )
+                    .when_some(row.session_title.clone(), |line, title| {
+                        line.child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(px(theme.font.xs))
+                                .text_color(theme.colors.muted)
+                                .child(format!("· {title}")),
+                        )
+                    }),
             )
             .when_some(row.repo.clone(), |line, repo| {
                 line.child(

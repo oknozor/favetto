@@ -761,6 +761,10 @@ pub struct AgentSessionInfo {
     /// The agent's own session id (e.g. opencode's), captured from its output.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
+    /// The agent's human-readable session title (its generated name), when it
+    /// has reported one. Additive: older payloads decode to `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
     /// Set while the session is blocked waiting for the user to answer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub awaiting_input: Option<AwaitingInputReason>,
@@ -1761,11 +1765,13 @@ mod tests {
         .unwrap();
         assert!(legacy.activity.is_none());
         assert!(legacy.usage.is_none());
+        assert!(legacy.title.is_none());
         // Legacy payloads predate restore state; they are ready, not loading.
         assert_eq!(legacy.load_state, AgentLoadState::Ready);
         assert!(legacy.load_error.is_none());
 
         let live = AgentSessionInfo {
+            title: Some("Fix the widget".to_string()),
             activity: Some(AgentActivity::Responding),
             usage: Some(AgentUsage {
                 input_tokens: 12,
@@ -1779,11 +1785,13 @@ mod tests {
         let json = serde_json::to_value(&live).unwrap();
         assert_eq!(json["activity"]["kind"], "responding");
         assert_eq!(json["usage"]["input_tokens"], 12);
+        assert_eq!(json["title"], "Fix the widget");
         assert_eq!(json["load_state"], "ready");
         assert!(json.get("load_error").is_none());
         let back: AgentSessionInfo = serde_json::from_value(json).unwrap();
         assert_eq!(back.activity, live.activity);
         assert_eq!(back.usage, live.usage);
+        assert_eq!(back.title.as_deref(), Some("Fix the widget"));
         assert_eq!(back.load_state, AgentLoadState::Ready);
 
         // A session with neither field omits both from the wire.
@@ -1794,6 +1802,7 @@ mod tests {
         let json = serde_json::to_value(&bare).unwrap();
         assert!(json.get("activity").is_none());
         assert!(json.get("usage").is_none());
+        assert!(json.get("title").is_none());
     }
 
     #[test]
@@ -1811,6 +1820,7 @@ mod tests {
                 running: true,
                 headless: false,
                 session_id: Some("ses_acp".to_string()),
+                title: None,
                 awaiting_input: None,
                 activity: None,
                 usage: None,
@@ -1838,6 +1848,7 @@ mod tests {
             running: false,
             headless: false,
             session_id: None,
+            title: None,
             awaiting_input: None,
             activity: None,
             usage: None,
