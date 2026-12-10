@@ -110,8 +110,9 @@ pub mod method {
     pub const TASKS_GET: &str = "tasks.get";
     /// List a task's execution attempts (run history), oldest-first.
     pub const TASKS_RUNS: &str = "tasks.runs";
-    /// Backfill a task's normalized agent-event feed from the live session's
-    /// bounded ring buffer (non-durable; `seq` is the per-session cursor).
+    /// Backfill a task's normalized agent-event feed from the durable
+    /// per-session event log (`after`/`next_cursor` are per-session `seq`s);
+    /// the live session's in-memory ring is only a cache.
     pub const TASKS_EVENTS: &str = "tasks.events";
     /// Resolve the Favetto-created agent session associated with a task, by
     /// Favetto-local id. Used to restore a task's conversation on demand without
@@ -310,8 +311,9 @@ pub const CLIENT_METHODS: &[(&str, &str)] = &[
     ),
     (
         method::TASKS_EVENTS,
-        "Backfill a task's normalized agent-event feed from its session's bounded \
-         ring buffer (non-durable; `after`/`next_cursor` are per-session `seq`s).",
+        "Backfill a task's normalized agent-event feed from the durable per-session \
+         event log (`after`/`next_cursor` are per-session `seq`s); the live session's \
+         in-memory ring is only a cache.",
     ),
     (
         method::TASKS_SESSION,

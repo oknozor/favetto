@@ -2293,6 +2293,98 @@ async fn agent_session_metadata_survives_reopen() {
 }
 
 #[tokio::test]
+async fn agent_events_are_durable_backfillable_and_prunable() {
+    use favetto_core::model::MessageRole;
+
+    let (dir, pool) = scratch_pool("agent-events").await;
+    let text = AgentStateEvent::TextDelta {
+        role: MessageRole::Assistant,
+        text: "hello".to_string(),
+    };
+    insert_agent_event(&pool, "local-1", Some("task-1"), 1, &text)
+        .await
+        .unwrap();
+    insert_agent_event(
+        &pool,
+        "local-1",
+        Some("task-1"),
+        2,
+        &AgentStateEvent::TurnStarted,
+    )
+    .await
+    .unwrap();
+    // A replayed session overwrites its own seq in place.
+    insert_agent_event(&pool, "local-1", Some("task-1"), 2, &text)
+        .await
+        .unwrap();
+    // Another session's rows are isolated.
+    insert_agent_event(&pool, "local-2", None, 1, &text)
+        .await
+        .unwrap();
+
+    let all = agent_events_after(&pool, "local-1", 0, 100).await.unwrap();
+    assert_eq!(all.len(), 2);
+    assert_eq!(all[0].seq, 1);
+    assert!(matches!(all[0].event, AgentStateEvent::TextDelta { .. }));
+    assert_eq!(all[1].seq, 2);
+    assert!(matches!(all[1].event, AgentStateEvent::TextDelta { .. }));
+    assert_eq!(all[1].task_id.as_deref(), Some("task-1"));
+
+    let after_one = agent_events_after(&pool, "local-1", 1, 100).await.unwrap();
+    assert_eq!(after_one.len(), 1);
+    assert_eq!(after_one[0].seq, 2);
+    let page = agent_events_after(&pool, "local-1", 0, 1).await.unwrap();
+    assert_eq!(page.len(), 1);
+    assert_eq!(page[0].seq, 1);
+
+    // The durable record resolves the task's session without a live one.
+    let mut session =
+        AgentSessionRecord::loading("local-1", "opencode", "/code/favetto", Timestamp::now());
+    session.task_id = Some("task-1".to_string());
+    insert_agent_session(&pool, &session).await.unwrap();
+    assert_eq!(
+        latest_agent_session_for_task(&pool, "task-1")
+            .await
+            .unwrap(),
+        Some("local-1".to_string())
+    );
+    assert_eq!(
+        latest_agent_session_for_task(&pool, "nope").await.unwrap(),
+        None
+    );
+
+    // The log survives a reopen (daemon restart).
+    pool.close().await;
+    let pool = open(&dir.join("test.db")).await.unwrap();
+    migrate(&pool).await.unwrap();
+    let all = agent_events_after(&pool, "local-1", 0, 100).await.unwrap();
+    assert_eq!(all.len(), 2);
+
+    // A restore clears the old rows, then the replay re-populates them.
+    assert_eq!(delete_agent_events(&pool, "local-1").await.unwrap(), 2);
+    assert!(agent_events_after(&pool, "local-1", 0, 100)
+        .await
+        .unwrap()
+        .is_empty());
+    insert_agent_event(&pool, "local-1", Some("task-1"), 1, &text)
+        .await
+        .unwrap();
+    assert_eq!(
+        agent_events_after(&pool, "local-1", 0, 100)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+
+    // Prune reclaims old rows by age like the other logs.
+    let stats = prune(&pool, 30, 0, false).await.unwrap();
+    assert_eq!(stats.agent_events_deleted, 0);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
 async fn agent_session_workspace_provenance_round_trips() {
     let (dir, pool) = scratch_pool("agent-session-workspace").await;
     let now = Timestamp::now();

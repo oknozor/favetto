@@ -12,6 +12,7 @@
 //! Closing or failing updates the row in place: history is never deleted by
 //! teardown.
 
+use favetto_core::agent_state::AgentStateEvent;
 use favetto_core::Timestamp;
 use sqlx::SqlitePool;
 
@@ -114,6 +115,28 @@ impl SessionStore {
         external_session_id: &str,
     ) -> anyhow::Result<Option<AgentSessionRecord>> {
         db::get_agent_session_by_external(&self.pool, agent, external_session_id).await
+    }
+
+    /// The raw pool, for reads the session store itself does not model.
+    pub(crate) fn pool(&self) -> &SqlitePool {
+        &self.pool
+    }
+
+    /// Persist one normalized agent event into the durable per-session log.
+    pub(crate) async fn record_event(
+        &self,
+        session_id: &str,
+        task_id: Option<&str>,
+        seq: u64,
+        event: &AgentStateEvent,
+    ) -> anyhow::Result<()> {
+        db::insert_agent_event(&self.pool, session_id, task_id, seq, event).await
+    }
+
+    /// Drop a session's recorded events, e.g. before a restore replays it.
+    pub(crate) async fn clear_events(&self, session_id: &str) -> anyhow::Result<()> {
+        db::delete_agent_events(&self.pool, session_id).await?;
+        Ok(())
     }
 
     /// Mark the session closed, keeping the row for history.
