@@ -635,6 +635,8 @@ pub enum TextTarget {
     QuickTaskPicker,
     /// The Tasks search field.
     TasksSearch,
+    /// The Agent session panel's title filter.
+    AgentSessionSearch,
     /// The Catalog search field.
     CatalogSearch,
     /// One declared `[[vars]]` field in the launch sheet.

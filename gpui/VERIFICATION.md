@@ -144,8 +144,16 @@ These are framework or current-scope limits, not regressions from this pass:
    as a drawer on a narrow one. Check that its divider drags within the clamp,
    that a live row attaches, an ended loadable row loads, a failed row explains
    its reason, and that the panel stays open with the previous feed and composer
-   draft intact when switching away and back. Confirm `r` and a start/close/exit
-   refresh history without hiding the old rows, and that `n`/`i`/`x` still work
-   while the panel is visible but unfocused. A task launched from the panel must
-   leave the selected feed unchanged (`src/session_menu.rs`, `src/agent.rs`,
-   `src/views/agent.rs`).
+   draft intact when switching away and back. Focus the title filter with `/`,
+   type a case-insensitive fragment of a real live row's rendered title and
+   confirm only matching Live/History rows remain, with the heading counts and
+   empty groups following the filter; search for a title with no matches and
+   use **Clear search** to restore the full list. Confirm the query survives an
+   `r` history refresh while the panel is open, clears on close/reopen, and
+   that `Esc` clears it before dismissing the narrow drawer. While filtered,
+   open a visible row and verify the current session and conversation are
+   unchanged; filtered-out rows must not be openable. Confirm `r` and a
+   start/close/exit refresh history without hiding the old rows, and that
+   `n`/`i`/`x` still work while the panel is visible but unfocused. A task
+   launched from the panel must leave the selected feed unchanged
+   (`src/session_menu.rs`, `src/agent.rs`, `src/state.rs`, `src/views/agent.rs`).

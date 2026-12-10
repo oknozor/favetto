@@ -30,6 +30,8 @@ use crate::resize::{ResizeDrag, ResizePreview, ResizeStart};
 use crate::routes::Route;
 use crate::session_menu::{SessionMenuGroup, SessionMenuRow, SessionMenuState};
 use crate::state::ClientState;
+use crate::text_element::state_text_element;
+use crate::text_input::TextTarget;
 use crate::theme::{Theme, RESIZE_HANDLE, SESSION_PANEL_WIDTH, SIDEBAR_WIDTH};
 use crate::views::conversation::{
     ConversationPanel, SESSION_SELECT_MAX_HEIGHT, SESSION_SELECT_WIDTH,
@@ -46,6 +48,7 @@ pub struct AgentView {
     close_focus: FocusHandle,
     panel_focus: FocusHandle,
     panel_retry_focus: FocusHandle,
+    panel_search_clear_focus: FocusHandle,
     panel_rows: components::FocusRegistry,
     panel_scroll: ScrollHandle,
     panel_width: f32,
@@ -73,6 +76,7 @@ impl AgentView {
             close_focus: cx.focus_handle().tab_index(43).tab_stop(true),
             panel_focus: cx.focus_handle().tab_index(39).tab_stop(true),
             panel_retry_focus: cx.focus_handle().tab_index(45).tab_stop(true),
+            panel_search_clear_focus: cx.focus_handle().tab_index(47).tab_stop(true),
             panel_rows: components::FocusRegistry::default(),
             panel_scroll: ScrollHandle::new(),
             panel_width: SESSION_PANEL_WIDTH,
@@ -403,6 +407,93 @@ impl AgentView {
             })
     }
 
+    /// The panel's literal title filter, using the same text-element path and
+    /// visual vocabulary as the Tasks search field.
+    fn session_search_field(
+        &self,
+        theme: &Theme,
+        query: &str,
+        active: bool,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let clear = (!query.is_empty()).then(|| {
+            let state = self.state.clone();
+            components::with_focus(
+                div()
+                    .id("agent-session-search-clear")
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .h(px(theme.controls.min))
+                    .px(px(theme.spacing.s2))
+                    .rounded(px(theme.radii.r4))
+                    .text_color(theme.colors.muted)
+                    .cursor_pointer()
+                    .track_focus(&self.panel_search_clear_focus)
+                    .hover(|style| style.bg(theme.colors.bg))
+                    .child("Clear")
+                    .on_click(cx.listener(move |_this, _event, _window, cx| {
+                        state.update(cx, |state, cx| {
+                            state.clear_agent_session_search();
+                            cx.notify();
+                        });
+                        cx.stop_propagation();
+                    })),
+                theme,
+            )
+        });
+
+        div()
+            .id("agent-session-search")
+            .flex()
+            .items_center()
+            .gap(px(theme.spacing.s2))
+            .flex_1()
+            .min_w_0()
+            .h(px(36.0))
+            .px(px(theme.spacing.s3))
+            .rounded(px(theme.radii.r8))
+            .border_1()
+            .border_color(if active {
+                theme.colors.accent
+            } else {
+                theme.colors.border
+            })
+            .bg(theme.colors.surface)
+            .cursor_text()
+            .on_click(cx.listener(|this, _event, _window, cx| {
+                this.state.update(cx, |state, cx| {
+                    state.focus_agent_session_search();
+                    cx.notify();
+                });
+            }))
+            .child(
+                div()
+                    .text_color(if active {
+                        theme.colors.accent
+                    } else {
+                        theme.colors.muted
+                    })
+                    .text_size(px(theme.font.base))
+                    .child("⌕"),
+            )
+            .child(
+                div().flex_1().min_w_0().text_size(px(theme.font.sm)).child(
+                    state_text_element(&self.state, TextTarget::AgentSessionSearch, theme, cx)
+                        .placeholder("Search session titles…"),
+                ),
+            )
+            .when_some(clear, |field, clear| field.child(clear))
+            .child(components::keycap(
+                theme,
+                if active || !query.is_empty() {
+                    "esc"
+                } else {
+                    "/"
+                },
+            ))
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn session_panel(
         &self,
@@ -411,6 +502,8 @@ impl AgentView {
         highlighted: usize,
         loading: bool,
         error: Option<&str>,
+        query: &str,
+        search_active: bool,
         docked: bool,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
@@ -420,6 +513,7 @@ impl AgentView {
             .filter(|row| row.group == SessionMenuGroup::Live)
             .count();
         let history_count = rows.len().saturating_sub(live_count);
+        let trimmed_query = query.trim();
 
         let mut list = div()
             .id("agent-session-list")
@@ -431,18 +525,59 @@ impl AgentView {
             .overflow_y_scroll()
             .track_scroll(&self.panel_scroll);
         if rows.is_empty() {
-            list = list.child(
-                div()
-                    .px(px(theme.spacing.s3))
-                    .py(px(theme.spacing.s2))
-                    .text_size(px(theme.font.xs))
-                    .text_color(theme.colors.muted)
-                    .child(if loading {
-                        "Loading sessions…"
-                    } else {
-                        "No live or recorded agent sessions yet."
-                    }),
-            );
+            if loading {
+                list = list.child(
+                    div()
+                        .px(px(theme.spacing.s3))
+                        .py(px(theme.spacing.s2))
+                        .text_size(px(theme.font.xs))
+                        .text_color(theme.colors.muted)
+                        .child("Loading sessions…"),
+                );
+            } else if !trimmed_query.is_empty() {
+                let state = self.state.clone();
+                list = list.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .items_start()
+                        .gap(px(theme.spacing.s1))
+                        .px(px(theme.spacing.s3))
+                        .py(px(theme.spacing.s2))
+                        .text_size(px(theme.font.xs))
+                        .text_color(theme.colors.muted)
+                        .child(format!("No sessions match “{trimmed_query}”."))
+                        .child(
+                            div()
+                                .id("agent-session-search-empty-clear")
+                                .flex()
+                                .items_center()
+                                .h(px(theme.controls.min))
+                                .px(px(theme.spacing.s2))
+                                .rounded(px(theme.radii.r4))
+                                .text_color(theme.colors.text)
+                                .cursor_pointer()
+                                .hover(|style| style.bg(theme.colors.bg))
+                                .child("Clear search")
+                                .on_click(cx.listener(move |_this, _event, _window, cx| {
+                                    state.update(cx, |state, cx| {
+                                        state.clear_agent_session_search();
+                                        cx.notify();
+                                    });
+                                    cx.stop_propagation();
+                                })),
+                        ),
+                );
+            } else {
+                list = list.child(
+                    div()
+                        .px(px(theme.spacing.s3))
+                        .py(px(theme.spacing.s2))
+                        .text_size(px(theme.font.xs))
+                        .text_color(theme.colors.muted)
+                        .child("No live or recorded agent sessions yet."),
+                );
+            }
         }
 
         let mut last_group = None;
@@ -666,6 +801,13 @@ impl AgentView {
                             .text_color(theme.colors.muted)
                             .child(format!("{live_count} live · {history_count} history")),
                     ),
+            )
+            .child(
+                div()
+                    .px(px(theme.spacing.s3))
+                    .pt(px(theme.spacing.s2))
+                    .pb(px(theme.spacing.s1))
+                    .child(self.session_search_field(theme, query, search_active, cx)),
             )
             .child(list)
             .when(docked, |panel| panel.child(self.panel_resize_handle(cx)));
@@ -1290,13 +1432,15 @@ impl Render for AgentView {
             )
         };
         let menu_rows = self.state.read(cx).agent_session_rows();
-        let (menu_open, menu_highlighted, menu_loading, menu_error) = {
+        let (menu_open, menu_highlighted, menu_loading, menu_error, menu_query, menu_search_active) = {
             let menu = self.state.read(cx).agent_session_menu();
             (
                 menu.is_open(),
                 menu.highlighted(),
                 menu.history_loading,
                 menu.history_error.clone(),
+                menu.search_query().to_string(),
+                menu.is_search_active(),
             )
         };
 
@@ -1317,6 +1461,8 @@ impl Render for AgentView {
                 menu_highlighted,
                 menu_loading,
                 menu_error.as_deref(),
+                &menu_query,
+                menu_search_active,
                 docked,
                 cx,
             )
