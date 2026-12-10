@@ -22,7 +22,8 @@ use favetto_wire::elicitation::ElicitationRequest;
 use favetto_wire::model::{
     AgentActivity, AgentCommand, AgentPlanEntry, AgentSessionHistoryEntry, AgentSessionState,
     AgentStateEvent, AgentUsage, AwaitingInputKind, ContentRole, IdleOutcome, InputRequest,
-    MessageContent, MessageRole, RunStatus, RunSummary, Task, TaskRun, TaskStatus,
+    MessageContent, MessageRole, RunStatus, RunSummary, Task, TaskRun, TaskStatus, ToolCallDetail,
+    ToolCallStatus,
 };
 use favetto_wire::rpc::{AgentAttachResult, AgentEventPush, RpcCall, TasksEventsParams};
 use favetto_wire::Timestamp;
@@ -151,6 +152,7 @@ pub fn summary_feed(summary: &RunSummary) -> Vec<FeedItem> {
                 ToolStatus::Error
             },
             output: call.output.clone(),
+            detail: call.detail.clone(),
         });
     }
     if !summary.usage.is_empty() {
@@ -432,6 +434,8 @@ pub enum FeedItem {
         status: ToolStatus,
         /// The (possibly partial) output.
         output: Option<serde_json::Value>,
+        /// The cumulative ACP tool-call snapshot, when the agent reports one.
+        detail: Option<Box<ToolCallDetail>>,
     },
     /// Token/cost usage for a step.
     Usage(AgentUsage),
@@ -548,21 +552,92 @@ pub fn build_feed_with_outgoing(
                 });
             }
             AgentStateEvent::ToolStarted {
-                id, name, input, ..
+                id,
+                name,
+                input,
+                detail,
+                ..
             } => {
-                tools.insert(id.as_str(), items.len());
-                items.push(FeedItem::Tool {
-                    id: id.clone(),
-                    name: name.clone(),
-                    input: input.clone(),
-                    status: ToolStatus::Running,
-                    output: None,
-                });
-            }
-            AgentStateEvent::ToolUpdated { id, partial, .. } => {
                 if let Some(&index) = tools.get(id.as_str()) {
-                    if let FeedItem::Tool { output, .. } = &mut items[index] {
-                        *output = Some(partial.clone());
+                    if let FeedItem::Tool {
+                        name: slot_name,
+                        input: slot_input,
+                        output: slot_output,
+                        detail: slot_detail,
+                        ..
+                    } = &mut items[index]
+                    {
+                        if !name.trim().is_empty() {
+                            *slot_name = name.clone();
+                        }
+                        if !input.is_null() {
+                            *slot_input = input.clone();
+                        }
+                        if let Some(detail) = detail {
+                            apply_tool_detail(
+                                slot_detail,
+                                slot_name,
+                                slot_input,
+                                slot_output,
+                                detail,
+                            );
+                        }
+                    }
+                } else {
+                    tools.insert(id.as_str(), items.len());
+                    items.push(FeedItem::Tool {
+                        id: id.clone(),
+                        name: name.clone(),
+                        input: input.clone(),
+                        status: ToolStatus::Running,
+                        output: None,
+                        detail: None,
+                    });
+                    if let Some(detail) = detail {
+                        if let Some(FeedItem::Tool {
+                            name: slot_name,
+                            input: slot_input,
+                            output: slot_output,
+                            detail: slot_detail,
+                            ..
+                        }) = items.last_mut()
+                        {
+                            apply_tool_detail(
+                                slot_detail,
+                                slot_name,
+                                slot_input,
+                                slot_output,
+                                detail,
+                            );
+                        }
+                    }
+                }
+            }
+            AgentStateEvent::ToolUpdated {
+                id,
+                partial,
+                detail,
+            } => {
+                if let Some(&index) = tools.get(id.as_str()) {
+                    if let FeedItem::Tool {
+                        name: slot_name,
+                        input: slot_input,
+                        output: slot_output,
+                        detail: slot_detail,
+                        ..
+                    } = &mut items[index]
+                    {
+                        if let Some(detail) = detail {
+                            apply_tool_detail(
+                                slot_detail,
+                                slot_name,
+                                slot_input,
+                                slot_output,
+                                detail,
+                            );
+                        } else {
+                            *slot_output = Some(partial.clone());
+                        }
                     }
                 } else {
                     tools.insert(id.as_str(), items.len());
@@ -571,8 +646,29 @@ pub fn build_feed_with_outgoing(
                         name: String::new(),
                         input: serde_json::Value::Null,
                         status: ToolStatus::Running,
-                        output: Some(partial.clone()),
+                        output: None,
+                        detail: None,
                     });
+                    if let Some(FeedItem::Tool {
+                        name: slot_name,
+                        input: slot_input,
+                        output: slot_output,
+                        detail: slot_detail,
+                        ..
+                    }) = items.last_mut()
+                    {
+                        if let Some(detail) = detail {
+                            apply_tool_detail(
+                                slot_detail,
+                                slot_name,
+                                slot_input,
+                                slot_output,
+                                detail,
+                            );
+                        } else if !partial.is_null() {
+                            *slot_output = Some(partial.clone());
+                        }
+                    }
                 }
             }
             AgentStateEvent::ToolFinished {
@@ -580,6 +676,7 @@ pub fn build_feed_with_outgoing(
                 name,
                 ok,
                 output,
+                detail,
                 ..
             } => {
                 let status = if *ok {
@@ -590,14 +687,25 @@ pub fn build_feed_with_outgoing(
                 if let Some(&index) = tools.get(id.as_str()) {
                     if let FeedItem::Tool {
                         status: slot,
-                        output: slot_output,
                         name: slot_name,
+                        input: slot_input,
+                        output: slot_output,
+                        detail: slot_detail,
                         ..
                     } = &mut items[index]
                     {
                         *slot = status;
-                        if slot_name.is_empty() {
+                        if !name.trim().is_empty() {
                             *slot_name = name.clone();
+                        }
+                        if let Some(detail) = detail {
+                            apply_tool_detail(
+                                slot_detail,
+                                slot_name,
+                                slot_input,
+                                slot_output,
+                                detail,
+                            );
                         }
                         if output.is_some() {
                             *slot_output = output.clone();
@@ -611,7 +719,26 @@ pub fn build_feed_with_outgoing(
                         input: serde_json::Value::Null,
                         status,
                         output: output.clone(),
+                        detail: None,
                     });
+                    if let Some(FeedItem::Tool {
+                        name: slot_name,
+                        input: slot_input,
+                        output: slot_output,
+                        detail: slot_detail,
+                        ..
+                    }) = items.last_mut()
+                    {
+                        if let Some(detail) = detail {
+                            apply_tool_detail(
+                                slot_detail,
+                                slot_name,
+                                slot_input,
+                                slot_output,
+                                detail,
+                            );
+                        }
+                    }
                 }
             }
             AgentStateEvent::InputRequested { request } => {
@@ -680,6 +807,80 @@ pub fn build_feed_with_outgoing(
     items
 }
 
+/// Merge one cumulative ACP tool-call snapshot into another.
+///
+/// [`ToolCallDetail`] is a snapshot, but not every agent fills every field on
+/// every event. Omitted scalar fields keep the previous value and
+/// `content`/`locations` replace the collection, matching the wire contract.
+fn merge_tool_detail(current: &mut ToolCallDetail, incoming: &ToolCallDetail) {
+    if let Some(name) = &incoming.name {
+        current.name = Some(name.clone());
+    }
+    if let Some(title) = &incoming.title {
+        current.title = Some(title.clone());
+    }
+    if let Some(kind) = incoming.kind {
+        current.kind = Some(kind);
+    }
+    if let Some(status) = incoming.status {
+        if current
+            .status
+            .is_none_or(|old| tool_status_rank(status) >= tool_status_rank(old))
+        {
+            current.status = Some(status);
+        }
+    }
+    if let Some(input) = &incoming.input {
+        current.input = Some(input.clone());
+    }
+    if let Some(output) = &incoming.output {
+        current.output = Some(output.clone());
+    }
+    current.content = incoming.content.clone();
+    current.locations = incoming.locations.clone();
+}
+
+/// A tool lifecycle only moves forward, so a late snapshot cannot downgrade a
+/// running or terminal status back to `pending`.
+fn tool_status_rank(status: ToolCallStatus) -> u8 {
+    match status {
+        ToolCallStatus::Pending | ToolCallStatus::Unknown => 0,
+        ToolCallStatus::InProgress => 1,
+        ToolCallStatus::Completed | ToolCallStatus::Failed => 2,
+    }
+}
+
+/// Merge a snapshot into a card's stored detail and copy the cumulative
+/// title/name/input/output onto the card's legacy display fields.
+fn apply_tool_detail(
+    slot: &mut Option<Box<ToolCallDetail>>,
+    name: &mut String,
+    input: &mut serde_json::Value,
+    output: &mut Option<serde_json::Value>,
+    incoming: &ToolCallDetail,
+) {
+    match slot {
+        Some(current) => merge_tool_detail(current, incoming),
+        None => *slot = Some(Box::new(incoming.clone())),
+    }
+    let Some(current) = slot.as_deref() else {
+        return;
+    };
+    if let Some(detail_name) = current
+        .name
+        .as_deref()
+        .filter(|name| !name.trim().is_empty())
+    {
+        *name = detail_name.to_string();
+    }
+    if let Some(detail_input) = &current.input {
+        *input = detail_input.clone();
+    }
+    if let Some(detail_output) = &current.output {
+        *output = Some(detail_output.clone());
+    }
+}
+
 /// Move every local prompt whose timeline anchor is older than `seq` into the
 /// item list, keeping send order.
 fn flush_outgoing<'a>(
@@ -724,6 +925,165 @@ pub fn compact_json(value: &serde_json::Value) -> Option<String> {
         cut.push('…');
         Some(cut)
     }
+}
+
+/// Keys that carry the actual command/argv of a tool invocation, in preference
+/// order. Shell tools often put metadata such as `cwd` alongside them.
+const COMMAND_KEYS: [&str; 5] = ["command", "cmd", "script", "argv", "args"];
+
+/// Input keys that still make a better card line than a raw JSON object.
+const INPUT_SUMMARY_KEYS: [&str; 12] = [
+    "description",
+    "path",
+    "file_path",
+    "filePath",
+    "query",
+    "pattern",
+    "url",
+    "name",
+    "title",
+    "old_path",
+    "oldPath",
+    "new_path",
+];
+
+/// A readable, sanitized one-line summary of a tool input.
+///
+/// A command/argv is preferred because a shell tool's real action usually lives
+/// there while the rest of the object is metadata. The agent's title is handled
+/// by [`tool_summary`], which can rank it ahead of the secondary fields below.
+pub fn tool_input_summary(value: &serde_json::Value) -> Option<String> {
+    command_summary(value)
+        .or_else(|| input_field_summary(value))
+        .or_else(|| compact_json(value).and_then(|text| summary_text(&text)))
+}
+
+/// The card's one-line detail: the actual command, then the agent's title, then
+/// another meaningful input field, and only then compact JSON.
+pub fn tool_summary(detail: Option<&ToolCallDetail>, input: &serde_json::Value) -> Option<String> {
+    let input = detail
+        .and_then(|detail| detail.input.as_ref())
+        .unwrap_or(input);
+    if let Some(command) = command_summary(input) {
+        return Some(command);
+    }
+    if let Some(title) = detail
+        .and_then(|detail| detail.title.as_deref())
+        .and_then(summary_text)
+    {
+        return Some(title);
+    }
+    tool_input_summary(input)
+}
+
+fn command_summary(value: &serde_json::Value) -> Option<String> {
+    if let serde_json::Value::String(text) = value {
+        return summary_text(text);
+    }
+    let object = value.as_object()?;
+    COMMAND_KEYS
+        .iter()
+        .find_map(|key| object.get(*key).and_then(value_summary))
+}
+
+fn input_field_summary(value: &serde_json::Value) -> Option<String> {
+    if let serde_json::Value::String(text) = value {
+        return summary_text(text);
+    }
+    let object = value.as_object()?;
+    INPUT_SUMMARY_KEYS
+        .iter()
+        .find_map(|key| object.get(*key).and_then(value_summary))
+}
+
+fn value_summary(value: &serde_json::Value) -> Option<String> {
+    match value {
+        serde_json::Value::String(text) => summary_text(text),
+        serde_json::Value::Array(items) => argv_summary(items),
+        _ => None,
+    }
+}
+
+/// Render an argv array as a readable command line, quoting elements that
+/// contain whitespace or shell-significant punctuation.
+fn argv_summary(items: &[serde_json::Value]) -> Option<String> {
+    let mut parts = Vec::with_capacity(items.len());
+    for item in items {
+        match item {
+            serde_json::Value::String(text) => {
+                parts.push(shell_quote(&sanitize_inline(text)));
+            }
+            serde_json::Value::Null => {}
+            other => {
+                let text = sanitize_inline(&other.to_string());
+                if !text.is_empty() {
+                    parts.push(text);
+                }
+            }
+        }
+    }
+    if parts.is_empty() {
+        None
+    } else {
+        summary_text(&parts.join(" "))
+    }
+}
+
+fn shell_quote(argument: &str) -> String {
+    if !argument.is_empty()
+        && argument
+            .chars()
+            .all(|character| character.is_ascii_alphanumeric() || "-_./:=@%+,^".contains(character))
+    {
+        argument.to_string()
+    } else {
+        format!("'{}'", argument.replace('\'', "'\\''"))
+    }
+}
+
+/// Flatten and sanitize a value rendered on one feed row.
+fn summary_text(text: &str) -> Option<String> {
+    let text = sanitize_inline(text);
+    if text.is_empty() {
+        return None;
+    }
+    const LIMIT: usize = 240;
+    if text.chars().count() <= LIMIT {
+        return Some(text);
+    }
+    let mut cut: String = text.chars().take(LIMIT).collect();
+    cut.push('…');
+    Some(cut)
+}
+
+/// Strip terminal escapes and invisible formatting characters, and collapse
+/// every run of whitespace so a summary can never break the row layout.
+fn sanitize_inline(text: &str) -> String {
+    let text = strip_ansi(text);
+    let mut out = String::with_capacity(text.len());
+    let mut pending_space = false;
+    for character in text.chars() {
+        if character.is_whitespace() {
+            pending_space = !out.is_empty();
+            continue;
+        }
+        if character.is_control() || is_invisible_format(character) {
+            continue;
+        }
+        if pending_space {
+            out.push(' ');
+            pending_space = false;
+        }
+        out.push(character);
+    }
+    out
+}
+
+fn is_invisible_format(character: char) -> bool {
+    matches!(
+        character,
+        '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{feff}'
+    )
 }
 
 /// A short label for a live activity, or `None` when the agent is idle/exited.
@@ -1811,6 +2171,229 @@ mod tests {
         let cut = compact_json(&serde_json::json!(long)).expect("cut");
         assert!(cut.ends_with('…'));
         assert!(cut.chars().count() <= 241);
+    }
+
+    #[test]
+    fn tool_input_summary_prefers_commands_and_renders_argv() {
+        assert_eq!(
+            tool_input_summary(&serde_json::json!({
+                "command": "cargo test -p favetto",
+                "cwd": "/tmp/repo",
+            }))
+            .as_deref(),
+            Some("cargo test -p favetto")
+        );
+        assert_eq!(
+            tool_input_summary(&serde_json::json!({
+                "command": ["bash", "-lc", "cargo test -p favetto"],
+            }))
+            .as_deref(),
+            Some("bash -lc 'cargo test -p favetto'")
+        );
+        assert_eq!(
+            tool_input_summary(&serde_json::json!({
+                "argv": ["rg", "--glob", "*.rs", "needle"],
+            }))
+            .as_deref(),
+            Some("rg --glob '*.rs' needle")
+        );
+        assert_eq!(
+            tool_input_summary(&serde_json::json!("ls -la")).as_deref(),
+            Some("ls -la")
+        );
+        assert_eq!(
+            tool_input_summary(&serde_json::json!({ "script": "make check" })).as_deref(),
+            Some("make check")
+        );
+
+        // A command is preferred over other, equally meaningful metadata.
+        assert_eq!(
+            tool_input_summary(&serde_json::json!({
+                "description": "Run tests",
+                "path": "src/lib.rs",
+            }))
+            .as_deref(),
+            Some("Run tests")
+        );
+        // Without a command/title-like field, only then fall back to JSON.
+        assert_eq!(
+            tool_input_summary(&serde_json::json!({ "nested": { "a": 1 } })).as_deref(),
+            Some("{\"nested\":{\"a\":1}}")
+        );
+    }
+
+    #[test]
+    fn tool_input_summary_sanitizes_and_caps_the_line() {
+        let summary = tool_input_summary(&serde_json::json!({
+            "command": "echo hi\nrm -rf /\u{1b}[31m\u{202e}",
+        }))
+        .expect("summary");
+        assert_eq!(summary, "echo hi rm -rf /");
+
+        let long = "x".repeat(500);
+        let summary = tool_input_summary(&serde_json::json!({ "command": long })).expect("summary");
+        assert!(summary.ends_with('…'));
+        assert!(summary.chars().count() <= 241);
+    }
+
+    #[test]
+    fn tool_summary_prefers_command_then_title_then_field() {
+        let command = ToolCallDetail {
+            title: Some("Run the tests".to_string()),
+            input: Some(serde_json::json!({ "command": "cargo test" })),
+            ..Default::default()
+        };
+        assert_eq!(
+            tool_summary(Some(&command), &serde_json::json!({ "cwd": "/repo" })).as_deref(),
+            Some("cargo test")
+        );
+
+        let title = ToolCallDetail {
+            title: Some("Read src/lib.rs".to_string()),
+            input: Some(serde_json::json!({ "path": "src/lib.rs" })),
+            ..Default::default()
+        };
+        assert_eq!(
+            tool_summary(Some(&title), &serde_json::Value::Null).as_deref(),
+            Some("Read src/lib.rs")
+        );
+
+        let field = ToolCallDetail {
+            title: None,
+            input: Some(serde_json::json!({ "path": "src/lib.rs" })),
+            ..Default::default()
+        };
+        assert_eq!(
+            tool_summary(Some(&field), &serde_json::Value::Null).as_deref(),
+            Some("src/lib.rs")
+        );
+
+        // A legacy detail-less event still uses its flattened input.
+        assert_eq!(
+            tool_summary(None, &serde_json::json!({ "command": "ls" })).as_deref(),
+            Some("ls")
+        );
+    }
+
+    #[test]
+    fn feed_merges_cumulative_tool_details_and_late_titles() {
+        let start = ToolCallDetail {
+            name: Some("bash".to_string()),
+            title: Some("Run tests".to_string()),
+            kind: Some(favetto_wire::model::ToolKind::Execute),
+            input: Some(serde_json::json!({
+                "command": "cargo test",
+                "cwd": "/repo",
+            })),
+            ..Default::default()
+        };
+        let update = ToolCallDetail {
+            title: Some("Run favetto tests".to_string()),
+            input: Some(serde_json::json!({
+                "command": ["cargo", "test", "-p", "favetto"],
+                "cwd": "/repo",
+            })),
+            status: Some(ToolCallStatus::InProgress),
+            ..Default::default()
+        };
+        let finish = ToolCallDetail {
+            status: Some(ToolCallStatus::Completed),
+            output: Some(serde_json::json!("ok")),
+            ..Default::default()
+        };
+        let events = vec![
+            push(
+                1,
+                AgentStateEvent::ToolStarted {
+                    id: "c1".into(),
+                    name: "bash".into(),
+                    input: serde_json::json!({}),
+                    detail: Some(Box::new(start)),
+                },
+            ),
+            push(
+                2,
+                AgentStateEvent::ToolUpdated {
+                    id: "c1".into(),
+                    partial: serde_json::Value::Null,
+                    detail: Some(Box::new(update)),
+                },
+            ),
+            push(
+                3,
+                AgentStateEvent::ToolFinished {
+                    id: "c1".into(),
+                    name: "bash".into(),
+                    ok: true,
+                    output: Some(serde_json::json!("legacy")),
+                    detail: Some(Box::new(finish)),
+                },
+            ),
+        ];
+
+        let feed = build_feed(&events);
+        let FeedItem::Tool {
+            name,
+            input,
+            status,
+            output,
+            detail,
+            ..
+        } = &feed[0]
+        else {
+            panic!("expected a tool card, got {:?}", feed[0]);
+        };
+        assert_eq!(name, "bash");
+        assert_eq!(status, &ToolStatus::Ok);
+        assert_eq!(
+            input,
+            &serde_json::json!({
+                "command": ["cargo", "test", "-p", "favetto"],
+                "cwd": "/repo",
+            })
+        );
+        // The legacy finish output keeps precedence over the detail's copy.
+        assert_eq!(output, &Some(serde_json::json!("legacy")));
+
+        let detail = detail.as_deref().expect("merged detail");
+        assert_eq!(detail.title.as_deref(), Some("Run favetto tests"));
+        assert_eq!(
+            detail.kind,
+            Some(favetto_wire::model::ToolKind::Execute),
+            "an update that omits kind must not clear an earlier snapshot"
+        );
+        assert_eq!(detail.status, Some(ToolCallStatus::Completed));
+        assert_eq!(
+            tool_summary(Some(detail), input).as_deref(),
+            Some("cargo test -p favetto")
+        );
+    }
+
+    #[test]
+    fn summary_feed_carries_tool_call_detail() {
+        let summary = RunSummary {
+            tool_calls: vec![favetto_wire::model::ToolCall {
+                id: "c1".to_string(),
+                name: "bash".to_string(),
+                input: serde_json::json!({ "cwd": "/repo" }),
+                ok: true,
+                output: None,
+                detail: Some(Box::new(ToolCallDetail {
+                    title: Some("Run tests".to_string()),
+                    input: Some(serde_json::json!({ "command": "cargo test" })),
+                    ..Default::default()
+                })),
+            }],
+            ..Default::default()
+        };
+        let feed = summary_feed(&summary);
+        let FeedItem::Tool { detail, input, .. } = &feed[0] else {
+            panic!("expected a tool card, got {:?}", feed[0]);
+        };
+        assert_eq!(
+            tool_summary(detail.as_deref(), input).as_deref(),
+            Some("cargo test")
+        );
     }
 
     #[test]
