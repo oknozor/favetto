@@ -20,6 +20,7 @@ fn session(id: &str, agent: &str, headless: bool, running: bool) -> AgentSession
         running,
         headless,
         session_id: None,
+        title: None,
         awaiting_input: None,
         activity: None,
         usage: None,

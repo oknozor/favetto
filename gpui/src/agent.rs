@@ -574,6 +574,7 @@ mod tests {
             running,
             headless: false,
             session_id: None,
+            title: None,
             awaiting_input: None,
             activity: None,
             usage: None,

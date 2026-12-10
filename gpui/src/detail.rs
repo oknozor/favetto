@@ -2772,6 +2772,7 @@ mod tests {
             running: true,
             headless: true,
             session_id: None,
+            title: None,
             awaiting_input: Some(favetto_wire::model::AwaitingInputReason {
                 kind: request.kind,
                 message: request.message.clone(),
@@ -3020,6 +3021,7 @@ mod tests {
                 running,
                 headless: true,
                 session_id: None,
+                title: None,
                 awaiting_input: None,
                 activity: None,
                 usage: None,

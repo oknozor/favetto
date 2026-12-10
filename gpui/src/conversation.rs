@@ -1969,6 +1969,7 @@ mod tests {
             running: true,
             headless: true,
             session_id: None,
+            title: None,
             awaiting_input: None,
             activity: None,
             usage: None,

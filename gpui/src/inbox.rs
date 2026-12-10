@@ -33,6 +33,16 @@ pub const RECENT_LIMIT: usize = 20;
 /// the desktop client spells tasks the same way the TUI and web do).
 const REPO_PREFIX: &str = "repo:";
 
+/// Trim an agent-reported title, treating whitespace-only text as unknown.
+///
+/// Run-list rows use the same rule as the Agent panel's
+/// [`SessionMenuRow::display_title`](crate::session_menu::SessionMenuRow::display_title),
+/// so an empty title never renders as a placeholder.
+pub fn normalized_title(title: &str) -> Option<String> {
+    let title = title.trim();
+    (!title.is_empty()).then(|| title.to_string())
+}
+
 /// A task/session status as the UI renders it.
 ///
 /// Derivation is deliberately string-based: an unrecognised value from a newer
@@ -131,6 +141,8 @@ pub struct NeedsRow {
     pub status: StatusKind,
     /// The task name with the `repo:<name>/` prefix stripped.
     pub task_name: String,
+    /// The agent's generated session title, when it reported one.
+    pub session_title: Option<String>,
     /// The agent entry that owns the session, when the daemon reports one.
     pub agent: Option<String>,
     /// Execution attempt, when the row is backed by a task.
@@ -152,6 +164,8 @@ pub struct RecentRow {
     pub status: StatusKind,
     /// The task name with the repo prefix stripped.
     pub name: String,
+    /// The agent's generated session title, when it reported one.
+    pub session_title: Option<String>,
     /// The repo namespace, when the task is repo-local.
     pub repo: Option<String>,
     /// Elapsed time for a live run, total time for a finished one.
@@ -225,11 +239,15 @@ pub fn build(
 ) -> InboxRows {
     let mut session_by_task: HashMap<&str, &AgentSessionInfo> = HashMap::new();
     let mut awaiting_by_task: HashMap<&str, &AgentSessionInfo> = HashMap::new();
+    let mut titles_by_task: HashMap<&str, String> = HashMap::new();
     for session in sessions {
         let Some(task_id) = session.task_id.as_deref() else {
             continue;
         };
         session_by_task.entry(task_id).or_insert(session);
+        if let Some(title) = session.title.as_deref().and_then(normalized_title) {
+            titles_by_task.entry(task_id).or_insert(title);
+        }
         if session.awaiting_input.is_some() {
             awaiting_by_task.entry(task_id).or_insert(session);
         }
@@ -265,6 +283,11 @@ pub fn build(
                     key: InboxKey::Task(task.id),
                     status: StatusKind::from_task_status(task.status),
                     task_name: task_display_name(&task.name).to_string(),
+                    session_title: titles_by_task
+                        .get(task_id.as_str())
+                        .map(String::as_str)
+                        .or(task.session_title.as_deref())
+                        .and_then(normalized_title),
                     agent,
                     attempt: Some(task.attempt),
                     since: task.started_at.unwrap_or(task.created_at),
@@ -293,6 +316,11 @@ pub fn build(
                         task_name: launch_failure
                             .map(|failure| failure.target.clone())
                             .unwrap_or_else(|| task_display_name(&task.name).to_string()),
+                        session_title: titles_by_task
+                            .get(task_id.as_str())
+                            .map(String::as_str)
+                            .or(task.session_title.as_deref())
+                            .and_then(normalized_title),
                         agent,
                         attempt: Some(task.attempt),
                         since,
@@ -337,6 +365,7 @@ pub fn build(
                 key: InboxKey::Session(session.id.clone()),
                 status: StatusKind::AwaitingInput,
                 task_name: "Unknown task".to_string(),
+                session_title: session.title.as_deref().and_then(normalized_title),
                 agent: Some(session.agent.clone()),
                 attempt: None,
                 // No session start time is on the wire; use now so the row
@@ -372,6 +401,9 @@ pub fn build(
                 if row.agent.is_none() {
                     row.agent = Some(session.agent.clone());
                 }
+                if row.session_title.is_none() {
+                    row.session_title = session.title.as_deref().and_then(normalized_title);
+                }
             }
             continue;
         }
@@ -380,6 +412,11 @@ pub fn build(
             key: InboxKey::Task(task.id),
             status: StatusKind::AwaitingInput,
             task_name: task_display_name(&task.name).to_string(),
+            session_title: session
+                .title
+                .as_deref()
+                .or(task.session_title.as_deref())
+                .and_then(normalized_title),
             agent: Some(session.agent.clone()),
             attempt: Some(task.attempt),
             since: task.started_at.unwrap_or(task.created_at),
@@ -421,6 +458,11 @@ pub fn build(
             task_id: task.id,
             status: StatusKind::from_task_status(task.status),
             name: task_display_name(&task.name).to_string(),
+            session_title: titles_by_task
+                .get(task.id.to_string().as_str())
+                .map(String::as_str)
+                .or(task.session_title.as_deref())
+                .and_then(normalized_title),
             repo: task_repo(&task.name).map(str::to_string),
             duration: task_duration(task, now),
             // A live session wins; a finished run falls back to the usage
@@ -587,6 +629,7 @@ mod tests {
             running: true,
             headless: true,
             session_id: None,
+            title: None,
             awaiting_input: awaiting,
             activity: None,
             usage: None,
@@ -972,6 +1015,68 @@ mod tests {
             3,
             "global rows are visible with no active repo"
         );
+    }
+
+    #[test]
+    fn rows_prefer_the_live_session_title_and_trim_it() {
+        let now = at(0);
+        let mut awaiting = task(1, "repo:favetto/triage", TaskStatus::AwaitingInput, at(-10));
+        awaiting.started_at = Some(at(-10));
+        awaiting.session_title = Some("Old persisted title".to_string());
+        let mut done = task(2, "repo:favetto/done", TaskStatus::Succeeded, at(-5));
+        done.session_title = Some("Finished title".to_string());
+
+        let mut awaiting_session = session("s1", Some(awaiting.id), "opencode", None);
+        awaiting_session.title = Some("  Live triage  ".to_string());
+        let mut done_session = session("s2", Some(done.id), "opencode", None);
+        done_session.title = Some(" Live run ".to_string());
+
+        let rows = build(
+            &[awaiting, done],
+            &[awaiting_session, done_session],
+            None,
+            now,
+        );
+        assert_eq!(rows.needs[0].session_title.as_deref(), Some("Live triage"));
+        assert_eq!(rows.recent[0].session_title.as_deref(), Some("Live run"));
+    }
+
+    #[test]
+    fn finished_rows_fall_back_to_the_persisted_task_title() {
+        let now = at(0);
+        let mut done = task(1, "repo:favetto/done", TaskStatus::Succeeded, at(-5));
+        done.session_title = Some("Persisted title".to_string());
+
+        let rows = build(&[done], &[], None, now);
+        assert_eq!(
+            rows.recent[0].session_title.as_deref(),
+            Some("Persisted title")
+        );
+    }
+
+    #[test]
+    fn empty_and_whitespace_only_titles_are_ignored() {
+        let now = at(0);
+        let mut done = task(1, "done", TaskStatus::Succeeded, at(-10));
+        done.session_title = Some("   ".to_string());
+        let mut running = task(2, "live", TaskStatus::Running, at(-5));
+        running.started_at = Some(at(-5));
+        let mut live = session("s2", Some(running.id), "opencode", None);
+        live.title = Some("\t \n".to_string());
+
+        let rows = build(&[done, running], &[live], None, now);
+        assert!(rows.recent.iter().all(|row| row.session_title.is_none()));
+    }
+
+    #[test]
+    fn a_session_only_row_uses_its_own_title() {
+        let now = at(0);
+        let mut orphan = session("s-orphan", None, "claude", Some(permission("Allow?")));
+        orphan.title = Some("Orphan title".to_string());
+
+        let rows = build(&[], &[orphan], None, now);
+        assert_eq!(rows.needs[0].task_name, "Unknown task");
+        assert_eq!(rows.needs[0].session_title.as_deref(), Some("Orphan title"));
     }
 
     #[test]

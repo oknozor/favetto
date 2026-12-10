@@ -684,6 +684,9 @@ fn task_row(
                 .text_color(theme.colors.text)
                 .child(row.name.clone()),
         )
+        .when_some(row.session_title.clone(), |line, title| {
+            line.child(meta_chip(theme, title))
+        })
         .when_some(row.repo.clone(), |line, repo| {
             line.child(meta_chip(theme, format!("repo:{repo}")))
         })
