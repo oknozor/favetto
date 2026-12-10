@@ -611,6 +611,8 @@ pub enum TextTarget {
     Palette,
     /// The repository picker filter.
     RepoPicker,
+    /// The Ctrl+P quick-launch task picker search field.
+    QuickTaskPicker,
     /// The Tasks search field.
     TasksSearch,
     /// The Catalog search field.

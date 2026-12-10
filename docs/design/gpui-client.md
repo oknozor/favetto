@@ -56,7 +56,9 @@ without relearning the product.
   (the daemon rejects them too), and confirming permanently removes the row, its
   attempts and its dependency edges after an explicit, named warning.
 - **Keyboard first** (**Fitts's Law**): every list is operable with ↑/↓/Enter;
-  `⌘K` (Ctrl+K) opens a searchable command palette; `g`-prefixed jumps
+  `⌘K` (Ctrl+K) opens a searchable command palette; `⌘P` (Ctrl+P) opens a
+  quick-launch picker scoped to the active repo plus the global tasks, reusing
+  the Catalog's fuzzy search and launch sheet; `g`-prefixed jumps
   (`g i`, `g t`, `g a`, `g c`, `g w`, `g s`) mirror the TUI's muscle memory
   (**Jakob's Law**).
 

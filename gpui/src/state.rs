@@ -36,6 +36,7 @@ use crate::daemon_config::{DaemonConfigState, DaemonConfigStatus};
 use crate::detail::{DetailTab, PendingElicitation, PendingRequest, TaskDetail};
 use crate::inbox::{self, InboxKey, InboxRows};
 use crate::launch::{self, LaunchFailure};
+use crate::quick_tasks::{QuickTaskPicker, QuickTaskRow};
 use crate::repos::{self, RepoPicker};
 use crate::routes::Route;
 use crate::runtime::{PingSnapshot, Runtime, Update};
@@ -324,6 +325,8 @@ pub struct ClientState {
     repos_loaded: bool,
     /// The searchable switcher's transient state.
     repo_picker: RepoPicker,
+    /// The Ctrl+P quick-launch picker, independent of the Catalog surface.
+    quick_tasks: QuickTaskPicker,
     /// The focus handle the shell keeps while a route-level text field is
     /// active. Platform IME/paste is registered against it.
     shell_focus: Option<FocusHandle>,
@@ -421,6 +424,7 @@ impl ClientState {
             active_repo: None,
             repos_loaded: false,
             repo_picker: RepoPicker::default(),
+            quick_tasks: QuickTaskPicker::default(),
             shell_focus: None,
             text_edit: TextEditState::default(),
             read_only_selection: SelectionStore::default(),
@@ -3896,6 +3900,62 @@ impl ClientState {
         }
     }
 
+    /// The Ctrl+P quick-launch picker's transient state.
+    pub fn quick_tasks(&self) -> &QuickTaskPicker {
+        &self.quick_tasks
+    }
+
+    pub fn quick_tasks_open(&self) -> bool {
+        self.quick_tasks.is_open()
+    }
+
+    /// The scoped, filtered quick-launch rows.
+    pub fn quick_task_rows(&self) -> Vec<QuickTaskRow> {
+        self.quick_tasks
+            .rows(self.catalog.entries(), self.active_repo.as_deref())
+    }
+
+    /// Open the picker and refresh the catalog while keeping cached entries
+    /// usable. The Catalog surface's own query and selection are untouched.
+    pub fn open_quick_tasks(&mut self) {
+        self.quick_tasks.open();
+        self.refresh_catalog();
+    }
+
+    pub fn close_quick_tasks(&mut self) {
+        self.quick_tasks.close();
+    }
+
+    pub fn move_quick_task_selection(&mut self, delta: isize) {
+        self.quick_tasks
+            .move_selection(delta, self.catalog.entries(), self.active_repo.as_deref());
+    }
+
+    /// Highlight a row (a click).
+    pub fn select_quick_task(&mut self, index: usize) {
+        self.quick_tasks
+            .select(index, self.catalog.entries(), self.active_repo.as_deref());
+    }
+
+    /// Open the Catalog launch sheet for the highlighted task. The picker is a
+    /// global overlay, so confirming navigates to the Catalog surface where
+    /// that one `LaunchForm` is painted and submitted.
+    pub fn open_highlighted_quick_task(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(name) = self
+            .quick_tasks
+            .selected_name(self.catalog.entries(), self.active_repo.as_deref())
+        else {
+            return false;
+        };
+        self.quick_tasks.close();
+        self.navigate(Route::Catalog);
+        let opened = self.open_catalog_launch(&name, cx);
+        if opened {
+            self.select_catalog_entry(&name);
+        }
+        opened
+    }
+
     /// The current Needs you + Recent groups, derived from the latest snapshot.
     ///
     /// Memoized: the result is shared by `Rc`, so the Inbox and the sidebar
@@ -4104,6 +4164,9 @@ impl ClientState {
     /// old `on_key_down` routing: modals first, the follow-up composer before
     /// route search, then the surface's own field.
     pub fn active_text_target(&self) -> Option<TextTarget> {
+        if self.quick_tasks.is_open() {
+            return Some(TextTarget::QuickTaskPicker);
+        }
         if self.repo_picker.is_open() {
             return Some(TextTarget::RepoPicker);
         }
@@ -4180,6 +4243,7 @@ impl ClientState {
         match target {
             TextTarget::Palette => None,
             TextTarget::RepoPicker => Some(self.repo_picker.input()),
+            TextTarget::QuickTaskPicker => Some(self.quick_tasks.input()),
             TextTarget::TasksSearch => Some(&self.tasks_query),
             TextTarget::CatalogSearch => Some(self.catalog.search_input()),
             TextTarget::CatalogLaunchVar(_) | TextTarget::CatalogLaunchModel => {
@@ -4213,6 +4277,7 @@ impl ClientState {
         match target {
             TextTarget::Palette => None,
             TextTarget::RepoPicker => Some(self.repo_picker.input_mut()),
+            TextTarget::QuickTaskPicker => Some(self.quick_tasks.input_mut()),
             TextTarget::TasksSearch => Some(&mut self.tasks_query),
             TextTarget::CatalogSearch => Some(self.catalog.search_input_mut()),
             TextTarget::CatalogLaunchVar(_) | TextTarget::CatalogLaunchModel => {
@@ -4247,7 +4312,7 @@ impl ClientState {
         // A real text field owns the clipboard shortcuts once it is focused.
         self.clear_read_only_selection();
         match target {
-            TextTarget::Palette | TextTarget::RepoPicker => {}
+            TextTarget::Palette | TextTarget::RepoPicker | TextTarget::QuickTaskPicker => {}
             TextTarget::TasksSearch => self.activate_tasks_search(),
             TextTarget::CatalogSearch => self.activate_catalog_search(),
             TextTarget::CatalogLaunchVar(index) => self.focus_catalog_field(index),
@@ -4290,6 +4355,10 @@ impl ClientState {
         match target {
             TextTarget::Palette | TextTarget::RepoPicker => {
                 self.repo_picker.after_edit(&self.repos);
+            }
+            TextTarget::QuickTaskPicker => {
+                self.quick_tasks
+                    .after_edit(self.catalog.entries(), self.active_repo.as_deref());
             }
             TextTarget::TasksSearch => self.tasks_selected_index = 0,
             TextTarget::CatalogSearch => {
@@ -5939,6 +6008,7 @@ impl ClientState {
             active_repo: None,
             repos_loaded: false,
             repo_picker: RepoPicker::default(),
+            quick_tasks: QuickTaskPicker::default(),
             shell_focus: None,
             text_edit: TextEditState::default(),
             read_only_selection: SelectionStore::default(),
@@ -5978,6 +6048,69 @@ mod tests {
 
         assert!(ConnectionState::Connected.is_connected());
         assert!(!ConnectionState::Connecting.is_connected());
+    }
+
+    #[test]
+    fn the_quick_task_picker_owns_its_buffer_and_leaves_the_catalog_alone() {
+        fn entry(name: &str, repo: Option<&str>) -> favetto_wire::rpc::CatalogEntry {
+            favetto_wire::rpc::CatalogEntry {
+                name: name.to_string(),
+                agent: None,
+                provider: None,
+                model: None,
+                cwd: None,
+                schedule: None,
+                kind: "agent".to_string(),
+                needs: None,
+                mcp: None,
+                vars: Vec::new(),
+                prompt: String::new(),
+                repo: repo.map(str::to_string),
+            }
+        }
+
+        let mut state = ClientState::test_instance();
+        state.active_route = Route::Catalog;
+        state.active_repo = Some("favetto".to_string());
+        state.catalog.set_entries(vec![
+            entry("repo:favetto/triage", Some("favetto")),
+            entry("repo:web/release", Some("web")),
+            entry("global/hello", None),
+        ]);
+        state.activate_catalog_search();
+        state.catalog.toggle_collapsed("repo:favetto");
+        state.catalog.select("repo:favetto/triage");
+
+        state.quick_tasks.open();
+        assert_eq!(
+            state.active_text_target(),
+            Some(TextTarget::QuickTaskPicker)
+        );
+        assert_eq!(
+            state.quick_task_rows().len(),
+            2,
+            "the active repo plus globals, never another repo"
+        );
+
+        state
+            .text_input_mut(TextTarget::QuickTaskPicker)
+            .expect("quick picker buffer")
+            .insert("hello");
+        state.after_text_edit(TextTarget::QuickTaskPicker);
+
+        assert_eq!(state.catalog.query(), "", "the Catalog search is untouched");
+        assert!(
+            state.catalog.is_collapsed("repo:favetto"),
+            "collapsed groups survive the picker"
+        );
+        assert_eq!(state.catalog.selected(), Some("repo:favetto/triage"));
+
+        state.quick_tasks.close();
+        assert_eq!(
+            state.active_text_target(),
+            Some(TextTarget::CatalogSearch),
+            "the Catalog search regains the keyboard"
+        );
     }
 
     #[test]
