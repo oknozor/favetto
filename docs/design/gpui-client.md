@@ -73,7 +73,7 @@ without relearning the product.
 | **Catalog** | Find and launch a definition | Start with variables |
 | **Workflows** | One root's DAG and progress | Inspect; cancel root / retry node |
 | **Schedules** | Recurring triggers | Create/edit/delete |
-| **Settings** | Connection, daemon config, agents, theme | Test connection; edit/save the daemon config form |
+| **Settings** | Connection, daemon config, agents, appearance, about | Test connection; edit/save the daemon config form |
 
 The task detail and the Agent surface share one conversation implementation
 (`gpui/src/conversation.rs` for the model and `gpui/src/views/conversation.rs`
@@ -88,6 +88,18 @@ ACP auth actions are gated by `gpui/src/agent_auth.rs` to mirror the daemon:
 sign-in is offered only for `required`/`failed` sessions and sign-out only for a
 `not_required` session whose agent advertises logout. The Settings Agents card
 reports auth status read-only and never emits per-session actions.
+
+Settings is one surface split into five sub-sections (Connection, Daemon config,
+Agents, Appearance, About). Wide windows use a vertical section rail left of the
+content; below the narrow breakpoint the rail becomes a wrapping row of tabs
+under the header. Exactly one card renders in the shared scroll area, the
+selected section persists for the session, and switching resets the scroll to
+the top and moves focus to the section's first visible control. The connection
+and daemon drafts live outside the view, so edits, dirty/invalid state and test
+results survive every switch. Nav items carry glyph + word status (connection,
+daemon draft, agent count) rather than colour alone, and `Ctrl+Tab` /
+`Ctrl+Shift+Tab` step through the sections without stealing typing, `Tab`,
+`⌘↵` or `Ctrl+T`.
 
 ---
 
@@ -105,7 +117,7 @@ Each row names the element, the change, and the expected effect.
 | **Peak-End Rule** | Task detail ends with a clear outcome block (succeeded/failed/cancelled + duration + usage); errors carry a copyable message and a retry action. | More vertical space in the detail pane. |
 | **Law of Common Region** | Sidebar, list and detail are three bounded surfaces with 1 px separators and consistent 12/16 px insets. | Less "edge-to-edge" density. |
 | **Law of Proximity** | Status, agent and repo form one metadata cluster; actions are separated by a spacer. | Requires consistent spacing tokens. |
-| **Miller's Law / Chunking** | Inbox groups "Needs you" vs "Recent"; task detail uses two tabs (Output, Runs) because the live feed and the durable run log are the same view; settings split into Connection / Agents / Appearance. | Some content is one click away. |
+| **Miller's Law / Chunking** | Inbox groups "Needs you" vs "Recent"; task detail uses two tabs (Output, Runs) because the live feed and the durable run log are the same view; settings split into Connection / Daemon config / Agents / Appearance / About. | Some content is one click away. |
 | **Von Restorff** | Awaiting-input rows use an accent stripe + icon; destructive buttons are the only danger-colored control on screen. | Accent must remain accessible in both themes. |
 | **Goal-Gradient** | Workflows show `done / total` and a progress bar; the task header shows `attempt n of m` when retries are configured. | Progress must not be faked when totals are unknown. |
 | **Working Memory** | The detail header stays pinned with name, status, agent, repo and elapsed time; the palette remembers the last query per session. | Slightly taller header. |

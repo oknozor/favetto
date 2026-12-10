@@ -27,14 +27,14 @@ use crate::actions::{
     QuickTaskConfirm, QuickTaskDown, QuickTaskUp, Refresh, RepoPickerConfirm, RepoPickerDown,
     RepoPickerUp, ScheduleDelete, ScheduleEdit, ScheduleFieldNext, ScheduleFieldPrev, ScheduleNew,
     ScheduleSubmit, ScheduleToggleEnabled, SettingsActivate, SettingsFieldNext, SettingsFieldPrev,
-    SettingsSave, SettingsTest, TaskCancel, TaskConfirmAccept, TaskConfirmReject,
-    TaskDismissLaunch, TaskFilterNext, TaskFilterPrev, TaskRetry, TaskSearch, TextBackspace,
-    TextCopy, TextCut, TextDelete, TextDeleteWordBackward, TextDeleteWordForward, TextMoveDown,
-    TextMoveEnd, TextMoveHome, TextMoveLeft, TextMoveRight, TextMoveUp, TextMoveWordLeft,
-    TextMoveWordRight, TextNewline, TextPaste, TextSelectAll, TextSelectDown, TextSelectEnd,
-    TextSelectHome, TextSelectLeft, TextSelectRight, TextSelectUp, TextSelectWordLeft,
-    TextSelectWordRight, TogglePalette, ToggleShortcuts, WorkflowCancelRoot, WorkflowOpenInTasks,
-    WorkflowRetryInstance, WorkflowRootNext, WorkflowRootPrev,
+    SettingsSave, SettingsSectionNext, SettingsSectionPrev, SettingsTest, TaskCancel,
+    TaskConfirmAccept, TaskConfirmReject, TaskDismissLaunch, TaskFilterNext, TaskFilterPrev,
+    TaskRetry, TaskSearch, TextBackspace, TextCopy, TextCut, TextDelete, TextDeleteWordBackward,
+    TextDeleteWordForward, TextMoveDown, TextMoveEnd, TextMoveHome, TextMoveLeft, TextMoveRight,
+    TextMoveUp, TextMoveWordLeft, TextMoveWordRight, TextNewline, TextPaste, TextSelectAll,
+    TextSelectDown, TextSelectEnd, TextSelectHome, TextSelectLeft, TextSelectRight, TextSelectUp,
+    TextSelectWordLeft, TextSelectWordRight, TogglePalette, ToggleShortcuts, WorkflowCancelRoot,
+    WorkflowOpenInTasks, WorkflowRetryInstance, WorkflowRootNext, WorkflowRootPrev,
 };
 use crate::catalog::{CatalogStatus, OneShotFocus};
 use crate::components;
@@ -866,6 +866,13 @@ impl RootView {
     fn test_settings(&mut self, cx: &mut Context<Self>) {
         self.state.update(cx, |state, cx| {
             state.test_connection(cx);
+            cx.notify();
+        });
+    }
+
+    fn cycle_settings_section(&mut self, delta: isize, cx: &mut Context<Self>) {
+        self.state.update(cx, |state, cx| {
+            state.settings_cycle_section(delta);
             cx.notify();
         });
     }
@@ -3414,6 +3421,12 @@ impl Render for RootView {
             }))
             .on_action(cx.listener(|this, _: &SettingsTest, _window, cx| {
                 this.test_settings(cx);
+            }))
+            .on_action(cx.listener(|this, _: &SettingsSectionNext, _window, cx| {
+                this.cycle_settings_section(1, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SettingsSectionPrev, _window, cx| {
+                this.cycle_settings_section(-1, cx);
             }))
             .on_action(cx.listener(|this, _: &TaskCancel, _window, cx| {
                 this.request_task_action(TaskCommand::Cancel, cx);

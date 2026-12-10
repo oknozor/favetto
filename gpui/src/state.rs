@@ -48,7 +48,7 @@ use crate::schedules::{
 use crate::selectable_text::SelectableTextLayout;
 use crate::selection::{SelectionStore, TextSelection};
 use crate::session_menu::{self, SessionMenu, SessionMenuAction, SessionMenuRow};
-use crate::settings::{SettingsActivate, SettingsFocus, SettingsState};
+use crate::settings::{SettingsActivate, SettingsFocus, SettingsSection, SettingsState};
 use crate::sse::Push;
 use crate::tasks::{self, TaskAction, TaskCommand, TaskFilter, TaskList};
 use crate::text_element::{TextEditState, TextHost};
@@ -2673,11 +2673,32 @@ impl ClientState {
         self.config.thinking
     }
 
+    /// The active Settings sub-section.
+    pub fn settings_section(&self) -> SettingsSection {
+        self.settings.section()
+    }
+
+    /// Select a Settings sub-section from the nav. The connection and daemon
+    /// drafts stay in their respective models; only visibility and focus change.
+    pub fn settings_select_section(&mut self, section: SettingsSection) -> bool {
+        self.settings.set_section(section)
+    }
+
+    /// Ctrl+Tab / Ctrl+Shift+Tab inside Settings.
+    pub fn settings_cycle_section(&mut self, delta: isize) {
+        self.settings.cycle_section(delta);
+    }
+
     pub fn settings_cycle_focus(&mut self, delta: isize) {
+        let agents_retry_available =
+            matches!(self.snapshot_status(), SnapshotStatus::Failed { .. })
+                && self.agent_roster().is_empty();
         self.settings
             .set_daemon_controls(self.daemon_config.control_count());
         self.settings
             .set_daemon_advanced(self.daemon_config.is_advanced());
+        self.settings
+            .set_agents_retry_available(agents_retry_available);
         self.settings.cycle_focus(delta);
     }
 
@@ -2739,12 +2760,23 @@ impl ClientState {
                 } else if self.daemon_config.control_count() > 0 {
                     SettingsFocus::DaemonControl(0)
                 } else {
-                    SettingsFocus::DaemonForm
+                    SettingsFocus::DaemonAdvanced
                 }));
                 cx.notify();
             }
             SettingsActivate::DaemonSave => self.save_daemon_config(cx),
             SettingsActivate::DaemonReload => self.reload_daemon_config(cx),
+            SettingsActivate::Section => {
+                if let Some(SettingsFocus::Section(section)) = self.settings.focus() {
+                    self.settings.set_section(section);
+                }
+                cx.notify();
+            }
+            SettingsActivate::AgentsRetry => {
+                self.refresh_snapshot();
+                cx.notify();
+            }
+            SettingsActivate::Docs => cx.open_url(crate::settings::DOCS_URL),
             SettingsActivate::Next => self.settings.cycle_focus(1),
         }
     }
@@ -2812,18 +2844,19 @@ impl ClientState {
         cx.notify();
     }
 
-    /// `<secondary-enter>`: save whichever Settings surface has focus.
+    /// `<secondary-enter>`: save whichever Settings section is active.
     pub fn settings_save(&mut self, cx: &mut Context<Self>) {
-        if matches!(
-            self.settings.focus(),
-            Some(
-                SettingsFocus::DaemonControl(_)
-                    | SettingsFocus::DaemonRaw
-                    | SettingsFocus::DaemonForm
-                    | SettingsFocus::DaemonAdvanced
-                    | SettingsFocus::DaemonSave
+        if self.settings.section() == SettingsSection::Daemon
+            || matches!(
+                self.settings.focus(),
+                Some(
+                    SettingsFocus::DaemonControl(_)
+                        | SettingsFocus::DaemonRaw
+                        | SettingsFocus::DaemonAdvanced
+                        | SettingsFocus::DaemonSave
+                )
             )
-        ) {
+        {
             self.save_daemon_config(cx);
         } else {
             self.save_connection_settings(cx);

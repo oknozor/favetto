@@ -52,7 +52,7 @@ At the time of the run `repos.list` reported active repo `favetto`, while
 | Open a task | `Enter` (and a row click) opened the highlighted `gpui/11-verify` run. The pinned header showed status `running`, `repo favetto`, `agent opencode`, `attempt 1` and elapsed time. |
 | Switch tabs | Output → Runs both rendered. Output showed the merged live/durable feed (including tool-use rows, or its explicit "No structured output yet" state); Runs showed attempt 1 as running. |
 | Catalog preview | `g c` (and the command palette) opened Catalog with **73 definitions** grouped by repo. The selected `repo:bookman/fx_pr_conflict` preview highlighted its TOML front matter, drew the `---` separator and rendered the Markdown body (headings, lists and fenced code); **Copy** still supplied the raw source. No launch sheet was submitted. |
-| Settings | `Ctrl+,` opened Settings. **Test connection** (`Ctrl+T`) reported `✓ http://127.0.0.1:7878 answered in 1 ms · cwd /home/okno`. Agents listed claude/opencode/pi/vibe as available. |
+| Settings | `Ctrl+,` opened Settings on the **Connection** section; the rail listed Connection, Daemon config, Agents, Appearance and About, and each section showed only its own card. **Test connection** (`Ctrl+T`) reported `✓ http://127.0.0.1:7878 answered in 1 ms · cwd /home/okno`. Agents listed claude/opencode/pi/vibe as available. |
 
 This was the one safe action used: a draft `system.ping` from Settings. No
 `tasks.start`, `tasks.start_oneshot`, `tasks.cancel`, `tasks.retry`,
@@ -92,8 +92,11 @@ added to the repository.
    folder, and the preview pane shows the selected TOML front matter and
    rendered Markdown body with its raw source still on **Copy**. Do not submit
    the launch sheet.
-8. In Settings: test the current connection; edit an endpoint without saving to
-   see the normalized preview; `Esc` leaves the fields.
+8. In Settings: use the rail (or `Ctrl+Tab` / `Ctrl+Shift+Tab`) to visit all five
+   sections; confirm only the selected card renders, the scroll resets, and an
+   unsaved endpoint/daemon edit survives leaving and returning. Test the current
+   connection; edit an endpoint without saving to see the normalized preview;
+   `Esc` leaves the fields.
 9. Wrong token: replace `token` in `gpui.toml` with a bad value, relaunch, and
    confirm **Unauthorized** plus the token path.
 10. Outage: stop the daemon and confirm **Reconnecting**; start it again and

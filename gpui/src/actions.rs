@@ -155,6 +155,10 @@ actions!(
         SettingsSave,
         /// Test the draft connection (`⌘T` / `Ctrl+T`).
         SettingsTest,
+        /// Move to the next Settings sub-section (`Ctrl+Tab`).
+        SettingsSectionNext,
+        /// Move to the previous Settings sub-section (`Ctrl+Shift+Tab`).
+        SettingsSectionPrev,
         /// Send the follow-up prompt (`↵` inside the composer).
         DetailPromptSend,
         /// Accept the highlighted slash-command completion (Tab).
@@ -619,6 +623,18 @@ pub fn bindings() -> Vec<KeyBinding> {
         KeyBinding::new(
             "secondary-t",
             SettingsTest,
+            Some("Settings && !Palette && !Shortcuts"),
+        ),
+        // Section switching keeps the Settings surface one chord away without
+        // stealing Tab, Enter, Ctrl+Enter or Ctrl+T from the active controls.
+        KeyBinding::new(
+            "secondary-tab",
+            SettingsSectionNext,
+            Some("Settings && !Palette && !Shortcuts"),
+        ),
+        KeyBinding::new(
+            "secondary-shift-tab",
+            SettingsSectionPrev,
             Some("Settings && !Palette && !Shortcuts"),
         ),
         // The repository picker owns the keyboard while it is open. These are
@@ -1390,6 +1406,8 @@ mod tests {
             ("SettingsActivate", "enter"),
             ("SettingsSave", "enter"),
             ("SettingsTest", "t"),
+            ("SettingsSectionNext", "tab"),
+            ("SettingsSectionPrev", "tab"),
         ] {
             let matches: Vec<_> = bindings()
                 .into_iter()
