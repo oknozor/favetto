@@ -135,6 +135,7 @@ pub fn summary_feed(summary: &RunSummary) -> Vec<FeedItem> {
     }
     if !summary.reasoning.trim().is_empty() {
         items.push(FeedItem::Reasoning {
+            id: SUMMARY_REASONING_ID,
             text: summary.reasoning.clone(),
             streaming: false,
         });
@@ -355,6 +356,44 @@ impl ToolStatus {
     }
 }
 
+/// The stable id used for the single reasoning row rebuilt from a durable
+/// [`RunSummary`]. Event-backed rows use their first event `seq` instead.
+pub const SUMMARY_REASONING_ID: u64 = u64::MAX;
+
+/// Per-row disclosure state for reasoning blocks.
+///
+/// Explicit toggles are keyed by the reasoning run's stable id, never by its
+/// list index, so they survive streaming deltas, feed rebuilds and scrolling.
+/// A run that is still streaming defaults to expanded so progress stays visible;
+/// once it finishes it follows the configured default unless the user toggled
+/// that row.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ReasoningFold {
+    overrides: HashMap<u64, bool>,
+}
+
+impl ReasoningFold {
+    /// Whether the row with `id` shows its body.
+    pub fn is_expanded(&self, id: u64, streaming: bool, default_expanded: bool) -> bool {
+        self.overrides
+            .get(&id)
+            .copied()
+            .unwrap_or(streaming || default_expanded)
+    }
+
+    /// Flip one row and remember the choice. Returns the new expanded state.
+    pub fn toggle(&mut self, id: u64, streaming: bool, default_expanded: bool) -> bool {
+        let expanded = !self.is_expanded(id, streaming, default_expanded);
+        self.overrides.insert(id, expanded);
+        expanded
+    }
+
+    /// Drop every override, e.g. when the panel switches to another feed.
+    pub fn clear(&mut self) {
+        self.overrides.clear();
+    }
+}
+
 /// One renderable entry in the structured event feed.
 #[derive(Clone, Debug, PartialEq)]
 pub enum FeedItem {
@@ -367,6 +406,8 @@ pub enum FeedItem {
     },
     /// Chain-of-thought text, rendered muted.
     Reasoning {
+        /// Stable identity for the row/run (the first event `seq`).
+        id: u64,
         /// The accumulated deltas.
         text: String,
         /// True while this is the trailing reasoning run.
@@ -487,9 +528,15 @@ pub fn build_feed_with_outgoing(
             },
             AgentStateEvent::ReasoningDelta { text } => match items.last_mut() {
                 Some(FeedItem::Reasoning {
-                    text: current_text, ..
-                }) => current_text.push_str(text),
+                    text: current_text,
+                    streaming,
+                    ..
+                }) => {
+                    current_text.push_str(text);
+                    *streaming = true;
+                }
                 _ => items.push(FeedItem::Reasoning {
+                    id: push.seq,
                     text: text.clone(),
                     streaming: true,
                 }),
@@ -1400,7 +1447,7 @@ mod tests {
         ));
         assert!(matches!(
             &feed[2],
-            FeedItem::Reasoning { text, streaming: false } if text == "because"
+            FeedItem::Reasoning { text, streaming: false, .. } if text == "because"
         ));
         assert!(matches!(
             &feed[3],
@@ -1413,6 +1460,69 @@ mod tests {
             FeedItem::Boundary(IdleOutcome::Succeeded)
         ));
         assert!(summary_feed(&RunSummary::default()).is_empty());
+    }
+
+    #[test]
+    fn reasoning_rows_keep_the_first_seq_as_their_stable_id() {
+        let feed = build_feed(&[
+            push(2, AgentStateEvent::TurnStarted),
+            push(3, AgentStateEvent::ReasoningDelta { text: "why".into() }),
+            push(
+                4,
+                AgentStateEvent::ReasoningDelta {
+                    text: " not".into(),
+                },
+            ),
+            push(5, AgentStateEvent::ReasoningDelta { text: "?".into() }),
+            text(6, MessageRole::Assistant, "done"),
+            push(7, AgentStateEvent::TurnStarted),
+            push(
+                8,
+                AgentStateEvent::ReasoningDelta {
+                    text: "again".into(),
+                },
+            ),
+        ]);
+        assert!(matches!(
+            &feed[0],
+            FeedItem::Reasoning { id: 3, text, streaming: false } if text == "why not?"
+        ));
+        assert!(matches!(
+            &feed[2],
+            FeedItem::Reasoning { id: 8, text, streaming: true } if text == "again"
+        ));
+        assert_eq!(
+            summary_feed(&RunSummary {
+                reasoning: "summary".into(),
+                ..Default::default()
+            })[0],
+            FeedItem::Reasoning {
+                id: SUMMARY_REASONING_ID,
+                text: "summary".into(),
+                streaming: false,
+            }
+        );
+    }
+
+    #[test]
+    fn reasoning_fold_defaults_follow_streaming_then_the_setting() {
+        let mut folds = ReasoningFold::default();
+        // A streaming run is expanded even when the setting says collapsed.
+        assert!(folds.is_expanded(11, true, false));
+        // Once finished it follows the configured default.
+        assert!(!folds.is_expanded(11, false, false));
+        assert!(folds.is_expanded(12, false, true));
+
+        // An explicit toggle wins for that run and survives later deltas.
+        assert!(folds.toggle(11, false, false));
+        assert!(folds.is_expanded(11, false, false));
+        assert!(folds.is_expanded(11, true, false));
+        assert!(!folds.toggle(11, true, false));
+        assert!(!folds.is_expanded(11, false, false));
+        // Other runs are untouched, and a feed switch clears the overrides.
+        assert!(folds.is_expanded(12, false, true));
+        folds.clear();
+        assert!(!folds.is_expanded(11, false, false));
     }
 
     #[test]
@@ -1585,7 +1695,7 @@ mod tests {
         ));
         assert!(matches!(
             &feed[2],
-            FeedItem::Reasoning { text, streaming: false } if text == "why not"
+            FeedItem::Reasoning { text, streaming: false, .. } if text == "why not"
         ));
         match &feed[3] {
             FeedItem::Tool { status, output, .. } => {

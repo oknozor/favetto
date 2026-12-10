@@ -580,6 +580,18 @@ impl Conversation {
         self.apply_activity(Some(activity));
     }
 
+    /// Whether the feed currently ends in a live reasoning row. That row owns
+    /// the `◐ Thinking` header, so the pinned activity line must not repeat it.
+    fn has_live_reasoning(&self) -> bool {
+        matches!(
+            self.feed().last(),
+            Some(FeedItem::Reasoning {
+                streaming: true,
+                ..
+            })
+        )
+    }
+
     /// The always-visible activity label, or `None` when the agent is idle or
     /// the conversation is terminal.
     pub fn activity_indicator(&self) -> Option<ActivityIndicator> {
@@ -598,7 +610,15 @@ impl Conversation {
         };
         match self.activity.as_ref() {
             Some(AgentActivity::Starting) => return Some(active("Starting…".to_string())),
-            Some(AgentActivity::Thinking) => return Some(active("Thinking".to_string())),
+            Some(AgentActivity::Thinking) => {
+                // The feed's animated `◐ Thinking` header is the single
+                // indicator while reasoning streams. Keep the pinned line for
+                // the gap before the first delta arrives.
+                if self.has_live_reasoning() {
+                    return None;
+                }
+                return Some(active("Thinking".to_string()));
+            }
             Some(AgentActivity::Responding) => return Some(active("Responding".to_string())),
             Some(AgentActivity::Tool { name, .. }) => {
                 return Some(active(format!("Running {name}")))
@@ -618,6 +638,9 @@ impl Conversation {
             None => {}
         }
         if self.turn_pending {
+            if self.has_live_reasoning() {
+                return None;
+            }
             return Some(active("Thinking".to_string()));
         }
         self.awaiting_input.then(|| ActivityIndicator {
@@ -1889,6 +1912,51 @@ mod tests {
             },
         ));
         assert!(conversation.activity_indicator().is_none());
+    }
+
+    #[test]
+    fn a_live_reasoning_row_is_the_only_thinking_indicator() {
+        let mut conversation = Conversation::for_session("ses_a");
+        conversation.push_event(push(1, "ses_a", AgentStateEvent::TurnStarted));
+        assert_eq!(
+            conversation.activity_indicator().map(|a| a.label),
+            Some("Thinking".to_string()),
+            "the gap before the first delta still uses the pinned line"
+        );
+
+        conversation.push_event(push(
+            2,
+            "ses_a",
+            AgentStateEvent::ReasoningDelta {
+                text: "considering".into(),
+            },
+        ));
+        conversation.apply_activity(Some(AgentActivity::Thinking));
+        assert!(
+            conversation.activity_indicator().is_none(),
+            "the feed's Thinking header must not be duplicated by the pinned line"
+        );
+        assert!(matches!(
+            conversation.feed().last(),
+            Some(FeedItem::Reasoning {
+                streaming: true,
+                ..
+            })
+        ));
+
+        conversation.push_event(push(
+            3,
+            "ses_a",
+            AgentStateEvent::TextDelta {
+                role: MessageRole::Assistant,
+                text: "answer".into(),
+            },
+        ));
+        assert_eq!(
+            conversation.activity_indicator().map(|a| a.label),
+            Some("Responding".to_string()),
+            "other activity labels keep their pinned line"
+        );
     }
 
     #[test]

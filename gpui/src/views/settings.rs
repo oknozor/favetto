@@ -1851,16 +1851,18 @@ impl SettingsView {
     }
 
     fn appearance_card(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
-        let (theme_choice, density, focus) = {
+        let (theme_choice, density, thinking, focus) = {
             let state = self.state.read(cx);
             (
                 state.theme_choice(),
                 state.density(),
+                state.thinking(),
                 state.settings().focus(),
             )
         };
         let theme_focus = focus == Some(SettingsFocus::Theme);
         let density_focus = focus == Some(SettingsFocus::Density);
+        let thinking_focus = focus == Some(SettingsFocus::Thinking);
 
         let theme_chips = div()
             .flex()
@@ -1975,6 +1977,62 @@ impl SettingsView {
                 }),
             );
 
+        let thinking_chips = div()
+            .flex()
+            .items_center()
+            .gap(px(theme.spacing.s2))
+            .child(
+                div()
+                    .w(px(84.0))
+                    .text_size(px(theme.font.sm))
+                    .text_color(theme.colors.muted)
+                    .child("Thinking"),
+            )
+            .children(
+                [
+                    crate::config::Thinking::Expanded,
+                    crate::config::Thinking::Collapsed,
+                ]
+                .into_iter()
+                .enumerate()
+                .map(|(chip_index, choice)| {
+                    let selected = thinking == choice;
+                    div()
+                        .id(("settings-thinking", chip_index))
+                        .h(px(theme.controls.min))
+                        .px(px(theme.spacing.s3))
+                        .flex()
+                        .items_center()
+                        .gap(px(theme.spacing.s1))
+                        .rounded(px(theme.radii.r4))
+                        .border_1()
+                        .border_color(if selected {
+                            theme.colors.accent
+                        } else {
+                            theme.colors.border
+                        })
+                        .when(selected, |chip| {
+                            chip.bg(Hsla::from(theme.colors.accent).opacity(0.16))
+                                .text_color(theme.colors.accent)
+                        })
+                        .when(!selected, |chip| {
+                            chip.text_color(theme.colors.text)
+                                .hover(|style| style.bg(theme.colors.bg))
+                        })
+                        .text_size(px(theme.font.sm))
+                        .cursor_pointer()
+                        .when(selected, |chip| chip.child("✓"))
+                        .child(choice.label())
+                        .on_click(cx.listener(move |this, _event, _window, cx| {
+                            this.state.update(cx, |state, cx| {
+                                state.focus_settings(Some(SettingsFocus::Thinking));
+                                state.set_thinking(choice, cx);
+                                cx.notify();
+                            });
+                        }))
+                }),
+            );
+
         card(theme)
             .child(components::section_label(theme, "APPEARANCE"))
             .child(theme_chips)
@@ -2005,6 +2063,21 @@ impl SettingsView {
                         "Enter toggles Comfortable ↔ Compact."
                     } else {
                         "Compact tightens spacing for short windows. Changes apply immediately."
+                    }),
+            )
+            .child(thinking_chips)
+            .child(
+                div()
+                    .text_size(px(theme.font.xs))
+                    .text_color(if thinking_focus {
+                        theme.colors.accent
+                    } else {
+                        theme.colors.muted
+                    })
+                    .child(if thinking_focus {
+                        "Enter toggles Expanded ↔ Collapsed."
+                    } else {
+                        "Thinking rows start expanded while streaming; this sets their finished default. Changes apply immediately."
                     }),
             )
     }

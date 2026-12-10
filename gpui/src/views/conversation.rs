@@ -8,7 +8,7 @@
 //! Task-only chrome (the Output/Runs tabs, the persisted raw-output fallback and
 //! the task header) stays in [`crate::views::detail`].
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -142,6 +142,9 @@ pub struct ConversationPanel {
     /// Stable focus handles for per-code-block copy buttons across virtualized
     /// rows, keyed by the row-seeded Markdown id.
     copy_focuses: components::FocusRegistry,
+    /// Explicit per-run reasoning disclosure choices; defaults come from
+    /// `ClientConfig::thinking`.
+    reasoning_folds: Rc<RefCell<detail::ReasoningFold>>,
 }
 
 impl ConversationPanel {
@@ -189,6 +192,7 @@ impl ConversationPanel {
             session_surface: Rc::new(Cell::new(None)),
             session_focuses: HashMap::new(),
             copy_focuses: components::FocusRegistry::default(),
+            reasoning_folds: Rc::new(RefCell::new(detail::ReasoningFold::default())),
         }
     }
 
@@ -2167,6 +2171,7 @@ impl ConversationPanel {
             if self.markdown_target.as_ref() != Some(&target) {
                 self.markdown = markdown::MarkdownCache::default();
                 self.markdown_target = Some(target.clone());
+                self.reasoning_folds.borrow_mut().clear();
             }
             self.markdown.begin_refresh();
             let markdown = &mut self.markdown;
@@ -2267,6 +2272,10 @@ impl ConversationPanel {
         let list_feed = feed.clone();
         let list_state = self.state.clone();
         let list_focuses = self.copy_focuses.clone();
+        let list_folds = self.reasoning_folds.clone();
+        let list_invalidate = self.events_list.clone();
+        let list_panel = cx.entity().downgrade();
+        let default_expanded = self.state.read(cx).thinking().is_expanded();
         let list = list(self.events_list.clone(), move |index, window, cx| {
             let Some(row) = list_feed.get(index) else {
                 return div().into_any_element();
@@ -2280,8 +2289,14 @@ impl ConversationPanel {
                     &base,
                     index,
                     row,
-                    &list_state,
-                    &list_focuses,
+                    FeedItemContext {
+                        state: &list_state,
+                        focuses: &list_focuses,
+                        folds: &list_folds,
+                        default_expanded,
+                        list: &list_invalidate,
+                        panel: &list_panel,
+                    },
                     cx,
                 ))
                 .into_any_element()
@@ -3177,6 +3192,18 @@ fn feed_copy_button(
     })
 }
 
+/// The shared per-row context for [`feed_item`]. Bundled so the render helper
+/// stays under the argument limit as the feed gains interactive controls.
+#[derive(Clone, Copy)]
+struct FeedItemContext<'a> {
+    state: &'a Entity<ClientState>,
+    focuses: &'a components::FocusRegistry,
+    folds: &'a Rc<RefCell<detail::ReasoningFold>>,
+    default_expanded: bool,
+    list: &'a ListState,
+    panel: &'a gpui::WeakEntity<ConversationPanel>,
+}
+
 /// One feed item. Prose and reasoning bodies render as Markdown, while every
 /// other row keeps its existing card/row treatment.
 fn feed_item(
@@ -3184,10 +3211,17 @@ fn feed_item(
     base: &TextStyle,
     index: usize,
     row: &FeedRow,
-    state: &Entity<ClientState>,
-    focuses: &components::FocusRegistry,
+    context: FeedItemContext<'_>,
     cx: &mut gpui::App,
 ) -> Div {
+    let FeedItemContext {
+        state,
+        focuses,
+        folds,
+        default_expanded,
+        list,
+        panel,
+    } = context;
     let seed = index as u64 * markdown_view::MARKDOWN_ROW_STRIDE;
     let plain_key = |slot: u64| seed + markdown_view::MARKDOWN_ROW_STRIDE / 2 + slot;
     match &row.item {
@@ -3316,10 +3350,66 @@ fn feed_item(
                 .child(body)
         }
         FeedItem::Reasoning {
+            id,
             text: raw,
             streaming,
         } => {
             let copy_focus = focuses.handle(plain_key(6), cx);
+            let toggle_focus = focuses.handle(plain_key(7), cx);
+            let expanded = folds
+                .borrow()
+                .is_expanded(*id, *streaming, default_expanded);
+            let color = if *streaming {
+                theme.colors.accent
+            } else {
+                theme.colors.muted
+            };
+            let toggle = {
+                let folds = Rc::clone(folds);
+                let list = (*list).clone();
+                let panel = (*panel).clone();
+                let id = *id;
+                let streaming = *streaming;
+                Rc::new(move |cx: &mut gpui::App| {
+                    folds.borrow_mut().toggle(id, streaming, default_expanded);
+                    // Only this row's measured height changed; keep the
+                    // logical scroll anchor so toggling never jumps the feed.
+                    list.splice(index..index + 1, 1);
+                    let _ = panel.update(cx, |_panel, cx| cx.notify());
+                })
+            };
+            let toggle_click = toggle.clone();
+            let disclosure = components::with_focus(
+                div()
+                    .id(("reasoning-toggle", *id))
+                    .flex()
+                    .items_center()
+                    .gap(px(theme.spacing.s1))
+                    .cursor_pointer()
+                    .track_focus(&toggle_focus)
+                    .on_click(move |_event, _window, cx| toggle_click(cx))
+                    .child(
+                        div()
+                            .text_size(px(theme.font.xs))
+                            .text_color(theme.colors.muted)
+                            .child(if expanded { "▾" } else { "▸" }),
+                    )
+                    .child(components::animated_icon(
+                        "◐",
+                        *streaming,
+                        color,
+                        theme.font.xs,
+                        components::motion_id("reasoning-thinking", id),
+                    ))
+                    .child(
+                        div()
+                            .text_size(px(theme.font.xs))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(color)
+                            .child("Thinking"),
+                    ),
+                theme,
+            );
             let header = div()
                 .flex()
                 .items_center()
@@ -3327,14 +3417,7 @@ fn feed_item(
                 .gap(px(theme.spacing.s1))
                 .text_size(px(theme.font.xs))
                 .text_color(theme.colors.muted)
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(theme.spacing.s1))
-                        .child("reasoning")
-                        .when(*streaming, |row| row.child("…")),
-                )
+                .child(disclosure)
                 .child(feed_copy_button(
                     theme,
                     ("reasoning-copy", seed),
@@ -3342,39 +3425,44 @@ fn feed_item(
                     raw.clone(),
                     state,
                 ));
-            let body: AnyElement = match row.body.as_deref() {
-                Some(doc) => {
-                    let mut paint = markdown_view::PaintContext {
-                        theme,
-                        base,
-                        state,
-                        focuses,
-                        cx,
-                    };
-                    markdown_view::markdown_body(&mut paint, doc, Tone::Reasoning, seed)
-                        .into_any_element()
-                }
-                None => {
-                    let mut style = base.clone();
-                    style.font_size = px(theme.font.sm).into();
-                    style.color = Hsla::from(theme.colors.muted);
-                    style.font_style = gpui::FontStyle::Italic;
-                    let mut paint = markdown_view::PaintContext {
-                        theme,
-                        base,
-                        state,
-                        focuses,
-                        cx,
-                    };
-                    markdown_view::plain_selectable(&mut paint, plain_key(5), raw.clone(), &style)
-                }
-            };
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(2.0))
-                .child(header)
-                .child(body)
+            let body = row.body.as_deref();
+            let mut container = div().flex().flex_col().gap(px(2.0)).child(header);
+            if expanded {
+                let body: AnyElement = match body {
+                    Some(doc) => {
+                        let mut paint = markdown_view::PaintContext {
+                            theme,
+                            base,
+                            state,
+                            focuses,
+                            cx,
+                        };
+                        markdown_view::markdown_body(&mut paint, doc, Tone::Reasoning, seed)
+                            .into_any_element()
+                    }
+                    None => {
+                        let mut style = base.clone();
+                        style.font_size = px(theme.font.sm).into();
+                        style.color = Hsla::from(theme.colors.muted);
+                        style.font_style = gpui::FontStyle::Italic;
+                        let mut paint = markdown_view::PaintContext {
+                            theme,
+                            base,
+                            state,
+                            focuses,
+                            cx,
+                        };
+                        markdown_view::plain_selectable(
+                            &mut paint,
+                            plain_key(5),
+                            raw.clone(),
+                            &style,
+                        )
+                    }
+                };
+                container = container.child(body);
+            }
+            container
         }
         FeedItem::ContentBlock { role, content } => {
             let mut style = base.clone();

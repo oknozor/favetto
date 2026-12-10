@@ -30,7 +30,7 @@ use gpui::{ClipboardItem, Context, FocusHandle, Task as GpuiTask, WindowAppearan
 
 use crate::agent::{self, StandaloneAgent};
 use crate::catalog::{AgentChoice, CatalogState, OneShotFocus};
-use crate::config::{self, ClientConfig, Density, ThemeChoice};
+use crate::config::{self, ClientConfig, Density, ThemeChoice, Thinking};
 use crate::conversation::{Conversation, ConversationTarget};
 use crate::daemon_config::{DaemonConfigState, DaemonConfigStatus};
 use crate::detail::{DetailTab, PendingElicitation, PendingRequest, TaskDetail};
@@ -2528,6 +2528,10 @@ impl ClientState {
         self.config.density
     }
 
+    pub fn thinking(&self) -> Thinking {
+        self.config.thinking
+    }
+
     pub fn settings_cycle_focus(&mut self, delta: isize) {
         self.settings
             .set_daemon_controls(self.daemon_config.control_count());
@@ -2562,6 +2566,10 @@ impl ClientState {
             SettingsActivate::Density => {
                 let next = self.config.density.toggled();
                 self.set_density(next, cx);
+            }
+            SettingsActivate::Thinking => {
+                let next = self.config.thinking.toggled();
+                self.set_thinking(next, cx);
             }
             SettingsActivate::Test => self.test_connection(cx),
             SettingsActivate::Save => self.save_connection_settings(cx),
@@ -2717,6 +2725,21 @@ impl ClientState {
         }
     }
 
+    /// Persist and apply the default reasoning-row presentation.
+    pub fn set_thinking(&mut self, thinking: Thinking, cx: &mut Context<Self>) {
+        if self.config.thinking == thinking {
+            return;
+        }
+        let previous = self.config.thinking;
+        self.config.thinking = thinking;
+        if let Err(error) = self.persist_appearance() {
+            self.config.thinking = previous;
+            let message = format!("Could not save the thinking setting: {error}.");
+            self.settings.set_save_error(Some(message.clone()));
+            self.show_toast(ToastKind::Error, message, cx);
+        }
+    }
+
     fn persist_appearance(&self) -> std::io::Result<()> {
         let token = self.config.token_override().map(str::to_string);
         config::save_settings_to(
@@ -2725,6 +2748,7 @@ impl ClientState {
             token.as_deref(),
             self.config.theme,
             self.config.density,
+            self.config.thinking,
         )
     }
 
@@ -2793,6 +2817,7 @@ impl ClientState {
             token,
             self.config.theme,
             self.config.density,
+            self.config.thinking,
         ) {
             self.settings
                 .set_save_error(Some(format!("Could not write {}: {error}", path.display())));
@@ -5868,6 +5893,7 @@ impl ClientState {
                 config_path: std::path::PathBuf::new(),
                 theme: ThemeChoice::default(),
                 density: Density::default(),
+                thinking: Thinking::default(),
                 warnings: Vec::new(),
             },
             last_ping: None,
