@@ -35,9 +35,6 @@ pub const RESIZE_HANDLE: f32 = 8.0;
 /// narrower gap would put half of its hit area under the sidebar.
 pub const PANE_MIN_GAP: f32 = RESIZE_HANDLE;
 
-/// Catalog source-preview width in px.
-pub const CATALOG_PREVIEW_WIDTH: f32 = 350.0;
-
 /// Narrowest readable Catalog source preview.
 pub const CATALOG_PREVIEW_MIN_WIDTH: f32 = 280.0;
 

@@ -205,11 +205,14 @@ separator is treated as all Markdown. Parsing is cached per definition/source
 revision, so repainting or scrolling does not re-parse it; **Copy** still puts
 the exact raw source, including the front matter, on the clipboard.
 
-The preview's left edge is an invisible 8 px resize handle with a
-column-resize cursor. Dragging it clamps the width to 280 px at the minimum and,
-at the maximum, to the viewport less the sidebar and an 8 px grab gap beside the
-definition list. The width lasts for the session (selecting another definition
-or refreshing the catalog keeps it); restarting the app restores 350 px.
+The preview opens at half the content region — the window width less the 220 px
+sidebar — through the same clamp as a drag: 450 px at the 1120 px breakpoint,
+530 px at 1280 px and 850 px at 1920 px. Its left edge is an invisible 8 px
+resize handle with a column-resize cursor. Dragging it clamps the width to
+280 px at the minimum and, at the maximum, to the viewport less the sidebar and
+an 8 px grab gap beside the definition list. Until the divider is dragged, the
+default follows window resizes; after a drag, that width lasts for the session
+(selecting another definition or refreshing the catalog keeps it).
 
 **Start with variables…** (or `Enter`) opens the launch sheet. It shows the
 definition's agent, provider/model, `cwd`, schedule and every declared `[[vars]]`

@@ -115,6 +115,67 @@ pub fn clamp_catalog_preview_width(desired: f32, available_width: f32) -> f32 {
     desired.clamp(CATALOG_PREVIEW_MIN_WIDTH, max)
 }
 
+/// The Catalog source preview's opening width: half of the content region left
+/// after the navigation rail, through the same clamp as a drag.
+///
+/// At the 1120 px breakpoint this is 450 px, at 1280 px it is 530 px and at
+/// 1920 px it is 850 px. A narrower window still gets
+/// [`CATALOG_PREVIEW_MIN_WIDTH`].
+pub fn default_catalog_preview_width(viewport_width: f32) -> f32 {
+    let available_width = viewport_width - SIDEBAR_WIDTH;
+    clamp_catalog_preview_width(available_width / 2.0, available_width)
+}
+
+/// The Catalog source preview's width and whether the user has chosen it.
+///
+/// The opening default follows the viewport until the divider is dragged. A
+/// drag pins the chosen width for the rest of the session, so normal state
+/// updates, catalog refreshes and definition selection cannot replace it with
+/// the default.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CatalogPreviewWidth {
+    width: f32,
+    user_set: bool,
+}
+
+impl CatalogPreviewWidth {
+    /// Start at half the content region for the initial viewport.
+    pub fn new(viewport_width: f32) -> Self {
+        Self {
+            width: default_catalog_preview_width(viewport_width),
+            user_set: false,
+        }
+    }
+
+    /// The width to render.
+    pub fn width(self) -> f32 {
+        self.width
+    }
+
+    /// Fit the stored width to the current viewport.
+    ///
+    /// Before the first drag this re-derives the half-content default, so the
+    /// preview grows and shrinks with the window. Afterwards it only clamps the
+    /// user's choice to the same min/max bounds, never replaces it.
+    pub fn fit(self, viewport_width: f32) -> Self {
+        let available_width = viewport_width - SIDEBAR_WIDTH;
+        let width = if self.user_set {
+            clamp_catalog_preview_width(self.width, available_width)
+        } else {
+            default_catalog_preview_width(viewport_width)
+        };
+        Self { width, ..self }
+    }
+
+    /// Apply a divider drag and remember that the width is user-chosen.
+    pub fn dragged(self, desired: f32, viewport_width: f32) -> Self {
+        Self {
+            width: clamp_catalog_preview_width(desired, viewport_width - SIDEBAR_WIDTH),
+            user_set: true,
+        }
+    }
+}
+
 /// Clamp a requested left-docked session panel width.
 ///
 /// `available_width` is the Agent body's content region (the viewport minus the
@@ -283,13 +344,29 @@ mod tests {
     }
 
     #[test]
-    fn catalog_preview_width_clamps_to_the_available_width_and_the_grab_gap() {
-        use crate::theme::{CATALOG_PREVIEW_WIDTH, RESIZE_HANDLE};
+    fn the_catalog_preview_opens_at_half_the_content_width() {
+        // The examples from the issue: the preview no longer opens at a fixed
+        // 350 px, and the default is exactly half of the content region.
+        assert_eq!(default_catalog_preview_width(NARROW_BREAKPOINT), 450.0);
+        assert_eq!(default_catalog_preview_width(1280.0), 530.0);
+        assert_eq!(default_catalog_preview_width(1440.0), 610.0);
+        assert_eq!(default_catalog_preview_width(1920.0), 850.0);
 
-        // The default survives on a normal wide window.
+        // A window too small for half the content still gets a readable pane.
         assert_eq!(
-            clamp_catalog_preview_width(CATALOG_PREVIEW_WIDTH, 1280.0 - SIDEBAR_WIDTH),
-            CATALOG_PREVIEW_WIDTH
+            default_catalog_preview_width(400.0),
+            CATALOG_PREVIEW_MIN_WIDTH
+        );
+    }
+
+    #[test]
+    fn catalog_preview_width_clamps_to_the_available_width_and_the_grab_gap() {
+        use crate::theme::RESIZE_HANDLE;
+
+        // A normal requested width survives on a wide content region.
+        assert_eq!(
+            clamp_catalog_preview_width(530.0, 1280.0 - SIDEBAR_WIDTH),
+            530.0
         );
 
         // The lower token bound wins for a too-small request.
@@ -323,6 +400,32 @@ mod tests {
             clamp_catalog_preview_width(10_000.0, 400.0 - SIDEBAR_WIDTH),
             CATALOG_PREVIEW_MIN_WIDTH
         );
+    }
+
+    #[test]
+    fn the_catalog_preview_default_follows_the_viewport_until_the_user_drags() {
+        let initial = CatalogPreviewWidth::new(1280.0);
+        assert_eq!(initial.width(), 530.0);
+
+        // No drag yet: a resize re-derives the default.
+        let wider = initial.fit(1920.0);
+        assert_eq!(wider.width(), 850.0);
+        assert_eq!(wider.fit(NARROW_BREAKPOINT).width(), 450.0);
+
+        // A drag pins the chosen width across later resizes.
+        let dragged = wider.dragged(700.0, 1920.0);
+        assert_eq!(dragged.width(), 700.0);
+        assert_eq!(dragged.fit(1280.0).width(), 700.0);
+
+        // A resize a drag cannot fit clamps it, but keeps it user-chosen.
+        let narrowed = dragged.fit(900.0);
+        assert_eq!(narrowed.width(), 900.0 - SIDEBAR_WIDTH - PANE_MIN_GAP);
+        assert_eq!(narrowed.fit(1920.0).width(), narrowed.width());
+
+        // Dragging to the floor still counts as a user choice.
+        let pinned = CatalogPreviewWidth::new(1280.0).dragged(1.0, 1280.0);
+        assert_eq!(pinned.width(), CATALOG_PREVIEW_MIN_WIDTH);
+        assert_eq!(pinned.fit(1920.0).width(), CATALOG_PREVIEW_MIN_WIDTH);
     }
 
     #[test]

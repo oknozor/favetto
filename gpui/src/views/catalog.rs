@@ -24,7 +24,7 @@ use crate::catalog::{
     CatalogStatus, CatalogTreeLevel, LaunchForm, OneShotFocus, OneShotForm, FOLDER_GLYPH,
 };
 use crate::components;
-use crate::layout::clamp_catalog_preview_width;
+use crate::layout::CatalogPreviewWidth;
 use crate::markdown::syntax::{self, Token};
 use crate::markdown::{self, MarkdownDoc};
 use crate::resize::{ResizeDrag, ResizePreview, ResizeStart};
@@ -32,7 +32,7 @@ use crate::routes::Route;
 use crate::state::ClientState;
 use crate::text_element::state_text_element;
 use crate::text_input::TextTarget;
-use crate::theme::{Theme, CATALOG_PREVIEW_WIDTH, RESIZE_HANDLE, SIDEBAR_WIDTH};
+use crate::theme::{Theme, RESIZE_HANDLE};
 use crate::views::markdown::{self as markdown_view, Tone};
 
 /// One parsed Catalog source, keyed by definition name and content revision.
@@ -54,7 +54,7 @@ pub struct CatalogView {
     list_scroll: ScrollHandle,
     preview_scroll: ScrollHandle,
     preview_scrollbar: components::ScrollbarDrag,
-    preview_width: f32,
+    preview_width: CatalogPreviewWidth,
     preview_resize: Option<ResizeStart>,
     markdown: markdown::MarkdownCache,
     preview_render: Option<Rc<PreviewRender>>,
@@ -76,14 +76,14 @@ pub struct CatalogView {
 }
 
 impl CatalogView {
-    pub fn new(state: Entity<ClientState>, cx: &mut Context<Self>) -> Self {
+    pub fn new(state: Entity<ClientState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         cx.observe(&state, |_this, _state, cx| cx.notify()).detach();
         Self {
             state,
             list_scroll: ScrollHandle::new(),
             preview_scroll: ScrollHandle::new(),
             preview_scrollbar: components::ScrollbarDrag::new(),
-            preview_width: CATALOG_PREVIEW_WIDTH,
+            preview_width: CatalogPreviewWidth::new(f32::from(window.viewport_size().width)),
             preview_resize: None,
             markdown: markdown::MarkdownCache::default(),
             preview_render: None,
@@ -767,7 +767,7 @@ impl CatalogView {
                 cx.listener(|this, event: &gpui::MouseDownEvent, _window, _cx| {
                     this.preview_resize = Some(ResizeStart::new(
                         f32::from(event.position.x),
-                        this.preview_width,
+                        this.preview_width.width(),
                     ));
                 }),
             )
@@ -792,15 +792,14 @@ impl CatalogView {
                         return;
                     };
                     let pointer_x = f32::from(event.event.position.x);
-                    let available_width = f32::from(window.viewport_size().width) - SIDEBAR_WIDTH;
-                    let width = clamp_catalog_preview_width(
-                        start.requested_width(pointer_x),
-                        available_width,
-                    );
-                    if width != this.preview_width {
-                        this.preview_width = width;
+                    let viewport_width = f32::from(window.viewport_size().width);
+                    let next = this
+                        .preview_width
+                        .dragged(start.requested_width(pointer_x), viewport_width);
+                    if next.width() != this.preview_width.width() {
                         cx.notify();
                     }
+                    this.preview_width = next;
                 },
             ))
             .into_any_element()
@@ -1042,7 +1041,7 @@ impl CatalogView {
 
         div()
             .relative()
-            .w(px(self.preview_width))
+            .w(px(self.preview_width.width()))
             .flex_shrink_0()
             .min_h_0()
             .flex()
@@ -1970,10 +1969,10 @@ impl Render for CatalogView {
             }
         }
 
-        // Re-clamp on every render, like the detail column, so shrinking the
-        // window cannot leave an oversized preview.
-        let available_width = f32::from(window.viewport_size().width) - SIDEBAR_WIDTH;
-        self.preview_width = clamp_catalog_preview_width(self.preview_width, available_width);
+        // Re-fit on every render, like the detail column: the default follows
+        // the viewport until the divider is dragged, then only clamps.
+        let viewport_width = f32::from(window.viewport_size().width);
+        self.preview_width = self.preview_width.fit(viewport_width);
 
         let mut root = div()
             .relative()
