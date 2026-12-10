@@ -2073,6 +2073,12 @@ async fn duplicate_repo_catalog_fan_in_starts_one_dependent() {
         "a duplicate checkout started a second fan-in"
     );
 
+    // The post-spawn barrier path applies the same collapse: re-evaluating the
+    // barrier must not start the duplicate either.
+    evaluate_join_barriers(&state, "repo:one/target", root.id, Some(root.id)).await;
+    assert_eq!(pending_named(&state, "repo:one/merge").await.len(), 1);
+    assert!(pending_named(&state, "repo:two/merge").await.is_empty());
+
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -2098,6 +2104,59 @@ async fn duplicate_repo_catalog_finished_dependency_fires_once() {
 
     assert_eq!(pending_named(&state, "repo:one/follow").await.len(), 1);
     assert!(pending_named(&state, "repo:two/follow").await.is_empty());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Every outcome-filtered `needs` kind collapses duplicates before the success
+/// check, so a failure only starts the single `:failed` copy from the source
+/// repo.
+#[tokio::test]
+async fn duplicate_repo_catalog_outcome_dependencies_fire_once() {
+    let dir = std::env::temp_dir().join(format!(
+        "favetto-needs-duplicate-outcome-{}",
+        Uuid::new_v4()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let state = join_state(
+        &dir,
+        vec![
+            needs_def("repo:two/finish", "repo:one/target:finished"),
+            needs_def("repo:one/finish", "repo:one/target:finished"),
+            needs_def("repo:two/good", "repo:one/target:succeeded"),
+            needs_def("repo:one/good", "repo:one/target:succeeded"),
+            needs_def("repo:two/bad", "repo:one/target:failed"),
+            needs_def("repo:one/bad", "repo:one/target:failed"),
+        ],
+    )
+    .await;
+
+    let target = lineage_task("repo:one/target", TaskStatus::Succeeded, None, None);
+    db::insert_task(&state.db, &target).await.unwrap();
+
+    start_dependents(
+        &state,
+        &finished_event_at(1, "repo:one/target", target.id, true),
+    )
+    .await;
+    assert_eq!(pending_named(&state, "repo:one/finish").await.len(), 1);
+    assert!(pending_named(&state, "repo:two/finish").await.is_empty());
+    assert_eq!(pending_named(&state, "repo:one/good").await.len(), 1);
+    assert!(pending_named(&state, "repo:two/good").await.is_empty());
+    assert!(pending_named(&state, "repo:one/bad").await.is_empty());
+    assert!(pending_named(&state, "repo:two/bad").await.is_empty());
+
+    start_dependents(
+        &state,
+        &finished_event_at(2, "repo:one/target", target.id, false),
+    )
+    .await;
+    assert_eq!(pending_named(&state, "repo:one/finish").await.len(), 2);
+    assert!(pending_named(&state, "repo:two/finish").await.is_empty());
+    assert_eq!(pending_named(&state, "repo:one/good").await.len(), 1);
+    assert!(pending_named(&state, "repo:two/good").await.is_empty());
+    assert_eq!(pending_named(&state, "repo:one/bad").await.len(), 1);
+    assert!(pending_named(&state, "repo:two/bad").await.is_empty());
 
     let _ = std::fs::remove_dir_all(&dir);
 }
