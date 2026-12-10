@@ -21,6 +21,8 @@ pub enum SettingsFocus {
     Theme,
     /// The density choices.
     Density,
+    /// The default reasoning-row presentation.
+    Thinking,
     /// Test the draft connection.
     Test,
     /// Save the draft connection.
@@ -43,11 +45,12 @@ pub enum SettingsFocus {
 
 impl SettingsFocus {
     /// Every focus target in Tab order.
-    pub const ORDER: [Self; 11] = [
+    pub const ORDER: [Self; 12] = [
         Self::Endpoint,
         Self::Token,
         Self::Theme,
         Self::Density,
+        Self::Thinking,
         Self::Test,
         Self::Save,
         Self::Defaults,
@@ -82,6 +85,8 @@ pub enum SettingsActivate {
     Theme,
     /// Toggle the density preference.
     Density,
+    /// Toggle the default reasoning-row presentation.
+    Thinking,
     /// Run the connection test.
     Test,
     /// Save the draft connection.
@@ -330,6 +335,7 @@ impl SettingsState {
         match self.focus {
             Some(SettingsFocus::Theme) => SettingsActivate::Theme,
             Some(SettingsFocus::Density) => SettingsActivate::Density,
+            Some(SettingsFocus::Thinking) => SettingsActivate::Thinking,
             Some(SettingsFocus::Test) => SettingsActivate::Test,
             Some(SettingsFocus::Save) => SettingsActivate::Save,
             Some(SettingsFocus::Defaults) => SettingsActivate::Defaults,

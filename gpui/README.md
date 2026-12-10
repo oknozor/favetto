@@ -280,7 +280,9 @@ validates the draft and the startup preflight before an atomic, revision-checked
 write; daemon errors are attached to the field they name when possible, and a
 successful save reports which sections need a daemon restart (`[tui]` is
 client-side). **Appearance** switches System/Dark/Light and Comfortable/Compact
-live and persists both. **About** shows the client version, daemon cwd, endpoint,
+live and persists both. **Thinking** chooses whether finished reasoning rows are
+Expanded or Collapsed; a row that is still streaming always starts expanded and
+can be folded per row in the feed. **About** shows the client version, daemon cwd, endpoint,
 both config paths and a docs link, and states that no telemetry is collected.
 `Tab`/`Shift+Tab` walk form controls, `Enter`/`Space` toggles a checkbox or cycles
 an enum, `Enter` on text moves on, `⌘↵` saves, `⌘T` tests.
@@ -298,6 +300,8 @@ endpoint = "127.0.0.1:7878"
 theme = "system"
 # Optional: "comfortable" (default) or "compact".
 density = "comfortable"
+# Optional: "expanded" (default) or "collapsed".
+thinking = "expanded"
 ```
 
 Without a file the client uses `http://127.0.0.1:7878` and the token at
@@ -628,11 +632,13 @@ Deviations from the plan are recorded in this file as the chain progresses
   documented 4/8/12/16/24 scale; Compact uses 3/6/9/12/18 everywhere the theme
   tokens are read. Fixed row/control heights stay as designed so targets never
   drop below the accessibility minimum (docs §2, Fitts's Law).
-- **Theme/density live in `gpui.toml`.** The file now carries optional `theme`
-  and `density` keys beside `endpoint`/`token`. `System` follows the OS; Dark
-  and Light override it. Changing either applies on the next render and writes
-  the whole settings file, so an appearance edit never drops the connection
-  override (and a token sourced from the shared file is never copied into it).
+- **Theme, density and thinking live in `gpui.toml`.** The file now carries
+  optional `theme`, `density` and `thinking` keys beside `endpoint`/`token`.
+  `System` follows the OS; Dark and Light override it. Changing any of them
+  applies on the next render and writes the whole settings file, so an
+  appearance edit never drops the connection override (and a token sourced from
+  the shared file is never copied into it). `thinking` only sets the finished
+  default: a streaming reasoning row stays expanded until it completes.
 - **The daemon version is not reported.** `system.ping` carries `pong` and
   `cwd` only; there is no `system.version`/info method in the wire API. The
   About card therefore shows the client version, the daemon cwd and endpoint,

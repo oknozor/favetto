@@ -91,6 +91,44 @@ impl Density {
     }
 }
 
+/// The default presentation of agent reasoning rows, stored in `gpui.toml`.
+///
+/// A reasoning run always starts expanded while it streams so progress stays
+/// visible; this setting applies once the run finishes, and an explicit per-row
+/// toggle always wins.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Thinking {
+    /// Show the reasoning body unless the user folds that row.
+    #[default]
+    Expanded,
+    /// Fold finished reasoning rows unless the user expands that row.
+    Collapsed,
+}
+
+impl Thinking {
+    /// The label shown by the Settings controls.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Expanded => "Expanded",
+            Self::Collapsed => "Collapsed",
+        }
+    }
+
+    /// Whether a finished reasoning row is expanded by default.
+    pub fn is_expanded(self) -> bool {
+        matches!(self, Self::Expanded)
+    }
+
+    /// Toggle between the two presentation choices.
+    pub fn toggled(self) -> Self {
+        match self {
+            Self::Expanded => Self::Collapsed,
+            Self::Collapsed => Self::Expanded,
+        }
+    }
+}
+
 /// Where the bearer token came from, so an `Unauthorized` state can point the
 /// user at the file to fix.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -136,6 +174,8 @@ pub struct ClientConfig {
     pub theme: ThemeChoice,
     /// The density preference saved in `gpui.toml`.
     pub density: Density,
+    /// The reasoning-row presentation saved in `gpui.toml`.
+    pub thinking: Thinking,
     /// Non-fatal problems found while loading (a malformed config or token
     /// file). The connection still starts with defaults.
     pub warnings: Vec<String>,
@@ -177,6 +217,8 @@ struct FileConfig {
     theme: ThemeChoice,
     #[serde(default)]
     density: Density,
+    #[serde(default)]
+    thinking: Thinking,
 }
 
 /// `~/.config/favetto/gpui.toml` (respecting `XDG_CONFIG_HOME` via `dirs`).
@@ -274,6 +316,7 @@ pub fn load_from(config_path: &Path, token_path: &Path) -> ClientConfig {
         config_path: config_path.to_path_buf(),
         theme: file.theme,
         density: file.density,
+        thinking: file.thinking,
         warnings,
     }
 }
@@ -290,6 +333,7 @@ pub fn save_to(config_path: &Path, endpoint: &str, token: Option<&str>) -> std::
         token,
         ThemeChoice::default(),
         Density::default(),
+        Thinking::default(),
     )
 }
 
@@ -300,6 +344,7 @@ pub fn save_settings_to(
     token: Option<&str>,
     theme: ThemeChoice,
     density: Density,
+    thinking: Thinking,
 ) -> std::io::Result<()> {
     let file = FileConfig {
         endpoint: Some(normalize_endpoint(endpoint)),
@@ -309,6 +354,7 @@ pub fn save_settings_to(
             .map(str::to_string),
         theme,
         density,
+        thinking,
     };
     let text = toml::to_string(&file).unwrap_or_default();
     if let Some(parent) = config_path.parent() {
@@ -507,6 +553,7 @@ mod tests {
             config_path: PathBuf::from("/gpui.toml"),
             theme: ThemeChoice::System,
             density: Density::Comfortable,
+            thinking: Thinking::Expanded,
             warnings: Vec::new(),
         };
         assert_eq!(config.rpc_url(), "http://host:7878/rpc");
@@ -562,6 +609,7 @@ mod tests {
             None,
             ThemeChoice::Dark,
             Density::Compact,
+            Thinking::Collapsed,
         )
         .expect("save");
 
@@ -569,6 +617,7 @@ mod tests {
         assert_eq!(config.endpoint, DEFAULT_ENDPOINT);
         assert_eq!(config.theme, ThemeChoice::Dark);
         assert_eq!(config.density, Density::Compact);
+        assert_eq!(config.thinking, Thinking::Collapsed);
         assert!(config.token.is_none());
         assert!(config.token_override().is_none());
         let _ = fs::remove_dir_all(dir);

@@ -56,6 +56,8 @@ endpoint = "127.0.0.1:7878"
 theme = "system"
 # Optional: "comfortable" (default) or "compact".
 density = "comfortable"
+# Optional: "expanded" (default) or "collapsed".
+thinking = "expanded"
 ```
 
 Endpoint input is normalized: trailing slashes, a pasted `/rpc` or `/events`
@@ -63,8 +65,11 @@ path, and a missing scheme are accepted. The same endpoint works through a
 TLS-terminating proxy; see [Remote access](./remote-access).
 
 The Settings surface (**⌘,** / **Ctrl+,**) edits the endpoint and token in
-place, can test the connection with `system.ping`, and switches theme and
-density. **Save** rewrites `gpui.toml` and reconnects.
+place, can test the connection with `system.ping`, and switches theme,
+density and the default thinking presentation. **Save** rewrites `gpui.toml`
+and reconnects. Reasoning rows in the conversation feed can also be folded per
+row; a row that is still streaming starts expanded, and `thinking` chooses the
+finished default.
 
 Settings also edits the **daemon's global config** (`config.toml`) through
 `config.get`/`config.set` as a schema-backed form. Every documented section
