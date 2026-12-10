@@ -22,7 +22,7 @@ use std::time::Duration;
 use favetto_wire::elicitation::ElicitationReply;
 use favetto_wire::model::{
     AgentActivity, AgentAuthState, AgentAuthStatus, AgentCatalogEntry, AgentCommand,
-    AgentPlanEntry, AgentSessionInfo, AgentUsage, EventKind, InputReply, RepoInfo,
+    AgentLoadState, AgentPlanEntry, AgentSessionInfo, AgentUsage, EventKind, InputReply, RepoInfo,
     SessionConfigOption, SessionConfigValue, SessionModes, Task, TaskStatus,
 };
 use favetto_wire::Timestamp;
@@ -3460,6 +3460,18 @@ impl ClientState {
         )
     }
 
+    /// Whether the conversation surface should show the session restore loader.
+    ///
+    /// Covers both in-flight signals: the client-side attach/load request and a
+    /// daemon-reported restoring session. The previous feed is hidden meanwhile
+    /// so it cannot be mistaken for the session being opened.
+    pub fn agent_session_restoring(&self) -> bool {
+        self.standalone.pending_switch.is_some()
+            || self
+                .active_agent_session()
+                .is_some_and(|session| session.load_state == AgentLoadState::Loading)
+    }
+
     /// Set the panel's remembered visibility for the current client session.
     pub fn set_agent_sessions_panel_open(&mut self, open: bool) {
         self.standalone.session_menu.set_open(open);
@@ -3672,6 +3684,7 @@ impl ClientState {
                 let sessions = self.sessions.clone();
                 self.standalone.conversation.sync_elicitation(&sessions);
                 self.refresh_snapshot();
+                self.refresh_agent_session_history();
                 self.show_toast(
                     ToastKind::Success,
                     "Switched to the selected agent session.".to_string(),
@@ -6873,6 +6886,37 @@ mod tests {
         assert!(
             commands.try_recv().is_err(),
             "switching must not emit agents.start or agents.close"
+        );
+    }
+
+    #[test]
+    fn the_conversation_loader_covers_pending_switch_and_daemon_loading() {
+        let mut state = test_state();
+        assert!(
+            !state.agent_session_restoring(),
+            "an idle panel has no loader"
+        );
+
+        state.standalone.pending_switch = Some("ses_past".to_string());
+        assert!(
+            state.agent_session_restoring(),
+            "the client asked to load and is waiting for the reply"
+        );
+
+        state.standalone.pending_switch = None;
+        state.standalone.session_id = Some("ses_live".to_string());
+        let mut loading = menu_session("ses_live", false);
+        loading.load_state = AgentLoadState::Loading;
+        state.sessions = vec![loading];
+        assert!(
+            state.agent_session_restoring(),
+            "the daemon reports the active session as restoring"
+        );
+
+        state.sessions[0].load_state = AgentLoadState::Ready;
+        assert!(
+            !state.agent_session_restoring(),
+            "the loader disappears as soon as the session is ready"
         );
     }
 

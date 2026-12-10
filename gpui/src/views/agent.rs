@@ -554,7 +554,24 @@ impl AgentView {
                         .when_some(row.updated_label(now), |meta, updated| meta.child(updated)),
                 );
             if !selectable && !current {
-                if let Some(reason) = row.blocked_reason() {
+                if row.state == SessionMenuState::Loading {
+                    entry = entry.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(theme.spacing.s1))
+                            .text_size(px(theme.font.xs))
+                            .text_color(theme.colors.muted)
+                            .child(components::animated_icon(
+                                "◐",
+                                true,
+                                theme.colors.warning,
+                                theme.font.xs,
+                                components::motion_id("agent-session-row-spinner", &row.id),
+                            ))
+                            .child("Restoring this session…"),
+                    );
+                } else if let Some(reason) = row.blocked_reason() {
                     entry = entry.child(
                         div()
                             .text_size(px(theme.font.xs))
@@ -1243,6 +1260,7 @@ impl Render for AgentView {
             close_error,
             switching,
             switch_error,
+            restoring,
             cwd,
             agent_repo,
             chosen,
@@ -1262,6 +1280,7 @@ impl Render for AgentView {
                 agent.close_error.clone(),
                 agent.pending_switch.is_some(),
                 agent.switch_error.clone(),
+                state.agent_session_restoring(),
                 agent.cwd.clone(),
                 agent.repo.clone(),
                 agent.chosen_agent.clone(),
@@ -1367,7 +1386,21 @@ impl Render for AgentView {
                 )
             });
 
-            let body: AnyElement = if has_session {
+            let restoring_state = restoring.then(|| {
+                components::animated_empty_state(
+                    theme,
+                    "◐",
+                    true,
+                    "AGENT",
+                    "Loading the session…",
+                    "The daemon is restoring this conversation.",
+                    "Waiting for the agent",
+                )
+            });
+
+            let body: AnyElement = if let Some(restoring) = restoring_state {
+                restoring.into_any_element()
+            } else if has_session {
                 self.conversation.clone().into_any_element()
             } else if let Some(empty) = empty {
                 empty.into_any_element()
