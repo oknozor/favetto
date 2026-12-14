@@ -34,7 +34,7 @@ use crate::actions::{
     TextMoveUp, TextMoveWordLeft, TextMoveWordRight, TextNewline, TextPaste, TextSelectAll,
     TextSelectDown, TextSelectEnd, TextSelectHome, TextSelectLeft, TextSelectRight, TextSelectUp,
     TextSelectWordLeft, TextSelectWordRight, TogglePalette, ToggleShortcuts, WorkflowCancelRoot,
-    WorkflowOpenInTasks, WorkflowRetryInstance, WorkflowRootNext, WorkflowRootPrev,
+    WorkflowOpenInInbox, WorkflowRetryInstance, WorkflowRootNext, WorkflowRootPrev,
 };
 use crate::catalog::{CatalogStatus, OneShotFocus};
 use crate::components;
@@ -50,8 +50,7 @@ use crate::text_element::{TextEditState, TextElement, TextHost};
 use crate::text_input::{TextInput, TextTarget};
 use crate::theme::{Theme, RESIZE_HANDLE, SIDEBAR_WIDTH, STATUS_BAR_HEIGHT, TOP_BAR_HEIGHT};
 use crate::views::{
-    AgentView, CatalogView, DetailView, InboxView, SchedulesView, SettingsView, TasksView,
-    WorkflowsView,
+    AgentView, CatalogView, DetailView, InboxView, SchedulesView, SettingsView, WorkflowsView,
 };
 use crate::workflow::WorkflowCancelConfirm;
 use crate::workspace::WorkspaceGeometry;
@@ -110,7 +109,6 @@ fn escape_fallback(
 /// The route entities, created once with the shell.
 struct RouteViews {
     inbox: Entity<InboxView>,
-    tasks: Entity<TasksView>,
     agent: Entity<AgentView>,
     catalog: Entity<CatalogView>,
     workflows: Entity<WorkflowsView>,
@@ -228,7 +226,6 @@ impl RootView {
 
         let views = RouteViews {
             inbox: cx.new(|cx| InboxView::new(state.clone(), cx)),
-            tasks: cx.new(|cx| TasksView::new(state.clone(), cx)),
             agent: cx.new(|cx| AgentView::new(state.clone(), window, cx)),
             catalog: cx.new(|cx| CatalogView::new(state.clone(), window, cx)),
             workflows: cx.new(|cx| WorkflowsView::new(state.clone(), cx)),
@@ -473,7 +470,11 @@ impl RootView {
                 {
                     state.cancel_schedule_confirm();
                     true
-                } else if state.active_route() == Route::Tasks && state.clear_tasks_search() {
+                } else if state.active_route() == Route::Inbox && state.close_needs_lens() {
+                    // Esc first releases the Needs you lens, then the search
+                    // field; a later Esc can still step back from a detail.
+                    true
+                } else if state.active_route() == Route::Inbox && state.clear_tasks_search() {
                     // Esc is consumed by the search field; a later Esc can
                     // release the composer or step back from a pushed detail.
                     true
@@ -530,7 +531,7 @@ impl RootView {
     }
 
     /// Move the active list highlight. The shell keeps focus, so the list stays
-    /// one keystroke away; route guards keep Inbox/Tasks independent.
+    /// one keystroke away.
     fn move_list(&mut self, delta: isize, window: &Window, cx: &mut Context<Self>) {
         let route = self.state.read(cx).active_route();
         let session_panel_active = route == Route::Agent
@@ -540,10 +541,6 @@ impl RootView {
         match route {
             Route::Inbox => self.state.update(cx, |state, cx| {
                 state.move_inbox_selection(delta);
-                cx.notify();
-            }),
-            Route::Tasks => self.state.update(cx, |state, cx| {
-                state.move_tasks_selection(delta);
                 cx.notify();
             }),
             Route::Agent => self.state.update(cx, |state, cx| {
@@ -632,15 +629,15 @@ impl RootView {
             });
             return;
         }
-        if route != Route::Tasks {
+        if route != Route::Inbox {
             return;
         }
         self.state.update(cx, |state, cx| {
             match jump {
-                ListJump::Home => state.tasks_home(),
-                ListJump::End => state.tasks_end(),
-                ListJump::PageUp => state.tasks_page(-1),
-                ListJump::PageDown => state.tasks_page(1),
+                ListJump::Home => state.inbox_home(),
+                ListJump::End => state.inbox_end(),
+                ListJump::PageUp => state.inbox_page(-1),
+                ListJump::PageDown => state.inbox_page(1),
             }
             cx.notify();
         });
@@ -672,10 +669,6 @@ impl RootView {
                 state.open_inbox_selected();
                 cx.notify();
             }),
-            Route::Tasks => self.state.update(cx, |state, cx| {
-                state.open_tasks_selected();
-                cx.notify();
-            }),
             Route::Agent => {
                 let panel_active = self.state.read(cx).agent_sessions_menu_open()
                     && (self.state.read(cx).agent_session_search_active()
@@ -705,7 +698,7 @@ impl RootView {
         }
     }
 
-    /// `[` / `]` on the Tasks segmented control.
+    /// `[` / `]` on the Inbox status segmented control.
     fn cycle_task_filter(&mut self, delta: isize, cx: &mut Context<Self>) {
         self.state.update(cx, |state, cx| {
             state.cycle_tasks_filter(delta);
@@ -924,7 +917,6 @@ impl RootView {
     fn active_content(&self, cx: &mut Context<Self>) -> AnyElement {
         match self.state.read(cx).active_route() {
             Route::Inbox => self.views.inbox.clone().into_any_element(),
-            Route::Tasks => self.views.tasks.clone().into_any_element(),
             Route::Agent => self.views.agent.clone().into_any_element(),
             Route::Catalog => self.views.catalog.clone().into_any_element(),
             Route::Workflows => self.views.workflows.clone().into_any_element(),
@@ -1683,7 +1675,7 @@ impl RootView {
         );
 
         let commands = [("Command palette", "⌘K"), ("Quick-launch a task", "⌘P")];
-        let navigation: [(&'static str, &'static str); 7] =
+        let navigation: [(&'static str, &'static str); 6] =
             Route::ALL.map(|route| (route.label(), route.shortcut()));
         let anywhere = [
             ("Shortcut sheet", "?"),
@@ -1698,8 +1690,10 @@ impl RootView {
             ("Page up / down", "PgUp PgDn"),
             ("Open the run", "↵"),
             ("Search task names", "/"),
+            ("Isolate Needs you", "click"),
             ("Cancel a run", "c"),
             ("Retry a finished run", "r"),
+            ("Refresh data", "F5"),
             ("Dismiss the spawn failure", "d"),
             ("Previous / next filter", "[ ]"),
             ("Confirm a dialog", "↵"),
@@ -1774,7 +1768,7 @@ impl RootView {
             .child(shortcut_group(
                 theme,
                 layout.columns,
-                shortcut_section(theme, "TASKS", &tasks),
+                shortcut_section(theme, "INBOX", &tasks),
                 shortcut_section(theme, "CATALOG", &catalog),
             ))
             .child(shortcut_group(
@@ -3114,8 +3108,8 @@ impl Render for RootView {
             )
         };
         let mut key_context = String::from("Root");
-        if route == Route::Tasks {
-            key_context.push_str(" Tasks");
+        if route == Route::Inbox {
+            key_context.push_str(" Inbox");
             if search_active {
                 // Typed characters reach the query instead of the g/r/? bindings.
                 key_context.push_str(" Search");
@@ -3258,7 +3252,7 @@ impl Render for RootView {
                 };
                 if route == Route::Agent && panel_open {
                     // The title filter consumes Esc before the drawer/route
-                    // does, mirroring the Tasks search field.
+                    // does, mirroring the Inbox search field.
                     let cleared = this.state.update(cx, |state, cx| {
                         let changed = state.clear_agent_session_search();
                         if changed {
@@ -3459,7 +3453,7 @@ impl Render for RootView {
                     cx.notify();
                 });
             }))
-            .on_action(cx.listener(|this, _: &WorkflowOpenInTasks, _window, cx| {
+            .on_action(cx.listener(|this, _: &WorkflowOpenInInbox, _window, cx| {
                 this.state.update(cx, |state, cx| {
                     state.open_workflow_selected();
                     cx.notify();
@@ -3843,18 +3837,18 @@ mod tests {
     #[test]
     fn a_docked_session_panel_never_swallows_escape_on_another_route() {
         // The panel's visibility survives route changes, but it is only drawn
-        // on the Agent surface. On Tasks it must not consume Esc ahead of a
+        // on the Agent surface. On Inbox it must not consume Esc ahead of a
         // composer, a pushed detail page or the shell.
         assert_eq!(
-            escape_fallback(Route::Tasks, LayoutMode::Wide, true, false, false),
+            escape_fallback(Route::Inbox, LayoutMode::Wide, true, false, false),
             EscapeFallback::None
         );
         assert_eq!(
-            escape_fallback(Route::Tasks, LayoutMode::Wide, true, true, false),
+            escape_fallback(Route::Inbox, LayoutMode::Wide, true, true, false),
             EscapeFallback::Composer
         );
         assert_eq!(
-            escape_fallback(Route::Tasks, LayoutMode::Wide, true, false, true),
+            escape_fallback(Route::Inbox, LayoutMode::Wide, true, false, true),
             EscapeFallback::DetailPage
         );
     }

@@ -1,10 +1,10 @@
-//! The Tasks model: every run, one status filter and a fuzzy search.
+//! The run-list model: every run, one status filter and a fuzzy search.
 //!
 //! [`ClientState`](crate::state::ClientState) stores the raw `tasks.list` rows
 //! and the flattened `agents.list` sessions; this module turns them into the
-//! rows the Tasks surface renders. It is deliberately free of GPUI types so the
-//! filter counts, the fuzzy match and the selection math are unit-tested without
-//! a window (docs/design/gpui-client.md §4, "Tests").
+//! full run history below the Inbox urgency queue. It is deliberately free of
+//! GPUI types so the filter counts, the fuzzy match and the selection math are
+//! unit-tested without a window (docs/design/gpui-client.md §4, "Tests").
 //!
 //! One dimension, no filter maze (docs §2, Hick's Law): five segments over the
 //! daemon's typed [`TaskStatus`]. Counts are computed over the *search-matched*
@@ -95,7 +95,7 @@ pub fn can_delete(status: TaskStatus) -> bool {
     is_terminal(status)
 }
 
-/// The single segmented control on the Tasks surface.
+/// The single segmented status control on the merged Inbox surface.
 ///
 /// Pending and cancelled rows deliberately have no segment of their own: the
 /// daemon's six states would turn one dimension into a filter maze (docs §2,
@@ -168,7 +168,7 @@ impl TaskFilter {
     }
 }
 
-/// One row of the Tasks list: the task plus the live-session metadata the wire
+/// One row of the run history: the task plus the live-session metadata the wire
 /// only exposes through `agents.list`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TaskRow {
@@ -230,6 +230,7 @@ impl TaskList {
     }
 
     /// The position of a task id in the current rows.
+    #[allow(dead_code)] // Pure selection helper exercised by the model tests.
     pub fn position(&self, id: Uuid) -> Option<usize> {
         self.rows.iter().position(|row| row.id == id)
     }
@@ -237,6 +238,7 @@ impl TaskList {
     /// Resolve the highlighted row: keep the id when it is still visible (so a
     /// live update never moves the highlight), otherwise fall back to the last
     /// known index, clamped to the new list.
+    #[allow(dead_code)] // Pure selection helper exercised by the model tests.
     pub fn resolve_index(&self, selected: Option<Uuid>, fallback: usize) -> Option<usize> {
         if self.rows.is_empty() {
             return None;
@@ -248,13 +250,14 @@ impl TaskList {
     }
 
     /// The highlighted task id, resolved through [`TaskList::resolve_index`].
+    #[allow(dead_code)] // Pure selection helper exercised by the model tests.
     pub fn selected_id(&self, selected: Option<Uuid>, fallback: usize) -> Option<Uuid> {
         self.resolve_index(selected, fallback)
             .map(|index| self.rows[index].id)
     }
 }
 
-/// Build the Tasks rows from a snapshot.
+/// Build the run-history rows from a snapshot.
 ///
 /// `query` matches fuzzily over the task display name only; every
 /// whitespace-separated term must match the title. The repo, agent and

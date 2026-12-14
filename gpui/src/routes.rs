@@ -1,9 +1,8 @@
 //! The route vocabulary of the desktop client (docs/design/gpui-client.md §1).
 //!
-//! The order is not alphabetical on purpose: **Inbox → Tasks → Agent →
-//! Catalog → Workflows → Schedules → Settings** follows the Serial Position
-//! Effect, so the two surfaces users need most are first and configuration is
-//! last.
+//! The order is not alphabetical on purpose: **Inbox → Agent → Catalog →
+//! Workflows → Schedules → Settings** follows the Serial Position Effect, so
+//! the surface users need most comes first and configuration is last.
 //!
 //! [`Route`] is also the single source of truth for the sidebar icon, the
 //! palette label, the `g`-prefix jump hint and the intentional empty state of a
@@ -12,11 +11,9 @@
 /// A top-level surface of the client.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Route {
-    /// What needs me now — the Inbox surface.
+    /// What needs you now, and every run — the Inbox surface.
     #[default]
     Inbox,
-    /// All runs, filter and search — the Tasks surface.
-    Tasks,
     /// A free-standing agent conversation — the Agent surface.
     Agent,
     /// Find and launch a definition — the Catalog surface.
@@ -31,9 +28,8 @@ pub enum Route {
 
 impl Route {
     /// Navigation order (docs §1, Serial Position Effect).
-    pub const ALL: [Route; 7] = [
+    pub const ALL: [Route; 6] = [
         Route::Inbox,
-        Route::Tasks,
         Route::Agent,
         Route::Catalog,
         Route::Workflows,
@@ -45,7 +41,6 @@ impl Route {
     pub fn label(self) -> &'static str {
         match self {
             Route::Inbox => "Inbox",
-            Route::Tasks => "Tasks",
             Route::Agent => "Agent",
             Route::Catalog => "Catalog",
             Route::Workflows => "Workflows",
@@ -59,7 +54,6 @@ impl Route {
     pub fn icon(self) -> &'static str {
         match self {
             Route::Inbox => "✉",
-            Route::Tasks => "☰",
             Route::Agent => "✦",
             Route::Catalog => "▤",
             Route::Workflows => "⋔",
@@ -76,7 +70,6 @@ impl Route {
     pub fn shortcut(self) -> &'static str {
         match self {
             Route::Inbox => "g i",
-            Route::Tasks => "g t",
             Route::Agent => "g a",
             Route::Catalog => "g c",
             Route::Workflows => "g w",
@@ -88,8 +81,7 @@ impl Route {
     /// The one-line promise of the surface, used under the page heading.
     pub fn subtitle(self) -> &'static str {
         match self {
-            Route::Inbox => "What needs you now",
-            Route::Tasks => "Every run, filtered and searchable",
+            Route::Inbox => "What needs you now, and every run",
             Route::Agent => "An agent conversation without a task",
             Route::Catalog => "Find and launch a task definition",
             Route::Workflows => "One root's DAG and progress",
@@ -100,30 +92,29 @@ impl Route {
 
     /// Whether this surface can show a run-detail page.
     ///
-    /// Inbox and Tasks always have a run list behind the detail column.
-    /// Workflows shows the same `DetailView` in place when a graph node is
-    /// opened, but its column is only reserved while a detail is open.
+    /// Inbox always has a run list behind the detail column. Workflows shows
+    /// the same `DetailView` in place when a graph node is opened, but its
+    /// column is only reserved while a detail is open.
     pub fn shows_detail(self) -> bool {
-        matches!(self, Route::Inbox | Route::Tasks | Route::Workflows)
+        matches!(self, Route::Inbox | Route::Workflows)
     }
 
     /// Whether the wide layout always reserves the detail column, even with
-    /// nothing open. Inbox and Tasks paint their empty detail state; Workflows
-    /// must give the graph the full width until a node is opened.
+    /// nothing open. Inbox paints its empty detail state; Workflows must give
+    /// the graph the full width until a node is opened.
     pub fn always_reserves_detail_column(self) -> bool {
-        matches!(self, Route::Inbox | Route::Tasks)
+        matches!(self, Route::Inbox)
     }
 
     /// Position in [`Route::ALL`], used for stable element ids and tab order.
     pub fn index(self) -> usize {
         match self {
             Route::Inbox => 0,
-            Route::Tasks => 1,
-            Route::Agent => 2,
-            Route::Catalog => 3,
-            Route::Workflows => 4,
-            Route::Schedules => 5,
-            Route::Settings => 6,
+            Route::Agent => 1,
+            Route::Catalog => 2,
+            Route::Workflows => 3,
+            Route::Schedules => 4,
+            Route::Settings => 5,
         }
     }
 
@@ -140,8 +131,7 @@ impl Route {
     /// later steps. These describe what the surface will hold — never "TODO".
     pub fn empty_title(self) -> &'static str {
         match self {
-            Route::Inbox => "Nothing needs you right now",
-            Route::Tasks => "No runs yet",
+            Route::Inbox => "No runs yet",
             Route::Agent => "No agent session yet",
             Route::Catalog => "No definitions loaded",
             Route::Workflows => "No workflow selected",
@@ -155,10 +145,7 @@ impl Route {
     pub fn empty_body(self) -> &'static str {
         match self {
             Route::Inbox => {
-                "Blocked and failed runs land here first. A run that asks for permission shows the prompt and the agent that raised it."
-            }
-            Route::Tasks => {
-                "Every run the daemon starts appears here with its status, agent, attempt and elapsed time. Filter by status or search by task name."
+                "Blocked and failed runs land here first. Every run the daemon starts follows in the history below, with its status, agent and elapsed time."
             }
             Route::Agent => {
                 "Start a free-standing agent conversation in the active repository's main checkout. The session is not tied to a task or worktree."
@@ -182,8 +169,7 @@ impl Route {
     /// view). Empty states show it as a calm hint, not a disabled button.
     pub fn primary_hint(self) -> &'static str {
         match self {
-            Route::Inbox => "Open the blocked run",
-            Route::Tasks => "Open a run",
+            Route::Inbox => "Open a run",
             Route::Agent => "Start a session",
             Route::Catalog => "Start with variables",
             Route::Workflows => "Inspect a root",
@@ -203,7 +189,6 @@ mod tests {
             Route::ALL,
             [
                 Route::Inbox,
-                Route::Tasks,
                 Route::Agent,
                 Route::Catalog,
                 Route::Workflows,
@@ -240,12 +225,10 @@ mod tests {
     }
 
     #[test]
-    fn only_the_run_lists_reserve_the_detail_column() {
+    fn only_the_run_list_reserves_the_detail_column() {
         assert!(Route::Inbox.shows_detail());
-        assert!(Route::Tasks.shows_detail());
         assert!(Route::Workflows.shows_detail());
         assert!(Route::Inbox.always_reserves_detail_column());
-        assert!(Route::Tasks.always_reserves_detail_column());
         assert!(!Route::Workflows.always_reserves_detail_column());
         for route in [
             Route::Agent,

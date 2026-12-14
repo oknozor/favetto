@@ -170,7 +170,7 @@ impl CatalogView {
             )
     }
 
-    /// A fake-caret search field like the Tasks and palette inputs: the shell
+    /// A fake-caret search field like the Inbox and palette inputs: the shell
     /// keeps focus and routes typed characters here (no second focus ring).
     fn search_field(
         &self,

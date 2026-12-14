@@ -50,7 +50,7 @@ use crate::selection::{SelectionStore, TextSelection};
 use crate::session_menu::{self, SessionMenu, SessionMenuAction, SessionMenuRow};
 use crate::settings::{SettingsActivate, SettingsFocus, SettingsSection, SettingsState};
 use crate::sse::Push;
-use crate::tasks::{self, TaskAction, TaskCommand, TaskFilter, TaskList};
+use crate::tasks::{self, TaskAction, TaskCommand, TaskFilter, TaskList, TaskRow};
 use crate::text_element::{TextEditState, TextHost};
 use crate::text_input::{TextInput, TextTarget};
 use crate::theme::Theme;
@@ -63,8 +63,8 @@ const TOAST_LINGER: Duration = Duration::from_secs(6);
 /// The one success message every clipboard write shows.
 pub const COPIED_TOAST: &str = "Copied to clipboard.";
 
-/// Rows moved by PageUp/PageDown on the Tasks list.
-const TASKS_PAGE_ROWS: usize = 10;
+/// Rows moved by PageUp/PageDown on the Inbox history.
+const LIST_PAGE_ROWS: usize = 10;
 
 /// Rows moved by PageUp/PageDown in the Agent session panel.
 const SESSION_PANEL_PAGE: usize = 8;
@@ -111,8 +111,8 @@ impl ConnectionState {
     }
 }
 
-/// The first-fetch state of the shared task snapshot. The Inbox and the Tasks
-/// surface read the same `tasks.list` + `agents.list` pair, so they share one
+/// The first-fetch state of the shared task snapshot. The merged Inbox reads
+/// `tasks.list` + `agents.list`, so its urgency queue and history share one
 /// skeleton / error state (and one refresh, never two competing round trips).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum SnapshotStatus {
@@ -225,10 +225,11 @@ struct DeletedTaskSnapshot {
 /// Cached derivations of the task/session snapshot.
 ///
 /// A view renders on every clock tick and every live push. Rebuilding the
-/// sorted/filtered Tasks list and the Inbox grouping on each frame would clone
-/// the whole snapshot repeatedly, so both are memoized by the snapshot
-/// revision plus the Tasks query/filter. The cached values are shared with
-/// `Rc`, so a view receives a cheap handle rather than a clone.
+/// filtered run list, its de-duplicated history and the Inbox urgency grouping
+/// on each frame would clone the whole snapshot repeatedly, so all three are
+/// memoized by the snapshot revision plus the search query/filter. The cached
+/// values are shared with `Rc`, so a view receives a cheap handle rather than a
+/// clone.
 #[derive(Debug, Default)]
 struct DerivedSnapshot {
     revision: u64,
@@ -237,6 +238,7 @@ struct DerivedSnapshot {
     task_query: String,
     task_filter: TaskFilter,
     tasks: Option<Rc<TaskList>>,
+    inbox_history: Option<Rc<Vec<TaskRow>>>,
     launch: Option<Rc<Vec<LaunchFailure>>>,
 }
 
@@ -260,7 +262,7 @@ pub struct ClientState {
     sessions: Vec<AgentSessionInfo>,
     /// Bumped whenever `tasks` or `sessions` change; keys the derived cache.
     snapshot_revision: u64,
-    /// Memoized Inbox/Tasks derivations (see [`DerivedSnapshot`]).
+    /// Memoized Inbox derivations (see [`DerivedSnapshot`]).
     derived: RefCell<DerivedSnapshot>,
     /// The configured agent roster (the one-shot picker).
     agents: Vec<AgentCatalogEntry>,
@@ -268,18 +270,17 @@ pub struct ClientState {
     catalog: CatalogState,
     /// First-fetch skeleton / error state for the shared task snapshot.
     snapshot_status: SnapshotStatus,
-    /// The highlighted Needs you row, preserved by identity across refreshes.
+    /// The one highlighted row over the merged visual order (Needs you first,
+    /// then history), preserved by identity across refreshes.
     inbox_selected: Option<InboxKey>,
-    /// The Tasks segmented control.
+    /// The merged Inbox status filter (five segments, one dimension).
     tasks_filter: TaskFilter,
-    /// The Tasks fuzzy-search query. It survives filter changes.
+    /// The fuzzy-search query. It survives filter changes.
     tasks_query: TextInput,
-    /// True while typed characters go to the Tasks search field (`/`).
+    /// True while typed characters go to the Inbox search field (`/`).
     tasks_search_active: bool,
-    /// The highlighted Tasks row, preserved by id across live updates.
-    tasks_selected: Option<uuid::Uuid>,
-    /// The last known position, used when the selected id disappears.
-    tasks_selected_index: usize,
+    /// True while the toolbar's Needs you lens isolates the urgency queue.
+    needs_lens: bool,
     /// Launch failures the user dismissed in this client process, keyed by
     /// `(task id, attempt)` so a fresh attempt warns again.
     dismissed_launch_failures: HashSet<launch::LaunchKey>,
@@ -404,8 +405,7 @@ impl ClientState {
             tasks_filter: TaskFilter::default(),
             tasks_query: TextInput::default(),
             tasks_search_active: false,
-            tasks_selected: None,
-            tasks_selected_index: 0,
+            needs_lens: false,
             dismissed_launch_failures: HashSet::new(),
             task_confirm: None,
             deleted_task: None,
@@ -773,7 +773,7 @@ impl ClientState {
                         // The new run is the best possible confirmation: land
                         // on its detail instead of leaving the user in a list
                         // where the row may not have arrived yet.
-                        self.navigate(Route::Tasks);
+                        self.navigate(Route::Inbox);
                         self.open_task(task.id);
                         self.show_toast(ToastKind::Success, format!("Started '{display}'."), cx);
                     }
@@ -803,7 +803,7 @@ impl ClientState {
                     // next roster poll.
                     self.sessions.push(result.session);
                     self.touch_snapshot();
-                    self.navigate(Route::Tasks);
+                    self.navigate(Route::Inbox);
                     self.open_task(result.task.id);
                     self.show_toast(
                         ToastKind::Success,
@@ -2258,7 +2258,7 @@ impl ClientState {
     /// PageUp/PageDown on the Workflows instance list.
     pub fn workflow_selection_page(&mut self, direction: isize) {
         if let Some(detail) = self.workflow_detail.as_mut() {
-            detail.move_selection(direction * TASKS_PAGE_ROWS as isize);
+            detail.move_selection(direction * LIST_PAGE_ROWS as isize);
         }
     }
 
@@ -2274,7 +2274,7 @@ impl ClientState {
     /// The graph stays mounted: wide windows gain the detail column, narrow
     /// windows push the detail page and Esc/Back returns to the graph. Progress
     /// and live events keep folding because this is the same `DetailView` used
-    /// by Inbox and Tasks.
+    /// by Inbox.
     pub fn open_workflow_instance(&mut self, task_id: uuid::Uuid) {
         let Some(detail) = self.workflow_detail.as_mut() else {
             return;
@@ -2295,8 +2295,8 @@ impl ClientState {
     /// Open the highlighted workflow instance in the task detail.
     pub fn open_workflow_selected(&mut self) -> Option<uuid::Uuid> {
         let task_id = self.workflow_detail.as_ref()?.selected_id()?;
-        self.navigate(Route::Tasks);
-        self.select_tasks_row(task_id);
+        self.navigate(Route::Inbox);
+        self.select_inbox_row(InboxKey::Task(task_id));
         self.open_task(task_id);
         Some(task_id)
     }
@@ -3680,7 +3680,7 @@ impl ClientState {
             return;
         }
         // Keep the visible filter but hand the keyboard back to the list, as
-        // the Tasks surface does after a row click/Enter.
+        // the Inbox history does after a row click/Enter.
         self.standalone.session_menu.deactivate_search();
         if self.runtime.is_none() {
             self.standalone.switch_error =
@@ -4017,12 +4017,12 @@ impl ClientState {
         }
     }
 
-    /// Refresh the active surface: its task rows on Inbox/Tasks, the catalog
-    /// on Catalog, the schedule table on Schedules, and always the ping (so the
+    /// Refresh the active surface: its run rows on Inbox, the catalog on
+    /// Catalog, the schedule table on Schedules, and always the ping (so the
     /// status bar and repo label stay honest).
     pub fn refresh_active(&mut self) {
         match self.active_route {
-            Route::Inbox | Route::Tasks => self.refresh_snapshot(),
+            Route::Inbox => self.refresh_snapshot(),
             Route::Agent => {
                 self.refresh_snapshot();
                 self.refresh_agent_session_history();
@@ -4062,9 +4062,9 @@ impl ClientState {
     /// Switch surfaces. Changing routes always leaves a pushed detail page, so
     /// the sidebar never navigates "back" into a stale detail.
     pub fn navigate(&mut self, route: Route) {
-        if self.active_route == Route::Tasks && route != Route::Tasks {
-            // Leave search mode but keep the query and filter for the session
-            // (docs §2, Working Memory).
+        if self.active_route == Route::Inbox && route != Route::Inbox {
+            // Leave search mode but keep the query, filter and lens for the
+            // session (docs §2, Working Memory).
             self.tasks_search_active = false;
         }
         if self.active_route == Route::Catalog && route != Route::Catalog {
@@ -4088,7 +4088,7 @@ impl ClientState {
         self.workflow_confirm = None;
         self.active_route = route;
         self.detail_open = false;
-        if route == Route::Tasks {
+        if route == Route::Inbox {
             // The first visit catches up even if the connect-time load was
             // missed; later visits keep the current rows until the new
             // snapshot lands.
@@ -4146,7 +4146,7 @@ impl ClientState {
 
     /// Store a fresh registry and active repo (`repos.list` / `repos.activate`).
     ///
-    /// The active repo scopes Tasks, Inbox and Catalog, so a change invalidates
+    /// The active repo scopes Inbox and Catalog, so a change invalidates
     /// the memoized lists, re-clamps their selections and drops a catalog
     /// preview that is no longer in scope.
     fn set_repos(&mut self, repos: Vec<RepoInfo>, active: Option<String>) {
@@ -4179,25 +4179,14 @@ impl ClientState {
 
     /// Keep a row highlight inside the active repo when a switch hides it.
     fn clamp_list_selections(&mut self) {
-        let inbox = self.inbox_rows();
+        let keys = self.inbox_visible_keys();
         if self
             .inbox_selected
             .as_ref()
-            .is_some_and(|key| !inbox.keys().contains(key))
+            .is_some_and(|key| !keys.contains(key))
         {
             self.inbox_selected = None;
         }
-        let tasks = self.task_list();
-        if self
-            .tasks_selected
-            .is_some_and(|id| tasks.position(id).is_none())
-        {
-            self.tasks_selected = None;
-            self.tasks_selected_index = 0;
-        }
-        self.tasks_selected_index = self
-            .tasks_selected_index
-            .min(tasks.rows.len().saturating_sub(1));
     }
 
     /// The top-bar label for the daemon-wide active repo. It is derived from
@@ -4348,7 +4337,7 @@ impl ClientState {
         opened
     }
 
-    /// The current Needs you + Recent groups, derived from the latest snapshot.
+    /// The current Needs you queue, derived from the latest snapshot.
     ///
     /// Memoized: the result is shared by `Rc`, so the Inbox and the sidebar
     /// badge do not re-group 500 rows on every frame.
@@ -4387,11 +4376,42 @@ impl ClientState {
         self.inbox_rows().needs_count()
     }
 
-    /// The highlighted row, falling back to the first row so `Enter` works
-    /// immediately (the primary action is one keystroke away). The selection
-    /// covers Needs you and Recent so `↑`/`↓` are useful on a quiet day too.
-    pub fn selected_inbox_key(&self, rows: &InboxRows) -> Option<InboxKey> {
-        let keys = rows.keys();
+    /// Every selectable row in the surface's current visual order.
+    ///
+    /// The default view pins Needs you above the de-duplicated history. A
+    /// Needs you lens isolates the queue, while a query or status filter turns
+    /// the surface into one flat filtered list.
+    pub fn inbox_visible_keys(&self) -> Vec<InboxKey> {
+        if self.needs_lens {
+            return self
+                .inbox_rows()
+                .needs
+                .iter()
+                .map(|row| row.key.clone())
+                .collect();
+        }
+        if !self.tasks_query.value().trim().is_empty() || self.tasks_filter != TaskFilter::All {
+            return self
+                .task_list()
+                .rows
+                .iter()
+                .map(|row| InboxKey::Task(row.id))
+                .collect();
+        }
+        let needs = self.inbox_rows();
+        let history = self.inbox_history();
+        needs
+            .needs
+            .iter()
+            .map(|row| row.key.clone())
+            .chain(history.iter().map(|row| InboxKey::Task(row.id)))
+            .collect()
+    }
+
+    /// The highlighted row, falling back to the first visible row so `Enter`
+    /// works immediately (the primary action is one keystroke away).
+    pub fn selected_inbox_key(&self) -> Option<InboxKey> {
+        let keys = self.inbox_visible_keys();
         if let Some(selected) = &self.inbox_selected {
             if keys.contains(selected) {
                 return Some(selected.clone());
@@ -4400,21 +4420,46 @@ impl ClientState {
         keys.into_iter().next()
     }
 
-    /// Move the row highlight by one, clamped (lists do not wrap).
-    pub fn move_inbox_selection(&mut self, delta: isize) {
-        let rows = self.inbox_rows();
-        let keys = rows.keys();
+    fn set_inbox_selection(&mut self, next_index: impl FnOnce(&[InboxKey], usize) -> usize) {
+        let keys = self.inbox_visible_keys();
         if keys.is_empty() {
             self.inbox_selected = None;
             return;
         }
-        let index = self
-            .selected_inbox_key(&rows)
-            .and_then(|key| keys.iter().position(|candidate| candidate == &key))
+        let current = self
+            .inbox_selected
+            .as_ref()
+            .and_then(|key| keys.iter().position(|candidate| candidate == key))
             .unwrap_or(0);
-        let last = keys.len() as isize - 1;
-        let next = (index as isize + delta).clamp(0, last) as usize;
+        let next = next_index(&keys, current).min(keys.len() - 1);
         self.inbox_selected = Some(keys[next].clone());
+    }
+
+    /// Move the row highlight by one, clamped (lists do not wrap).
+    pub fn move_inbox_selection(&mut self, delta: isize) {
+        self.set_inbox_selection(|keys, current| {
+            let last = keys.len() as isize - 1;
+            (current as isize + delta).clamp(0, last) as usize
+        });
+    }
+
+    /// Home on the merged list.
+    pub fn inbox_home(&mut self) {
+        self.set_inbox_selection(|_, _| 0);
+    }
+
+    /// End on the merged list.
+    pub fn inbox_end(&mut self) {
+        self.set_inbox_selection(|keys, _| keys.len().saturating_sub(1));
+    }
+
+    /// PageUp/PageDown on the merged list.
+    pub fn inbox_page(&mut self, direction: isize) {
+        self.set_inbox_selection(|keys, current| {
+            let last = keys.len() as isize - 1;
+            let delta = direction * LIST_PAGE_ROWS as isize;
+            (current as isize + delta).clamp(0, last) as usize
+        });
     }
 
     /// Highlight a row without opening it (a click highlights then opens).
@@ -4425,13 +4470,13 @@ impl ClientState {
     /// Open the highlighted row's task detail (step 06 renders its content).
     /// Session-only rows have no task to open.
     pub fn open_inbox_selected(&mut self) -> Option<uuid::Uuid> {
-        let rows = self.inbox_rows();
-        let task_id = self.selected_inbox_key(&rows)?.task_id()?;
+        let task_id = self.selected_inbox_key()?.task_id()?;
+        self.deactivate_tasks_search();
         self.open_task(task_id);
         Some(task_id)
     }
 
-    /// The Tasks rows for the active filter and query.
+    /// The run-history rows for the active filter and query.
     ///
     /// Memoized on the snapshot revision and the query/filter, and shared by
     /// `Rc` so a render never clones the rows.
@@ -4460,9 +4505,50 @@ impl ClientState {
         list
     }
 
+    /// The de-duplicated history below the pinned Needs you queue.
+    ///
+    /// While a query or status filter is active the surface is one flat
+    /// filtered list, so every match belongs there. In the default view the
+    /// history omits every task already pinned above it, so a run is rendered
+    /// exactly once.
+    pub fn inbox_history(&self) -> Rc<Vec<TaskRow>> {
+        let list = self.task_list();
+        let excluded: HashSet<uuid::Uuid> =
+            if self.tasks_query.value().trim().is_empty() && self.tasks_filter == TaskFilter::All {
+                self.inbox_rows()
+                    .needs
+                    .iter()
+                    .filter_map(|row| row.key.task_id())
+                    .collect()
+            } else {
+                HashSet::new()
+            };
+        let mut derived = self.derived.borrow_mut();
+        if derived.task_revision == self.snapshot_revision
+            && derived.task_query == self.tasks_query.value()
+            && derived.task_filter == self.tasks_filter
+        {
+            if let Some(rows) = &derived.inbox_history {
+                return rows.clone();
+            }
+        }
+        let rows: Rc<Vec<TaskRow>> = Rc::new(
+            list.rows
+                .iter()
+                .filter(|row| !excluded.contains(&row.id))
+                .cloned()
+                .collect(),
+        );
+        derived.task_revision = self.snapshot_revision;
+        derived.task_query = self.tasks_query.value().to_string();
+        derived.task_filter = self.tasks_filter;
+        derived.inbox_history = Some(rows.clone());
+        rows
+    }
+
     /// Every launch failure in the latest snapshot that has not been dismissed.
     ///
-    /// Memoized with the rest of the snapshot derivations: the Tasks and
+    /// Memoized with the rest of the snapshot derivations: the Inbox and
     /// Workflows banners must survive a refresh or a reconnect without relying
     /// on a transient event, and must never re-derive 500 rows per frame. A
     /// dismissal clears the cache so the next read filters immediately.
@@ -4491,7 +4577,7 @@ impl ClientState {
         )
     }
 
-    /// Acknowledge every launch failure currently shown on the Tasks banner.
+    /// Acknowledge every launch failure currently shown on the Inbox banner.
     ///
     /// Process-local only: no RPC and no mutation of the run. The run's own
     /// detail and result popup keep showing its failure. Returns whether
@@ -4505,6 +4591,7 @@ impl ClientState {
             let mut derived = self.derived.borrow_mut();
             derived.launch = None;
             derived.inbox = None;
+            derived.inbox_history = None;
         }
         changed
     }
@@ -4515,19 +4602,53 @@ impl ClientState {
         self.snapshot_revision = self.snapshot_revision.wrapping_add(1);
     }
 
-    /// The active Tasks segment.
+    /// The active Inbox status segment.
     pub fn tasks_filter(&self) -> TaskFilter {
         self.tasks_filter
     }
 
     /// Select a segment (a click or a `[`/`]` step).
     pub fn set_tasks_filter(&mut self, filter: TaskFilter) {
+        self.needs_lens = false;
         self.tasks_filter = filter;
     }
 
     /// Step through the segmented control, wrapping at both ends.
     pub fn cycle_tasks_filter(&mut self, delta: isize) {
+        self.needs_lens = false;
         self.tasks_filter = self.tasks_filter.cycle(delta);
+    }
+
+    /// Whether the toolbar isolates the Needs you queue.
+    pub fn needs_lens(&self) -> bool {
+        self.needs_lens
+    }
+
+    /// Show or hide the Needs you lens. Turning it on leaves search/filter mode
+    /// so the queue is not silently intersected with an invisible query.
+    pub fn set_needs_lens(&mut self, active: bool) {
+        self.needs_lens = active;
+        if active {
+            self.tasks_search_active = false;
+            self.tasks_filter = TaskFilter::All;
+            self.set_tasks_query(String::new());
+        }
+        self.inbox_selected = None;
+    }
+
+    /// Toggle the Needs you lens (the toolbar control).
+    pub fn toggle_needs_lens(&mut self) {
+        self.set_needs_lens(!self.needs_lens);
+    }
+
+    /// Escape closes the lens before it falls through to the search field.
+    pub fn close_needs_lens(&mut self) -> bool {
+        if self.needs_lens {
+            self.needs_lens = false;
+            true
+        } else {
+            false
+        }
     }
 
     /// The current fuzzy query.
@@ -4573,7 +4694,7 @@ impl ClientState {
             return Some(TextTarget::DetailPrompt);
         }
         match self.active_route {
-            Route::Tasks => {
+            Route::Inbox => {
                 if self.tasks_search_active && self.task_confirm.is_none() {
                     Some(TextTarget::TasksSearch)
                 } else {
@@ -4611,7 +4732,7 @@ impl ClientState {
             Route::Agent => (self.standalone.session_menu.is_open()
                 && self.standalone.session_menu.is_search_active())
             .then_some(TextTarget::AgentSessionSearch),
-            Route::Inbox | Route::Workflows => None,
+            Route::Workflows => None,
         }
     }
 
@@ -4751,7 +4872,7 @@ impl ClientState {
                 self.quick_tasks
                     .after_edit(self.catalog.entries(), self.active_repo.as_deref());
             }
-            TextTarget::TasksSearch => self.tasks_selected_index = 0,
+            TextTarget::TasksSearch => self.inbox_selected = None,
             TextTarget::AgentSessionSearch => {
                 let rows = self.agent_session_rows();
                 self.standalone.session_menu.after_search_edit(&rows);
@@ -4822,6 +4943,7 @@ impl ClientState {
     /// `/` focuses the search field (the root keeps keyboard focus, so the
     /// list shortcuts stay live; the flag only routes typed characters).
     pub fn activate_tasks_search(&mut self) {
+        self.needs_lens = false;
         self.tasks_search_active = true;
     }
 
@@ -4844,103 +4966,38 @@ impl ClientState {
     /// The filtered-empty state's "clear search and filters" action.
     pub fn reset_tasks_filters(&mut self) {
         self.tasks_search_active = false;
+        self.needs_lens = false;
         self.tasks_filter = TaskFilter::All;
         self.set_tasks_query(String::new());
     }
 
     fn set_tasks_query(&mut self, query: String) {
         self.tasks_query.set_value(query);
-        self.tasks_selected_index = 0;
-    }
-
-    /// The highlighted Tasks row, falling back to the first visible row so
-    /// `Enter` works immediately.
-    pub fn selected_tasks_id(&self) -> Option<uuid::Uuid> {
-        self.task_list()
-            .selected_id(self.tasks_selected, self.tasks_selected_index)
-    }
-
-    /// Highlight a row without opening it (a click selects then opens).
-    pub fn select_tasks_row(&mut self, task_id: uuid::Uuid) {
-        self.tasks_selected = Some(task_id);
-        if let Some(index) = self.task_list().position(task_id) {
-            self.tasks_selected_index = index;
-        }
-    }
-
-    /// Move the Tasks highlight by one, clamped (lists do not wrap).
-    pub fn move_tasks_selection(&mut self, delta: isize) {
-        self.set_tasks_selection(|list, current| {
-            let last = list.rows.len() as isize - 1;
-            (current as isize + delta).clamp(0, last) as usize
-        });
-    }
-
-    /// Home on the Tasks list.
-    pub fn tasks_home(&mut self) {
-        self.set_tasks_selection(|_, _| 0);
-    }
-
-    /// End on the Tasks list.
-    pub fn tasks_end(&mut self) {
-        self.set_tasks_selection(|list, _| list.rows.len().saturating_sub(1));
-    }
-
-    /// PageUp/PageDown on the Tasks list.
-    pub fn tasks_page(&mut self, direction: isize) {
-        self.set_tasks_selection(|list, current| {
-            let last = list.rows.len() as isize - 1;
-            let delta = direction * TASKS_PAGE_ROWS as isize;
-            (current as isize + delta).clamp(0, last) as usize
-        });
-    }
-
-    fn set_tasks_selection(&mut self, next_index: impl FnOnce(&TaskList, usize) -> usize) {
-        let list = self.task_list();
-        let Some(current) = list.resolve_index(self.tasks_selected, self.tasks_selected_index)
-        else {
-            self.tasks_selected = None;
-            self.tasks_selected_index = 0;
-            return;
-        };
-        let next = next_index(&list, current).min(list.rows.len() - 1);
-        self.tasks_selected = Some(list.rows[next].id);
-        self.tasks_selected_index = next;
-    }
-
-    /// Open the highlighted Tasks row (step 06 renders its detail).
-    pub fn open_tasks_selected(&mut self) -> Option<uuid::Uuid> {
-        let task_id = self.selected_tasks_id()?;
-        self.deactivate_tasks_search();
-        self.open_task(task_id);
-        Some(task_id)
+        self.inbox_selected = None;
     }
 
     /// Open the cancel/retry/delete confirmation for the highlighted row.
     /// Actions that cannot apply are explained instead of silently doing
     /// nothing.
     pub fn request_task_action(&mut self, action: TaskCommand, cx: &mut Context<Self>) {
-        let list = self.task_list();
-        let Some(task_id) = list.selected_id(self.tasks_selected, self.tasks_selected_index) else {
+        let Some(task_id) = self.selected_inbox_key().and_then(|key| key.task_id()) else {
             self.show_toast(ToastKind::Info, "Select a run first.".to_string(), cx);
             return;
         };
-        let Some(row) = list.rows.iter().find(|row| row.id == task_id) else {
+        let Some(task) = self.tasks.iter().find(|task| task.id == task_id) else {
             return;
         };
-        if !action.can_apply(row.status) {
+        let name = inbox::task_display_name(&task.name).to_string();
+        if !action.can_apply(task.status) {
             let message = match action {
                 TaskCommand::Cancel => {
-                    format!("'{}' has already finished. Press r to retry it.", row.name)
+                    format!("'{name}' has already finished. Press r to retry it.")
                 }
                 TaskCommand::Retry => {
-                    format!("'{}' is still active. Cancel it before retrying.", row.name)
+                    format!("'{name}' is still active. Cancel it before retrying.")
                 }
                 TaskCommand::Delete => {
-                    format!(
-                        "'{}' is still active. Only finished runs can be deleted.",
-                        row.name
-                    )
+                    format!("'{name}' is still active. Only finished runs can be deleted.")
                 }
             };
             self.show_toast(ToastKind::Info, message, cx);
@@ -4949,7 +5006,7 @@ impl ClientState {
         self.task_confirm = Some(TaskConfirm {
             action,
             task_id,
-            task_name: row.name.clone(),
+            task_name: name,
         });
     }
 
@@ -5099,12 +5156,10 @@ impl ClientState {
         };
         let task = self.tasks.remove(index);
 
-        // Keep the list highlight on an adjacent row when the selected row was
-        // the deleted one; resolve against the shortened list.
-        if self.tasks_selected == Some(task_id) {
-            let next = index.min(self.tasks.len().saturating_sub(1));
-            self.tasks_selected = self.tasks.get(next).map(|task| task.id);
-            self.tasks_selected_index = next;
+        // Clearing the highlight lets the merged list fall back to its first
+        // visible row rather than a stale identity.
+        if self.inbox_selected == Some(InboxKey::Task(task_id)) {
+            self.inbox_selected = None;
         }
         self.touch_snapshot();
 
@@ -5172,7 +5227,7 @@ impl ClientState {
         }
     }
 
-    /// Select and push the detail page for a specific task (a Recent row click).
+    /// Select and push the detail page for a specific task (a history row click).
     ///
     /// Opening the same run again refreshes it without discarding the feed; a
     /// different run starts a fresh detail so stale output can never appear
@@ -5763,7 +5818,7 @@ impl ClientState {
     pub fn detail_prompt_active(&self) -> bool {
         if !matches!(
             self.active_route,
-            Route::Inbox | Route::Tasks | Route::Workflows | Route::Agent
+            Route::Inbox | Route::Workflows | Route::Agent
         ) {
             return false;
         }
@@ -6461,8 +6516,7 @@ impl ClientState {
             tasks_filter: TaskFilter::default(),
             tasks_query: TextInput::default(),
             tasks_search_active: false,
-            tasks_selected: None,
-            tasks_selected_index: 0,
+            needs_lens: false,
             dismissed_launch_failures: HashSet::new(),
             task_confirm: None,
             toast: None,
@@ -7434,5 +7488,162 @@ mod tests {
                 Some(crate::conversation::PickerKind::Skills)
             );
         });
+    }
+    fn merged_task(id: u128, name: &str, status: TaskStatus, created_minutes: i64) -> Task {
+        let mut task = task_with_root(id, None, None);
+        task.name = name.to_string();
+        task.status = status;
+        task.created_at = Timestamp::now() + time::Duration::minutes(created_minutes);
+        task
+    }
+
+    fn merged_permission() -> favetto_wire::model::AwaitingInputReason {
+        favetto_wire::model::AwaitingInputReason {
+            kind: favetto_wire::model::AwaitingInputKind::Permission,
+            message: "Allow the deploy?".to_string(),
+            request_id: Some("req-1".to_string()),
+            options: vec!["Allow once".to_string(), "Reject".to_string()],
+            allow_always: false,
+            form: None,
+        }
+    }
+
+    fn merged_state() -> ClientState {
+        let mut state = test_state();
+        let mut awaiting = merged_task(1, "repo:demo/awaiting", TaskStatus::AwaitingInput, -20);
+        let base = Timestamp::now();
+        awaiting.started_at = Some(base + time::Duration::minutes(-20));
+        let mut failed = merged_task(2, "repo:demo/failed", TaskStatus::Failed, -15);
+        failed.started_at = Some(base + time::Duration::minutes(-15));
+        failed.finished_at = Some(base + time::Duration::minutes(-10));
+        state.tasks = vec![
+            awaiting,
+            failed,
+            merged_task(3, "repo:demo/older", TaskStatus::Succeeded, -8),
+            merged_task(4, "repo:demo/newest", TaskStatus::Succeeded, -2),
+        ];
+        state.sessions = vec![AgentSessionInfo {
+            id: "s1".to_string(),
+            agent: "opencode".to_string(),
+            backend: Default::default(),
+            task_id: Some(uuid::Uuid::from_u128(1).to_string()),
+            running: true,
+            headless: true,
+            session_id: None,
+            title: Some("Live triage".to_string()),
+            awaiting_input: Some(merged_permission()),
+            activity: None,
+            usage: None,
+            load_state: Default::default(),
+            load_error: None,
+            config_options: Vec::new(),
+            modes: None,
+            auth: None,
+            mcp: None,
+        }];
+        state.touch_snapshot();
+        state
+    }
+
+    #[test]
+    fn merged_inbox_pins_needs_you_first_and_renders_each_run_once() {
+        let state = merged_state();
+        let keys = state.inbox_visible_keys();
+        assert_eq!(
+            keys,
+            vec![
+                InboxKey::Task(uuid::Uuid::from_u128(1)),
+                InboxKey::Task(uuid::Uuid::from_u128(2)),
+                InboxKey::Task(uuid::Uuid::from_u128(4)),
+                InboxKey::Task(uuid::Uuid::from_u128(3)),
+            ]
+        );
+        assert_eq!(
+            state.selected_inbox_key(),
+            Some(InboxKey::Task(uuid::Uuid::from_u128(1)))
+        );
+
+        // The pinned rows are not repeated in the history below them.
+        let history: Vec<_> = state.inbox_history().iter().map(|row| row.id).collect();
+        assert_eq!(
+            history,
+            vec![uuid::Uuid::from_u128(4), uuid::Uuid::from_u128(3)]
+        );
+        let mut unique = keys.clone();
+        unique.sort();
+        unique.dedup();
+        assert_eq!(unique.len(), keys.len(), "a run is rendered once");
+    }
+
+    #[test]
+    fn merged_inbox_selection_crosses_from_needs_you_into_history() {
+        let mut state = merged_state();
+        let needs = state.inbox_rows().needs.len();
+        assert_eq!(
+            state.selected_inbox_key(),
+            Some(InboxKey::Task(uuid::Uuid::from_u128(1)))
+        );
+        state.move_inbox_selection(needs as isize);
+        assert_eq!(
+            state.selected_inbox_key(),
+            Some(InboxKey::Task(uuid::Uuid::from_u128(4)))
+        );
+        state.inbox_end();
+        assert_eq!(
+            state.selected_inbox_key(),
+            Some(InboxKey::Task(uuid::Uuid::from_u128(3)))
+        );
+        state.inbox_home();
+        assert_eq!(
+            state.selected_inbox_key(),
+            Some(InboxKey::Task(uuid::Uuid::from_u128(1)))
+        );
+    }
+
+    #[test]
+    fn a_status_filter_shows_one_flat_list_including_needs_you_rows() {
+        let mut state = merged_state();
+        state.set_tasks_filter(TaskFilter::Awaiting);
+        assert_eq!(
+            state.inbox_visible_keys(),
+            vec![InboxKey::Task(uuid::Uuid::from_u128(1))]
+        );
+        assert_eq!(
+            state
+                .inbox_history()
+                .iter()
+                .map(|row| row.id)
+                .collect::<Vec<_>>(),
+            vec![uuid::Uuid::from_u128(1)],
+            "a filtered list includes a row that is also in Needs you"
+        );
+
+        state.set_tasks_filter(TaskFilter::All);
+        state
+            .tasks_query_input_mut()
+            .set_value("newest".to_string());
+        assert_eq!(
+            state.inbox_visible_keys(),
+            vec![InboxKey::Task(uuid::Uuid::from_u128(4))]
+        );
+    }
+
+    #[test]
+    fn the_needs_you_lens_isolates_the_queue_and_clears_the_filter() {
+        let mut state = merged_state();
+        state.set_tasks_filter(TaskFilter::Failed);
+        state.set_needs_lens(true);
+        assert!(state.needs_lens());
+        assert_eq!(state.tasks_filter(), TaskFilter::All);
+        assert_eq!(
+            state.inbox_visible_keys(),
+            vec![
+                InboxKey::Task(uuid::Uuid::from_u128(1)),
+                InboxKey::Task(uuid::Uuid::from_u128(2)),
+            ]
+        );
+        state.toggle_needs_lens();
+        assert!(!state.needs_lens());
+        assert_eq!(state.inbox_visible_keys().len(), 4);
     }
 }

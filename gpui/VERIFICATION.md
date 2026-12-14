@@ -26,7 +26,7 @@ test at `src/detail.rs:1212`. It was fixed by passing
 then the complete list above was re-run from the start.
 
 The test suite covers framing/transport, SSE parsing and reconnection rules,
-URL/token config, Inbox/Tasks/Catalog/detail/workflow/schedule models, status
+URL/token config, Inbox/history/Catalog/detail/workflow/schedule models, status
 derivation, action scoping, theme/density, and the no-window detail feed.
 
 ## Live smoke run
@@ -48,7 +48,7 @@ At the time of the run `repos.list` reported active repo `favetto`, while
 |---|---|
 | Connect | Status pill **● Connected**; status bar showed endpoint, `ping ok` and a 0 ms round trip. |
 | Inbox load | Inbox showed **86 Needs you** rows (recent failures), with the sidebar badge matching. |
-| List tasks | `g t` opened Tasks and loaded **500 shown of 500**; filter counts were All 500 / Running 1 / Awaiting input 0 / Failed 99 / Succeeded 397 at capture time. |
+| List runs | `g i` (and legacy `g t`) opened the merged Inbox; the history loaded **500 runs**, with filter counts All 500 / Running 1 / Awaiting input 0 / Failed 99 / Succeeded 397 at capture time. |
 | Open a task | `Enter` (and a row click) opened the highlighted `gpui/11-verify` run. The pinned header showed status `running`, `repo favetto`, `agent opencode`, `attempt 1` and elapsed time. |
 | Switch tabs | Output → Runs both rendered. Output showed the merged live/durable feed (including tool-use rows, or its explicit "No structured output yet" state); Runs showed attempt 1 as running. |
 | Catalog preview | `g c` (and the command palette) opened Catalog with **73 definitions** grouped by repo. The selected `repo:bookman/fx_pr_conflict` preview highlighted its TOML front matter, drew the `---` separator and rendered the Markdown body (headings, lists and fenced code); **Copy** still supplied the raw source. No launch sheet was submitted. |
@@ -80,9 +80,11 @@ added to the repository.
 1. Start the daemon and put its token in `~/.local/share/favetto/token`.
 2. From `gpui/`: `cargo build`, then run `./target/debug/favetto-gpui`.
 3. Confirm the connection pill is **● Connected** and the status bar has a ping.
-4. In Inbox: `↑`/`↓` moves the highlight; `Enter` or a row click opens the run.
-5. On Tasks: `↑`/`↓`, Home/End and PageUp/PageDown move the list; `[`/`]` cycle
-   the filters; `/` focuses search; `Enter` opens the run. Do not press `c`/`r`.
+4. In Inbox: `↑`/`↓` moves the highlight across Needs you and the history;
+   `Enter` or a row click opens the run.
+5. On the same Inbox: `Home`/`End` and `PageUp`/`PageDown` jump; `[`/`]` cycle
+   the filters; `/` focuses search; the **Needs you** lens isolates the queue;
+   `Enter` opens the run. Do not press `c`/`r`.
 6. In the open detail: switch Output/Runs; the header stays pinned and Follow
    stays on unless the viewport is scrolled away from the tail. On a terminal
    run, confirm the durable log renders as the same styled feed; a run with
@@ -122,7 +124,8 @@ These are framework or current-scope limits, not regressions from this pass:
   (`src/views/settings.rs`).
 - **No container queries.** The responsive breakpoint reads the window width
   (`src/layout.rs`, `src/theme.rs`).
-- **Workflows roots are not virtualized.** Tasks and the detail Output feed are;
+- **Workflows roots are not virtualized.** The Inbox history and the detail
+  Output feed are;
   the runtime graph paints one node per inspected instance (`gpui/README.md`).
 - **No live permission-banner pass in this smoke run.** The live daemon had no
   `awaiting_input` run at the time (Failed 99, Awaiting input 0). The banner and
@@ -137,7 +140,7 @@ These are framework or current-scope limits, not regressions from this pass:
    (`src/state.rs::reply_to_pending`, `src/views/detail.rs::banner`).
 2. **Revisit list virtualization for Workflows/Schedules** if those surfaces
    routinely exceed the 500-row snapshot; the same lazy-window approach used by
-   Tasks and the detail Output feed applies (`src/views/tasks.rs`,
+   the Inbox history and the detail Output feed applies (`src/views/inbox.rs`,
    `src/views/detail.rs`).
 3. **Keep this check repeatable.** The commands and the disposable-daemon setup
    above assume a live local daemon; a future verification step could wrap the

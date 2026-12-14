@@ -203,7 +203,7 @@ pub struct WorkflowRow {
 }
 
 impl WorkflowRow {
-    /// The status icon + label vocabulary shared with Inbox and Tasks.
+    /// The status icon + label vocabulary shared with the Inbox.
     pub fn status_kind(&self) -> StatusKind {
         StatusKind::from_task_status(self.status)
     }
@@ -739,7 +739,7 @@ pub fn state_kind(state: WorkflowState) -> StatusKind {
 /// Group the current task snapshot by `root_or_self`, newest root first.
 ///
 /// There is no `workflow.list` RPC; the roots a user can inspect are exactly
-/// the roots whose tasks are in the 500-row snapshot the Inbox and Tasks share.
+/// the roots whose tasks are in the 500-row snapshot the Inbox shares.
 /// A group with a single instance is an ordinary run, not a workflow, so it is
 /// deliberately excluded: the Workflows surface lists only groups with more
 /// than one visible task instance. `launch_failures` is the already-filtered
@@ -751,7 +751,7 @@ pub fn roots(tasks: &[Task], launch_failures: &[LaunchFailure]) -> Vec<WorkflowR
         groups.entry(task.root_or_self()).or_default().push(task);
     }
     // Single-instance roots are direct starts, one-shot sessions or lone
-    // catalog tasks; they remain in Tasks and Inbox but are not workflows.
+    // catalog tasks; they remain in the Inbox history but are not workflows.
     groups.retain(|_, tasks| tasks.len() > 1);
     let mut launch_counts: HashMap<Uuid, usize> = HashMap::new();
     for failure in launch_failures {

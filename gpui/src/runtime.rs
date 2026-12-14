@@ -51,9 +51,8 @@ use crate::state::ConnectionState;
 use crate::tasks::TaskAction;
 use crate::transport::{ClientError, RpcClient};
 
-/// How many rows `tasks.list` fetches for the Inbox and the Tasks surface. The
-/// Inbox caps its Recent group; the larger window keeps every run the Tasks
-/// filter and search can reach.
+/// How many rows `tasks.list` fetches for the merged Inbox. The large window
+/// keeps every run its history filter and search can reach.
 pub const TASK_LIST_LIMIT: u64 = 500;
 
 /// Work the UI asks the runtime to do.
@@ -63,9 +62,9 @@ pub enum Command {
     Ping,
     /// Drop the SSE stream, start a fresh one, and re-validate the connection.
     Reconnect,
-    /// Re-fetch `tasks.list` and `agents.list` for the Inbox, Tasks and Settings
-    /// views. Loads coalesce, so a burst of pushes costs one round trip, not one
-    /// per frame.
+    /// Re-fetch `tasks.list` and `agents.list` for the Inbox and Settings views.
+    /// Loads coalesce, so a burst of pushes costs one round trip, not one per
+    /// frame.
     RefreshSnapshot,
     /// Re-fetch `catalog.list` (connect, Retry or a `catalog.updated` push).
     RefreshCatalog,

@@ -6,7 +6,7 @@
 //! independently of the keymap.
 //!
 //! The root view renders its key context from the live state (`Root`, plus
-//! `Tasks`, `Search` or `Confirm` as appropriate), so typed search text never
+//! `Inbox`, `Search` or `Confirm` as appropriate), so typed search text never
 //! triggers the `g`-jumps, `r` or `?` bindings. The more specific bindings are
 //! registered last: GPUI resolves equal-depth matches by binding order.
 
@@ -37,7 +37,7 @@ actions!(
         ToggleShortcuts,
         /// Jump to the Inbox.
         GoInbox,
-        /// Jump to Tasks.
+        /// Legacy `g t` alias for the merged Inbox surface.
         GoTasks,
         /// Jump to the free-standing Agent panel.
         GoAgent,
@@ -89,7 +89,7 @@ actions!(
         ListPageUp,
         /// Move the active list highlight one page down.
         ListPageDown,
-        /// Focus the Tasks search field (`/`).
+        /// Focus the Inbox search field (`/`).
         TaskSearch,
         /// Open the cancel confirmation for the highlighted run (`c`).
         TaskCancel,
@@ -123,8 +123,8 @@ actions!(
         WorkflowCancelRoot,
         /// Retry the highlighted failed workflow instance (`r`).
         WorkflowRetryInstance,
-        /// Open the highlighted graph node in the Tasks route (`secondary-↵`).
-        WorkflowOpenInTasks,
+        /// Open the highlighted graph node in the Inbox route (`secondary-↵`).
+        WorkflowOpenInInbox,
         /// Move the root highlight up ([).
         WorkflowRootPrev,
         /// Move the root highlight down (]).
@@ -399,6 +399,13 @@ pub fn bindings() -> Vec<KeyBinding> {
             Refresh,
             Some("Root && !Palette && !Shortcuts && !Search && !Confirm"),
         ),
+        // The Inbox shadows `r` with retry, so refresh keeps a conventional
+        // function-key chord that works on every surface.
+        KeyBinding::new(
+            "f5",
+            Refresh,
+            Some("Root && !Palette && !Shortcuts && !Search && !Confirm"),
+        ),
         KeyBinding::new("up", PaletteUp, Some("Palette")),
         KeyBinding::new("down", PaletteDown, Some("Palette")),
         // Tab cycles the palette selection instead of leaving the modal, so the
@@ -406,54 +413,54 @@ pub fn bindings() -> Vec<KeyBinding> {
         KeyBinding::new("tab", PaletteDown, Some("Palette")),
         KeyBinding::new("shift-tab", PaletteUp, Some("Palette")),
         KeyBinding::new("enter", PaletteConfirm, Some("Palette")),
-        // Tasks-specific bindings are registered after the generic ones so a
+        // Inbox-specific bindings are registered after the generic ones so a
         // same-depth match resolves to them (GPUI prefers the later binding).
         KeyBinding::new(
             "c",
             TaskCancel,
-            Some("Tasks && !Palette && !Shortcuts && !Search && !Confirm"),
+            Some("Inbox && !Palette && !Shortcuts && !Search && !Confirm"),
         ),
         KeyBinding::new(
             "r",
             TaskRetry,
-            Some("Tasks && !Palette && !Shortcuts && !Search && !Confirm"),
+            Some("Inbox && !Palette && !Shortcuts && !Search && !Confirm"),
         ),
         KeyBinding::new(
             "/",
             TaskSearch,
-            Some("Tasks && !Palette && !Shortcuts && !Search && !Confirm"),
+            Some("Inbox && !Palette && !Shortcuts && !Search && !Confirm"),
         ),
         KeyBinding::new(
             "[",
             TaskFilterPrev,
-            Some("Tasks && !Palette && !Shortcuts && !Search && !Confirm"),
+            Some("Inbox && !Palette && !Shortcuts && !Search && !Confirm"),
         ),
         KeyBinding::new(
             "]",
             TaskFilterNext,
-            Some("Tasks && !Palette && !Shortcuts && !Search && !Confirm"),
+            Some("Inbox && !Palette && !Shortcuts && !Search && !Confirm"),
         ),
-        // `d` is free on Tasks (it only declines an ACP form), so it dismisses
+        // `d` is free on Inbox (it only declines an ACP form), so it dismisses
         // the visible spawn-failure banner without a confirmation.
         KeyBinding::new(
             "d",
             TaskDismissLaunch,
-            Some("Tasks && !Palette && !Shortcuts && !Search && !Confirm"),
+            Some("Inbox && !Palette && !Shortcuts && !Search && !Confirm"),
         ),
         KeyBinding::new(
             "enter",
             TaskConfirmAccept,
-            Some("Tasks && Confirm && !Palette && !Shortcuts"),
+            Some("Inbox && Confirm && !Palette && !Shortcuts"),
         ),
         KeyBinding::new(
             "y",
             TaskConfirmAccept,
-            Some("Tasks && Confirm && !Palette && !Shortcuts"),
+            Some("Inbox && Confirm && !Palette && !Shortcuts"),
         ),
         KeyBinding::new(
             "n",
             TaskConfirmReject,
-            Some("Tasks && Confirm && !Palette && !Shortcuts"),
+            Some("Inbox && Confirm && !Palette && !Shortcuts"),
         ),
         // Catalog: search, the secondary one-shot sheet, and the modal form's
         // submit/focus chords. The submit chord is registered last so it wins
@@ -514,10 +521,10 @@ pub fn bindings() -> Vec<KeyBinding> {
             Some("Workflows && !Palette && !Shortcuts && !Confirm"),
         ),
         // Enter opens the node detail in place; this chord keeps the explicit
-        // jump to the Tasks route for the highlighted node.
+        // jump to the Inbox for the highlighted node.
         KeyBinding::new(
             "secondary-enter",
-            WorkflowOpenInTasks,
+            WorkflowOpenInInbox,
             Some("Workflows && !Palette && !Shortcuts && !Confirm"),
         ),
         KeyBinding::new(
@@ -812,7 +819,8 @@ pub fn route_for_action(action: &dyn Action) -> Option<Route> {
     if action.partial_eq(&GoInbox) {
         Some(Route::Inbox)
     } else if action.partial_eq(&GoTasks) {
-        Some(Route::Tasks)
+        // `g t` predates the merge; keep the muscle memory, land on Inbox.
+        Some(Route::Inbox)
     } else if action.partial_eq(&GoAgent) {
         Some(Route::Agent)
     } else if action.partial_eq(&GoCatalog) {
@@ -853,7 +861,8 @@ mod tests {
     #[test]
     fn every_jump_action_maps_to_its_route() {
         assert_eq!(route_for_action(&GoInbox), Some(Route::Inbox));
-        assert_eq!(route_for_action(&GoTasks), Some(Route::Tasks));
+        // The legacy `g t` action lands on the merged Inbox surface.
+        assert_eq!(route_for_action(&GoTasks), Some(Route::Inbox));
         assert_eq!(route_for_action(&GoAgent), Some(Route::Agent));
         assert_eq!(route_for_action(&GoCatalog), Some(Route::Catalog));
         assert_eq!(route_for_action(&GoWorkflows), Some(Route::Workflows));
@@ -870,6 +879,22 @@ mod tests {
         assert!(contexts.contains(&("FocusPrev".into(), Some("Root".into()))));
         assert!(contexts.iter().any(|(action, context)| {
             action == "GoInbox" && context.as_deref().is_some_and(|c| c.contains("!Palette"))
+        }));
+        // The legacy `g t` binding remains an alias for the merged Inbox.
+        assert!(bindings().iter().any(|binding| {
+            binding.action().name().ends_with("GoTasks")
+                && binding
+                    .keystrokes()
+                    .iter()
+                    .any(|stroke| stroke.key() == "t")
+        }));
+        // Refresh has a function-key binding that does not collide with retry.
+        assert!(bindings().iter().any(|binding| {
+            binding.action().name().ends_with("Refresh")
+                && binding
+                    .keystrokes()
+                    .iter()
+                    .any(|stroke| stroke.key() == "f5")
         }));
         assert!(contexts.iter().any(|(action, context)| {
             action == "PaletteConfirm" && context.as_deref() == Some("Palette")
@@ -975,7 +1000,7 @@ mod tests {
     }
 
     #[test]
-    fn task_shortcuts_are_scoped_to_the_tasks_surface() {
+    fn task_shortcuts_are_scoped_to_the_inbox_surface() {
         let contexts = contexts();
         for (action, keys) in [
             ("TaskCancel", "c"),
@@ -996,8 +1021,8 @@ mod tests {
             assert!(
                 matches[0]
                     .predicate()
-                    .is_some_and(|predicate| predicate.to_string().contains("Tasks")),
-                "{action} must only fire on the Tasks surface"
+                    .is_some_and(|predicate| predicate.to_string().contains("Inbox")),
+                "{action} must only fire on the Inbox surface"
             );
             assert!(
                 contexts.iter().any(|(bound, _)| bound == action),
@@ -1029,7 +1054,7 @@ mod tests {
         for (action, key) in [
             ("WorkflowCancelRoot", "c"),
             ("WorkflowRetryInstance", "r"),
-            ("WorkflowOpenInTasks", "enter"),
+            ("WorkflowOpenInInbox", "enter"),
             ("WorkflowRootPrev", "["),
             ("WorkflowRootNext", "]"),
         ] {
