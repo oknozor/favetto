@@ -39,6 +39,9 @@ toml = "0.8"
 toml_edit = "0.22"
 base64 = "0.22"
 fuzzy-matcher = "0.3"
+# Terminal emulation for the local bottom panel: the VTE grid, scrollback,
+# cursor and ANSI handling live here; the PTY is owned by this process.
+alacritty_terminal = "0.26"
 # Grapheme-cluster boundaries for the shared text inputs (emoji, combining
 # marks and IME composition must never be split mid-cluster).
 unicode-segmentation = "1"
