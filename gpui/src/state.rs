@@ -119,6 +119,28 @@ impl ConnectionState {
     }
 }
 
+/// The compact status of the last `system.ping` round trip.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PingStatus {
+    /// No ping has completed yet.
+    Waiting,
+    /// The last ping succeeded.
+    Ok,
+    /// The last ping failed.
+    Failed,
+}
+
+impl PingStatus {
+    /// An accessible label describing the ping status without relying on color.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Waiting => "Ping waiting",
+            Self::Ok => "Ping succeeded",
+            Self::Failed => "Ping failed",
+        }
+    }
+}
+
 /// The first-fetch state of the shared task snapshot. The merged Inbox reads
 /// `tasks.list` + `agents.list`, so its urgency queue and history share one
 /// skeleton / error state (and one refresh, never two competing round trips).
@@ -255,9 +277,6 @@ pub struct ClientState {
     connection: ConnectionState,
     config: ClientConfig,
     last_ping: Option<PingSnapshot>,
-    cursor: Option<i64>,
-    push_count: u64,
-    last_push: Option<String>,
     last_error: Option<String>,
     /// The active top-level surface (owned here so views and the palette agree).
     active_route: Route,
@@ -416,9 +435,6 @@ impl ClientState {
             connection,
             config,
             last_ping: None,
-            cursor: None,
-            push_count: 0,
-            last_push: None,
             last_error,
             active_route: Route::default(),
             detail_open: false,
@@ -538,8 +554,6 @@ impl ClientState {
                 self.last_ping = Some(snapshot);
             }
             Update::Push(push) => {
-                self.push_count = self.push_count.saturating_add(1);
-                self.last_push = Some(push.label());
                 match push.as_ref() {
                     // Fold the row immediately (Doherty: a local change within
                     // 100 ms), then reload to pick up the session/request text.
@@ -712,7 +726,7 @@ impl ClientState {
                     Push::Unknown(_) => {}
                 }
             }
-            Update::Cursor(cursor) => self.cursor = cursor,
+            Update::Cursor(_) => {}
             Update::Malformed(message) => self.last_error = Some(message),
             Update::SnapshotLoaded {
                 tasks,
@@ -4851,6 +4865,14 @@ impl ClientState {
         self.active_route = route;
     }
 
+    pub(crate) fn set_connection_for_test(&mut self, connection: ConnectionState) {
+        self.connection = connection;
+    }
+
+    pub(crate) fn set_last_ping_for_test(&mut self, snapshot: Option<PingSnapshot>) {
+        self.last_ping = snapshot;
+    }
+
     /// Scope Changes to the active repo and reload its targets.
     ///
     /// A refresh keeps the previous list and hunks visible while the new
@@ -7089,28 +7111,26 @@ impl ClientState {
         self.last_ping.as_ref()
     }
 
-    /// A status-line summary of the last ping round trip.
-    pub fn ping_label(&self) -> String {
-        let Some(snapshot) = &self.last_ping else {
-            return "ping: waiting…".to_string();
-        };
-        let latency = snapshot.round_trip.as_millis();
-        match &snapshot.result {
-            Ok(result) => format!("ping ok · {} · {latency} ms", result.cwd),
-            Err(err) => format!("ping failed: {err}"),
+    /// The compact ping status rendered as a colored dot in the footer.
+    pub fn ping_status(&self) -> PingStatus {
+        match &self.last_ping {
+            None => PingStatus::Waiting,
+            Some(snapshot) if snapshot.result.is_ok() => PingStatus::Ok,
+            Some(_) => PingStatus::Failed,
         }
     }
 
-    pub fn cursor(&self) -> Option<i64> {
-        self.cursor
-    }
-
-    pub fn push_count(&self) -> u64 {
-        self.push_count
-    }
-
-    pub fn last_push(&self) -> Option<&str> {
-        self.last_push.as_deref()
+    /// The accessible tooltip for the ping dot, carrying the last round trip's
+    /// latency and daemon cwd without putting them in the footer text.
+    pub fn ping_label(&self) -> String {
+        let Some(snapshot) = &self.last_ping else {
+            return format!("{} — waiting for the daemon", PingStatus::Waiting.label());
+        };
+        let latency = snapshot.round_trip.as_millis();
+        match &snapshot.result {
+            Ok(result) => format!("{} — {} · {latency} ms", PingStatus::Ok.label(), result.cwd),
+            Err(err) => format!("{} — {err}", PingStatus::Failed.label()),
+        }
     }
 
     pub fn last_error(&self) -> Option<&str> {
@@ -7309,9 +7329,6 @@ impl ClientState {
                 warnings: Vec::new(),
             },
             last_ping: None,
-            cursor: None,
-            push_count: 0,
-            last_push: None,
             last_error: None,
             active_route: Route::default(),
             detail_open: false,
@@ -7452,6 +7469,41 @@ mod tests {
 
         assert!(ConnectionState::Connected.is_connected());
         assert!(!ConnectionState::Connecting.is_connected());
+    }
+
+    #[test]
+    fn ping_status_maps_waiting_success_and_failure() {
+        let mut state = ClientState::test_instance();
+        assert_eq!(state.ping_status(), PingStatus::Waiting);
+        assert_eq!(state.ping_status().label(), "Ping waiting");
+        assert!(!state.ping_label().contains("ping ok"));
+
+        state.last_ping = Some(PingSnapshot {
+            result: Ok(favetto_wire::rpc::PingResult {
+                pong: true,
+                cwd: "/tmp/work".to_string(),
+            }),
+            round_trip: Duration::from_millis(7),
+        });
+        assert_eq!(state.ping_status(), PingStatus::Ok);
+        assert_eq!(state.ping_status().label(), "Ping succeeded");
+        let tooltip = state.ping_label();
+        assert!(tooltip.contains("Ping succeeded"), "{tooltip}");
+        assert!(tooltip.contains("/tmp/work"), "{tooltip}");
+        assert!(tooltip.contains("7 ms"), "{tooltip}");
+        assert!(!tooltip.to_lowercase().contains("ping ok"), "{tooltip}");
+
+        state.last_ping = Some(PingSnapshot {
+            result: Err(crate::transport::ClientError::Network(
+                "offline".to_string(),
+            )),
+            round_trip: Duration::from_millis(25),
+        });
+        assert_eq!(state.ping_status(), PingStatus::Failed);
+        assert_eq!(state.ping_status().label(), "Ping failed");
+        let tooltip = state.ping_label();
+        assert!(tooltip.contains("Ping failed"), "{tooltip}");
+        assert!(tooltip.contains("offline"), "{tooltip}");
     }
 
     #[test]

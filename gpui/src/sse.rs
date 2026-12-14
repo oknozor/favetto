@@ -87,6 +87,7 @@ pub enum Push {
 
 impl Push {
     /// A short status-line summary, e.g. `task plan (Running)`.
+    #[allow(dead_code)] // Retained for push diagnostics outside the footer.
     pub fn label(&self) -> String {
         match self {
             Self::Event(event) => format!("event #{}", event.id),

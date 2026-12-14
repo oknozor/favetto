@@ -1607,13 +1607,12 @@ impl RootView {
     }
 
     fn status_bar(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
-        let (endpoint, ping, events, cursor, error, connection) = {
+        let (endpoint, ping_status, ping_detail, error, connection) = {
             let state = self.state.read(cx);
             (
                 state.config().endpoint.clone(),
+                state.ping_status(),
                 state.ping_label(),
-                state.push_count(),
-                state.cursor(),
                 state.last_error().map(str::to_string),
                 state.connection().clone(),
             )
@@ -1622,9 +1621,11 @@ impl RootView {
         let shortcuts = components::with_focus(
             div()
                 .id("open-shortcuts")
+                .debug_selector(|| "status-shortcuts".to_string())
                 .flex()
                 .items_center()
                 .gap(px(theme.spacing.s1))
+                .h(px(theme.controls.min))
                 .px(px(theme.spacing.s1))
                 .rounded(px(theme.radii.r4))
                 .text_color(theme.colors.muted)
@@ -1642,7 +1643,12 @@ impl RootView {
         let reconnect = components::with_focus(
             div()
                 .id("status-reconnect")
-                .px(px(theme.spacing.s1))
+                .debug_selector(|| "status-reconnect".to_string())
+                .flex()
+                .items_center()
+                .justify_center()
+                .h(px(theme.controls.min))
+                .px(px(theme.spacing.s2))
                 .rounded(px(theme.radii.r4))
                 .text_color(theme.colors.text)
                 .cursor_pointer()
@@ -1658,45 +1664,64 @@ impl RootView {
         );
 
         let terminal_open = self.terminal.read(cx).is_open();
+        let terminal_color = if terminal_open {
+            theme.colors.accent
+        } else {
+            theme.colors.muted
+        };
         let terminal_toggle = components::with_focus(
             div()
                 .id("status-toggle-terminal")
                 .debug_selector(|| "status-toggle-terminal".to_string())
+                .relative()
                 .flex()
                 .items_center()
-                .gap(px(theme.spacing.s1))
-                .px(px(theme.spacing.s1))
+                .justify_center()
+                .w(px(theme.controls.min))
+                .h(px(theme.controls.min))
                 .rounded(px(theme.radii.r4))
                 .bg(if terminal_open {
                     Hsla::from(theme.colors.accent).opacity(0.14)
                 } else {
                     Hsla::transparent_black()
                 })
-                .text_color(if terminal_open {
-                    theme.colors.accent
-                } else {
-                    theme.colors.muted
-                })
+                .text_color(terminal_color)
                 .cursor_pointer()
                 .track_focus(&self.terminal_button_focus)
                 .tooltip(components::tooltip(theme, "Toggle terminal"))
                 .child(
-                    div()
-                        .font_family("monospace")
-                        .child(crate::terminal::TERMINAL_GLYPH),
+                    gpui::svg()
+                        .path(crate::terminal::TERMINAL_ICON_PATH)
+                        .size(px(16.0))
+                        .flex_shrink_0()
+                        .text_color(terminal_color),
                 )
-                .child("Terminal")
-                .child(if terminal_open { "▾" } else { "▸" })
+                .when(terminal_open, |toggle| {
+                    toggle.child(
+                        div()
+                            .debug_selector(|| "status-terminal-open-indicator".to_string())
+                            .absolute()
+                            .bottom(px(2.0))
+                            .left(px(theme.spacing.s2))
+                            .right(px(theme.spacing.s2))
+                            .h(px(2.0))
+                            .rounded_full()
+                            .bg(theme.colors.accent),
+                    )
+                })
                 .on_click(cx.listener(|this, _event, window, cx| {
                     this.toggle_terminal(window, cx);
                 })),
             theme,
         );
 
-        let cursor_label = match cursor {
-            Some(cursor) => format!("{events} events · cursor {cursor}"),
-            None => format!("{events} events"),
-        };
+        let separator = div()
+            .debug_selector(|| "status-separator".to_string())
+            .w(px(1.0))
+            .h(px(16.0))
+            .flex_shrink_0()
+            .bg(components::structural_rule_color(theme));
+
         let connected = connection.is_connected();
         let status_color = match connection {
             crate::state::ConnectionState::Unauthorized { .. }
@@ -1706,14 +1731,30 @@ impl RootView {
         let status_label = connection.label();
 
         let left = if connected {
+            let ping_color = components::ping_status_color(theme, ping_status);
             div()
                 .flex()
                 .items_center()
                 .gap(px(theme.spacing.s2))
                 .min_w_0()
-                .child(div().font_family("monospace").truncate().child(endpoint))
-                .child("·")
-                .child(div().truncate().child(ping))
+                .child(
+                    div()
+                        .font_family("monospace")
+                        .truncate()
+                        .debug_selector(|| "status-endpoint".to_string())
+                        .child(endpoint),
+                )
+                .child(
+                    div()
+                        .id("status-ping-dot")
+                        .debug_selector(|| "status-ping-dot".to_string())
+                        .w(px(8.0))
+                        .h(px(8.0))
+                        .flex_shrink_0()
+                        .rounded_full()
+                        .bg(ping_color)
+                        .tooltip(components::tooltip(theme, ping_detail)),
+                )
                 .when_some(error, |left, error| {
                     left.child(div().text_color(theme.colors.danger).child(error))
                 })
@@ -1732,19 +1773,29 @@ impl RootView {
                         .child(status_label),
                 )
                 .child("·")
-                .child(div().font_family("monospace").truncate().child(endpoint))
+                .child(
+                    div()
+                        .font_family("monospace")
+                        .truncate()
+                        .debug_selector(|| "status-endpoint".to_string())
+                        .child(endpoint),
+                )
         };
 
-        components::status_bar(theme).child(left).child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(theme.spacing.s2))
-                .child(cursor_label)
-                .child(shortcuts)
-                .child(reconnect)
-                .child(terminal_toggle),
-        )
+        components::status_bar(theme)
+            .debug_selector(|| "status-bar".to_string())
+            .child(left)
+            .child(
+                div()
+                    .debug_selector(|| "status-actions".to_string())
+                    .flex()
+                    .items_center()
+                    .gap(px(theme.spacing.s2))
+                    .child(shortcuts)
+                    .child(reconnect)
+                    .child(separator)
+                    .child(terminal_toggle),
+            )
     }
 
     /// Which buffer owns the keyboard/caret. Modals and the palette come first,
@@ -4815,6 +4866,12 @@ mod tests {
             .expect("the terminal toggle is laid out in the status bar");
         assert!(bounds.size.width >= px(32.0), "{:?}", bounds.size);
         assert!(bounds.size.height >= px(32.0), "{:?}", bounds.size);
+        assert!(
+            bounds.size.width <= px(40.0),
+            "the terminal toggle is icon-only, not a text button: {:?}",
+            bounds.size
+        );
+        assert!(cx.debug_bounds("status-terminal-open-indicator").is_none());
         assert!(cx.update(|_window, cx| !root.read(cx).terminal.read(cx).is_open()));
 
         cx.simulate_click(bounds.center(), gpui::Modifiers::default());
@@ -4823,6 +4880,10 @@ mod tests {
         cx.run_until_parked();
         assert!(cx.update(|_window, cx| root.read(cx).terminal.read(cx).is_open()));
         assert!(cx.debug_bounds("terminal-panel").is_some());
+        assert!(
+            cx.debug_bounds("status-terminal-open-indicator").is_some(),
+            "the open state has a non-color-only indicator"
+        );
 
         let bounds = cx
             .debug_bounds("status-toggle-terminal")
@@ -4833,6 +4894,123 @@ mod tests {
         cx.run_until_parked();
         assert!(cx.update(|_window, cx| !root.read(cx).terminal.read(cx).is_open()));
         assert!(cx.debug_bounds("status-toggle-terminal").is_some());
+    }
+
+    #[gpui::test]
+    fn the_status_bar_footer_centers_reconnect_and_separates_controls(cx: &mut TestAppContext) {
+        let (root, cx) = cx.add_window_view(|window, cx| {
+            let state = cx.new(|_| ClientState::test_instance());
+            RootView::new_with_state(state, window, cx)
+        });
+        for _ in 0..3 {
+            cx.run_until_parked();
+        }
+        let _ = root;
+        let status_bar = cx.debug_bounds("status-bar").expect("status bar renders");
+        let reconnect = cx
+            .debug_bounds("status-reconnect")
+            .expect("Reconnect is laid out");
+        let separator = cx
+            .debug_bounds("status-separator")
+            .expect("separator is laid out");
+        let terminal = cx
+            .debug_bounds("status-toggle-terminal")
+            .expect("terminal toggle is laid out");
+
+        assert!(reconnect.size.width >= px(32.0), "{:?}", reconnect.size);
+        assert!(reconnect.size.height >= px(32.0), "{:?}", reconnect.size);
+        let bar_mid = f32::from(status_bar.origin.y) + f32::from(status_bar.size.height) / 2.0;
+        let reconnect_mid = f32::from(reconnect.origin.y) + f32::from(reconnect.size.height) / 2.0;
+        let terminal_mid = f32::from(terminal.origin.y) + f32::from(terminal.size.height) / 2.0;
+        let separator_mid = f32::from(separator.origin.y) + f32::from(separator.size.height) / 2.0;
+        assert!(
+            (reconnect_mid - bar_mid).abs() <= 0.5,
+            "Reconnect must be vertically centered on the bar: {reconnect_mid} vs {bar_mid}"
+        );
+        assert!((terminal_mid - bar_mid).abs() <= 0.5);
+        assert!((separator_mid - bar_mid).abs() <= 0.5);
+        assert_eq!(separator.size.width, px(1.0));
+        assert!(separator.size.height > px(0.0));
+        assert!(separator.size.height <= status_bar.size.height);
+
+        let reconnect_right = f32::from(reconnect.origin.x) + f32::from(reconnect.size.width);
+        let separator_left = f32::from(separator.origin.x);
+        let separator_right = separator_left + f32::from(separator.size.width);
+        let terminal_left = f32::from(terminal.origin.x);
+        assert!(
+            reconnect_right <= separator_left,
+            "Reconnect is before the separator"
+        );
+        assert!(
+            separator_right <= terminal_left,
+            "the separator is before the terminal icon"
+        );
+        let left_gap = separator_left - reconnect_right;
+        let right_gap = terminal_left - separator_right;
+        assert!(
+            (left_gap - right_gap).abs() <= 0.5,
+            "the separator has balanced gaps: {left_gap} vs {right_gap}"
+        );
+    }
+
+    #[gpui::test]
+    fn the_status_bar_shows_a_ping_dot_only_when_connected(cx: &mut TestAppContext) {
+        use crate::runtime::PingSnapshot;
+        use crate::state::ConnectionState;
+        use crate::transport::ClientError;
+        use std::time::Duration;
+
+        let state = cx.new(|_| {
+            let mut state = ClientState::test_instance();
+            state.set_connection_for_test(ConnectionState::Reconnecting {
+                attempt: 2,
+                delay_ms: 2_000,
+            });
+            state
+        });
+        let (root, cx) =
+            cx.add_window_view(|window, cx| RootView::new_with_state(state.clone(), window, cx));
+        for _ in 0..3 {
+            cx.run_until_parked();
+        }
+        let _ = root;
+        assert!(cx.debug_bounds("status-endpoint").is_some());
+        assert!(
+            cx.debug_bounds("status-ping-dot").is_none(),
+            "disconnected status keeps the explicit label instead of the ping dot"
+        );
+
+        state.update(cx, |state, cx| {
+            state.set_connection_for_test(ConnectionState::Connected);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let dot = cx
+            .debug_bounds("status-ping-dot")
+            .expect("the connected footer shows a ping dot");
+        assert_eq!(dot.size.width, px(8.0));
+        assert_eq!(dot.size.height, px(8.0));
+
+        for snapshot in [
+            PingSnapshot {
+                result: Ok(favetto_wire::rpc::PingResult {
+                    pong: true,
+                    cwd: "/tmp/work".to_string(),
+                }),
+                round_trip: Duration::from_millis(4),
+            },
+            PingSnapshot {
+                result: Err(ClientError::Network("offline".to_string())),
+                round_trip: Duration::from_millis(20),
+            },
+        ] {
+            state.update(cx, |state, cx| {
+                state.set_last_ping_for_test(Some(snapshot));
+                cx.notify();
+            });
+            cx.run_until_parked();
+            assert!(cx.debug_bounds("status-ping-dot").is_some());
+        }
     }
 
     fn open_shell(

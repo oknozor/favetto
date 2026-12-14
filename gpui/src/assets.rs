@@ -114,6 +114,7 @@ impl AssetSource for Assets {
             "icons/file_icons/license.svg" => {
                 Some(include_bytes!("../assets/icons/file_icons/license.svg"))
             }
+            "icons/terminal.svg" => Some(include_bytes!("../assets/icons/terminal.svg")),
             _ => None,
         };
         Ok(bytes.map(Cow::Borrowed))
@@ -161,6 +162,21 @@ mod tests {
                 icon.asset_path()
             );
         }
+    }
+
+    #[test]
+    fn the_status_bar_terminal_icon_is_an_embedded_solid_svg() {
+        let assets = Assets;
+        let bytes = assets
+            .load(crate::terminal::TERMINAL_ICON_PATH)
+            .expect("asset load must succeed")
+            .expect("the terminal icon must be embedded");
+        let text = std::str::from_utf8(&bytes).expect("SVG is UTF-8");
+        assert!(text.contains("<svg") && text.contains("viewBox=\"0 0 16 16\""));
+        assert!(
+            text.contains("fill-rule=\"evenodd\"") && text.contains("fill=\"#000000\""),
+            "the terminal icon must be a solid filled mask, not an outline"
+        );
     }
 
     #[test]
