@@ -11,8 +11,8 @@
 //! [`crate::layout::container_query`] reads the equivalent full-window width.
 
 use gpui::{
-    div, prelude::*, px, Animation, AnimationExt, AnyElement, Context, Div, Entity, FocusHandle,
-    Hsla, IntoElement, MouseButton, Render, Stateful, Window,
+    div, prelude::*, px, Animation, AnimationExt, AnyElement, App, Context, Div, Entity,
+    FocusHandle, Hsla, IntoElement, MouseButton, Render, Stateful, Window,
 };
 
 use crate::actions::{
@@ -29,13 +29,14 @@ use crate::actions::{
     ScheduleFieldPrev, ScheduleNew, ScheduleSubmit, ScheduleToggleEnabled, SettingsActivate,
     SettingsFieldNext, SettingsFieldPrev, SettingsSave, SettingsSectionNext, SettingsSectionPrev,
     SettingsTest, TaskCancel, TaskConfirmAccept, TaskConfirmReject, TaskDismissLaunch,
-    TaskFilterNext, TaskFilterPrev, TaskRetry, TaskSearch, TextBackspace, TextCopy, TextCut,
-    TextDelete, TextDeleteWordBackward, TextDeleteWordForward, TextMoveDown, TextMoveEnd,
-    TextMoveHome, TextMoveLeft, TextMoveRight, TextMoveUp, TextMoveWordLeft, TextMoveWordRight,
-    TextNewline, TextPaste, TextSelectAll, TextSelectDown, TextSelectEnd, TextSelectHome,
-    TextSelectLeft, TextSelectRight, TextSelectUp, TextSelectWordLeft, TextSelectWordRight,
-    TogglePalette, ToggleShortcuts, WorkflowCancelRoot, WorkflowOpenInInbox, WorkflowRetryInstance,
-    WorkflowRootNext, WorkflowRootPrev,
+    TaskFilterNext, TaskFilterPrev, TaskRetry, TaskSearch, TerminalChooseRepo, TerminalCloseTab,
+    TerminalNewTab, TerminalNextTab, TerminalPrevTab, TextBackspace, TextCopy, TextCut, TextDelete,
+    TextDeleteWordBackward, TextDeleteWordForward, TextMoveDown, TextMoveEnd, TextMoveHome,
+    TextMoveLeft, TextMoveRight, TextMoveUp, TextMoveWordLeft, TextMoveWordRight, TextNewline,
+    TextPaste, TextSelectAll, TextSelectDown, TextSelectEnd, TextSelectHome, TextSelectLeft,
+    TextSelectRight, TextSelectUp, TextSelectWordLeft, TextSelectWordRight, TogglePalette,
+    ToggleShortcuts, ToggleTerminal, WorkflowCancelRoot, WorkflowOpenInInbox,
+    WorkflowRetryInstance, WorkflowRootNext, WorkflowRootPrev,
 };
 use crate::catalog::{CatalogStatus, OneShotFocus};
 use crate::components;
@@ -51,7 +52,8 @@ use crate::text_element::{TextEditState, TextElement, TextHost};
 use crate::text_input::{TextInput, TextTarget};
 use crate::theme::{Theme, RESIZE_HANDLE, SIDEBAR_WIDTH, STATUS_BAR_HEIGHT, TOP_BAR_HEIGHT};
 use crate::views::{
-    AgentView, CatalogView, DetailView, InboxView, SchedulesView, SettingsView, WorkflowsView,
+    AgentView, CatalogView, DetailView, InboxView, SchedulesView, SettingsView, TerminalView,
+    WorkflowsView,
 };
 use crate::workflow::WorkflowCancelConfirm;
 use crate::workspace::WorkspaceGeometry;
@@ -182,6 +184,9 @@ pub struct RootView {
     state: Entity<ClientState>,
     views: RouteViews,
     detail: Entity<DetailView>,
+    terminal: Entity<TerminalView>,
+    terminal_was_focused: bool,
+    terminal_was_open: bool,
     palette: CommandPalette,
     shortcuts_open: bool,
     root_focus: FocusHandle,
@@ -234,6 +239,9 @@ impl RootView {
             settings: cx.new(|cx| SettingsView::new(state.clone(), cx)),
         };
         let detail = cx.new(|cx| DetailView::new(state.clone(), cx));
+        let terminal = cx.new(|cx| TerminalView::new(state.clone(), cx));
+        cx.observe(&terminal, |_this, _terminal, cx| cx.notify())
+            .detach();
 
         let root_focus = cx.focus_handle();
         let palette_focus = cx.focus_handle().tab_index(100).tab_stop(true);
@@ -266,6 +274,9 @@ impl RootView {
             state,
             views,
             detail,
+            terminal,
+            terminal_was_focused: false,
+            terminal_was_open: false,
             palette: CommandPalette::default(),
             shortcuts_open: false,
             root_focus,
@@ -302,7 +313,80 @@ impl RootView {
         cx.notify();
     }
 
+    fn active_terminal_checkout(&self, cx: &App) -> Option<crate::repos::RepoCheckout> {
+        self.state.read(cx).active_repo_checkout()
+    }
+
+    fn remember_focus(&mut self, window: &Window, cx: &App) {
+        self.terminal_was_focused = self.terminal.read(cx).is_focused(window);
+    }
+
+    fn restore_shell_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.terminal_was_focused && self.terminal.read(cx).is_open() {
+            self.terminal.read(cx).focus(window);
+        } else {
+            window.focus(&self.root_focus);
+        }
+        self.terminal_was_focused = false;
+        cx.notify();
+    }
+
+    fn toggle_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let checkout = self.active_terminal_checkout(cx);
+        let open = self
+            .terminal
+            .update(cx, |terminal, _cx| terminal.toggle(checkout));
+        if open {
+            self.terminal.read(cx).focus(window);
+            self.terminal_was_focused = false;
+        } else {
+            self.terminal_was_focused = false;
+            window.focus(&self.root_focus);
+        }
+        cx.notify();
+    }
+
+    fn new_terminal_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let checkout = self.active_terminal_checkout(cx);
+        self.terminal
+            .update(cx, |terminal, _cx| terminal.new_tab(checkout));
+        self.terminal.read(cx).focus(window);
+        self.terminal_was_focused = false;
+        cx.notify();
+    }
+
+    fn close_terminal_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.terminal
+            .update(cx, |terminal, _cx| terminal.close_active());
+        if self.terminal.read(cx).is_open() {
+            self.terminal.read(cx).focus(window);
+        } else {
+            window.focus(&self.root_focus);
+            self.terminal_was_focused = false;
+        }
+        cx.notify();
+    }
+
+    fn select_next_terminal_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.terminal
+            .update(cx, |terminal, _cx| terminal.select_next());
+        if self.terminal.read(cx).is_open() {
+            self.terminal.read(cx).focus(window);
+        }
+        cx.notify();
+    }
+
+    fn select_prev_terminal_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.terminal
+            .update(cx, |terminal, _cx| terminal.select_prev());
+        if self.terminal.read(cx).is_open() {
+            self.terminal.read(cx).focus(window);
+        }
+        cx.notify();
+    }
+
     fn open_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.remember_focus(window, cx);
         self.shortcuts_open = false;
         self.state.update(cx, |state, cx| {
             state.cancel_task_confirm();
@@ -317,11 +401,13 @@ impl RootView {
 
     fn close_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.palette.close();
-        window.focus(&self.root_focus);
-        cx.notify();
+        self.restore_shell_focus(window, cx);
     }
 
     fn toggle_shortcuts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.shortcuts_open {
+            self.remember_focus(window, cx);
+        }
         self.shortcuts_open = !self.shortcuts_open;
         if self.shortcuts_open {
             self.palette.close();
@@ -333,13 +419,14 @@ impl RootView {
             });
             window.focus(&self.shortcuts_close_focus);
         } else {
-            window.focus(&self.root_focus);
+            self.restore_shell_focus(window, cx);
         }
         cx.notify();
     }
 
     /// Open the searchable repository switcher (the top-bar button or palette).
     fn open_repo_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.remember_focus(window, cx);
         self.palette.close();
         self.shortcuts_open = false;
         self.state.update(cx, |state, cx| {
@@ -361,7 +448,12 @@ impl RootView {
             state.close_repo_picker();
             cx.notify();
         });
-        window.focus(&self.repo_button_focus);
+        if self.terminal_was_focused && self.terminal.read(cx).is_open() {
+            self.terminal.read(cx).focus(window);
+        } else {
+            window.focus(&self.repo_button_focus);
+        }
+        self.terminal_was_focused = false;
         cx.notify();
     }
 
@@ -381,6 +473,7 @@ impl RootView {
 
     /// Open the Ctrl+P quick-launch picker from any surface.
     fn open_quick_tasks(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.remember_focus(window, cx);
         self.palette.close();
         self.shortcuts_open = false;
         self.state.update(cx, |state, cx| {
@@ -398,8 +491,7 @@ impl RootView {
             state.close_quick_tasks();
             cx.notify();
         });
-        window.focus(&self.root_focus);
-        cx.notify();
+        self.restore_shell_focus(window, cx);
     }
 
     fn toggle_quick_tasks(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -452,8 +544,7 @@ impl RootView {
             true
         } else if self.shortcuts_open {
             self.shortcuts_open = false;
-            window.focus(&self.root_focus);
-            cx.notify();
+            self.restore_shell_focus(window, cx);
             true
         } else if self.state.read(cx).repo_picker_open() {
             self.close_repo_picker(window, cx);
@@ -903,6 +994,21 @@ impl RootView {
             }
             CommandKind::SwitchRepo => {
                 self.open_repo_picker(window, cx);
+            }
+            CommandKind::ToggleTerminal => {
+                self.toggle_terminal(window, cx);
+            }
+            CommandKind::TerminalNewTab => {
+                self.new_terminal_tab(window, cx);
+            }
+            CommandKind::TerminalCloseTab => {
+                self.close_terminal_tab(window, cx);
+            }
+            CommandKind::TerminalNextTab => {
+                self.select_next_terminal_tab(window, cx);
+            }
+            CommandKind::TerminalPrevTab => {
+                self.select_prev_terminal_tab(window, cx);
             }
         }
         cx.notify();
@@ -1669,13 +1775,17 @@ impl RootView {
                 .child("Close")
                 .on_click(cx.listener(|this, _event, window, cx| {
                     this.shortcuts_open = false;
-                    window.focus(&this.root_focus);
-                    cx.notify();
+                    this.restore_shell_focus(window, cx);
                 })),
             theme,
         );
 
-        let commands = [("Command palette", "⌘K"), ("Quick-launch a task", "⌘P")];
+        let commands = [
+            ("Command palette", "⌘K"),
+            ("Command palette (in terminal)", "⌘⇧P"),
+            ("Quick-launch a task", "⌘P"),
+            ("Toggle terminal", "Ctrl+`"),
+        ];
         let navigation: [(&'static str, &'static str); 6] =
             Route::ALL.map(|route| (route.label(), route.shortcut()));
         let anywhere = [
@@ -1684,6 +1794,14 @@ impl RootView {
             ("Move palette selection", "↑ ↓"),
             ("Run palette command", "↵"),
             ("Move focus", "Tab"),
+        ];
+        let terminal = [
+            ("Toggle the panel", "Ctrl+`"),
+            ("New tab in the active repo", "Ctrl+~"),
+            ("Next / previous tab", "Ctrl+PgDn PgUp"),
+            ("Close the tab", "Ctrl+⇧W"),
+            ("Copy / paste", "Ctrl+⇧C V"),
+            ("Send interrupt", "Ctrl+C"),
         ];
         let tasks = [
             ("Move the list", "↑ ↓"),
@@ -1782,9 +1900,14 @@ impl RootView {
                 theme,
                 layout.columns,
                 shortcut_section(theme, "AGENT", &agent),
-                shortcut_section(theme, "DETAIL", &detail),
+                shortcut_section(theme, "TERMINAL", &terminal),
             ))
-            .child(shortcut_section(theme, "ANYWHERE", &anywhere))
+            .child(shortcut_group(
+                theme,
+                layout.columns,
+                shortcut_section(theme, "DETAIL", &detail),
+                shortcut_section(theme, "ANYWHERE", &anywhere),
+            ))
             .child(shortcut_section(theme, "TEXT FIELDS", &text_fields));
 
         let panel = div()
@@ -3023,8 +3146,14 @@ impl Render for RootView {
             && !palette_open
             && !shortcuts_open
             && window.focused(cx).as_ref() != Some(&self.root_focus)
+            && !self.terminal.read(cx).is_focused(window)
         {
-            window.focus(&self.repo_button_focus);
+            if self.terminal_was_focused && self.terminal.read(cx).is_open() {
+                self.terminal.read(cx).focus(window);
+            } else {
+                window.focus(&self.repo_button_focus);
+            }
+            self.terminal_was_focused = false;
         }
         self.repo_picker_was_open = repo_picker_open;
 
@@ -3033,30 +3162,45 @@ impl Render for RootView {
         let status_bar = self.status_bar(theme, cx);
         let content = self.active_content(cx);
         let detail = self.detail.clone();
+        let terminal = self.terminal.clone();
+        let terminal_open = self.terminal.read(cx).is_open();
+        if self.terminal_was_open && !terminal_open {
+            window.focus(&self.root_focus);
+            self.terminal_was_focused = false;
+        }
+        self.terminal_was_open = terminal_open;
+        let terminal_height = if terminal_open {
+            crate::views::terminal::fit_terminal_height(
+                self.terminal.read(cx).height(),
+                f32::from(window.viewport_size().height),
+            )
+        } else {
+            0.0
+        };
 
-        let body = match (mode, detail_open) {
+        let route_content = match (mode, detail_open) {
             (LayoutMode::Narrow, true) => div()
                 .flex()
                 .flex_1()
                 .min_h_0()
-                .child(sidebar)
+                .min_w_0()
                 .child(div().flex_1().min_w_0().child(detail)),
             (LayoutMode::Narrow, false) => div()
                 .flex()
                 .flex_1()
                 .min_h_0()
-                .child(sidebar)
+                .min_w_0()
                 .child(div().flex_1().min_w_0().child(content)),
             (LayoutMode::Wide, _) => div()
                 .flex()
                 .flex_1()
                 .min_h_0()
-                .child(sidebar)
+                .min_w_0()
                 .child(div().flex_1().min_w_0().child(content))
                 .when(
                     route.shows_detail() && (route.always_reserves_detail_column() || detail_open),
-                    |body| {
-                        body.child(
+                    |row| {
+                        row.child(
                             div()
                                 .relative()
                                 .w(px(detail_width))
@@ -3069,6 +3213,25 @@ impl Render for RootView {
                     },
                 ),
         };
+
+        let body = div().flex().flex_1().min_h_0().child(sidebar).child(
+            div()
+                .flex()
+                .flex_1()
+                .min_w_0()
+                .min_h_0()
+                .flex_col()
+                .child(route_content)
+                .when(terminal_open, |workspace| {
+                    workspace.child(
+                        div()
+                            .h(px(terminal_height))
+                            .min_h_0()
+                            .flex_shrink_0()
+                            .child(terminal),
+                    )
+                }),
+        );
 
         let (
             route,
@@ -3201,6 +3364,12 @@ impl Render for RootView {
         }) {
             key_context.push_str(" Multiline");
         }
+        if self.terminal.read(cx).is_focused(window) {
+            // A focused terminal owns shell input. `Search` suppresses the
+            // plain route/single-key bindings; `Terminal` is the explicit
+            // exclusion on the remaining global chords.
+            key_context.push_str(" Terminal Search");
+        }
 
         let root = shell_root()
             .bg(theme.colors.bg)
@@ -3313,6 +3482,24 @@ impl Render for RootView {
             }))
             .on_action(cx.listener(|this, _: &ToggleShortcuts, window, cx| {
                 this.toggle_shortcuts(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ToggleTerminal, window, cx| {
+                this.toggle_terminal(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &TerminalNewTab, window, cx| {
+                this.new_terminal_tab(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &TerminalCloseTab, window, cx| {
+                this.close_terminal_tab(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &TerminalNextTab, window, cx| {
+                this.select_next_terminal_tab(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &TerminalPrevTab, window, cx| {
+                this.select_prev_terminal_tab(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &TerminalChooseRepo, window, cx| {
+                this.open_repo_picker(window, cx);
             }))
             .on_action(cx.listener(|this, action: &GoInbox, window, cx| {
                 this.on_jump(action, window, cx);
@@ -3707,35 +3894,47 @@ impl Render for RootView {
             .on_action(cx.listener(|this, _: &TextNewline, _window, cx| {
                 this.edit_active_text(TextCommand::Newline, cx);
             }))
-            .on_action(cx.listener(|this, _: &TextCopy, _window, cx| {
-                this.copy_active_text(false, cx);
+            .on_action(cx.listener(|this, _: &TextCopy, window, cx| {
+                if this.terminal.read(cx).is_focused(window) {
+                    this.terminal
+                        .update(cx, |terminal, cx| terminal.copy_selection(cx));
+                } else {
+                    this.copy_active_text(false, cx);
+                }
             }))
             .on_action(cx.listener(|this, _: &TextCut, _window, cx| {
                 this.copy_active_text(true, cx);
             }))
-            .on_action(cx.listener(|this, _: &TextPaste, _window, cx| {
-                this.paste_active_text(cx);
+            .on_action(cx.listener(|this, _: &TextPaste, window, cx| {
+                if this.terminal.read(cx).is_focused(window) {
+                    this.terminal.update(cx, |terminal, cx| terminal.paste(cx));
+                } else {
+                    this.paste_active_text(cx);
+                }
             }))
-            .on_key_down(
-                cx.listener(|this, event: &gpui::KeyDownEvent, _window, cx| {
-                    let keystroke = &event.keystroke;
-                    if this.shortcuts_open {
-                        return;
-                    }
-                    // Modifier chords are declared as text-editing actions in
-                    // `crate::actions`; only plain typed characters reach here.
-                    if keystroke.modifiers.control
-                        || keystroke.modifiers.platform
-                        || keystroke.modifiers.alt
-                    {
-                        return;
-                    }
-                    let Some(text) = keystroke.key_char.as_deref() else {
-                        return;
-                    };
-                    this.insert_active_text(text, cx);
-                }),
-            )
+            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
+                let keystroke = &event.keystroke;
+                if this.shortcuts_open {
+                    return;
+                }
+                // A focused terminal writes every non-reserved key to its
+                // PTY; the shell must not also insert it into a text target.
+                if this.terminal.read(cx).is_focused(window) {
+                    return;
+                }
+                // Modifier chords are declared as text-editing actions in
+                // `crate::actions`; only plain typed characters reach here.
+                if keystroke.modifiers.control
+                    || keystroke.modifiers.platform
+                    || keystroke.modifiers.alt
+                {
+                    return;
+                }
+                let Some(text) = keystroke.key_char.as_deref() else {
+                    return;
+                };
+                this.insert_active_text(text, cx);
+            }))
             .child(top_bar)
             .child(body)
             .child(status_bar);

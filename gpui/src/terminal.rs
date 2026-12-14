@@ -300,6 +300,38 @@ impl TerminalPanel {
         }
     }
 
+    /// Move the selection one tab to the right, wrapping at the end.
+    pub fn select_next(&mut self) -> bool {
+        self.select_by_delta(1)
+    }
+
+    /// Move the selection one tab to the left, wrapping at the start.
+    pub fn select_prev(&mut self) -> bool {
+        self.select_by_delta(-1)
+    }
+
+    fn select_by_delta(&mut self, delta: isize) -> bool {
+        if self.tabs.len() < 2 {
+            return false;
+        }
+        let Some(active) = self
+            .active
+            .and_then(|id| self.tabs.iter().position(|tab| tab.id() == id))
+        else {
+            return false;
+        };
+        let len = self.tabs.len() as isize;
+        let next = (active as isize + delta).rem_euclid(len) as usize;
+        self.active = Some(self.tabs[next].id());
+        true
+    }
+
+    /// The zero-based position of the active tab.
+    pub fn active_index(&self) -> Option<usize> {
+        let active = self.active?;
+        self.tabs.iter().position(|tab| tab.id() == active)
+    }
+
     /// Open a tab in `checkout`. Nothing is spawned and no tab is added unless
     /// the checkout is a local directory.
     pub fn open_tab(&mut self, checkout: Option<&Path>) -> Result<TerminalId, TerminalError> {
@@ -424,6 +456,32 @@ mod tests {
 
         assert!(panel.close_tab(third));
         assert_eq!(panel.active_id(), Some(first));
+    }
+
+    #[test]
+    fn tab_selection_wraps_in_both_directions() {
+        let mut panel = detached_panel();
+        let first = panel.open_detached(PathBuf::from("/checkout/one"));
+        let second = panel.open_detached(PathBuf::from("/checkout/two"));
+        let third = panel.open_detached(PathBuf::from("/checkout/three"));
+
+        assert_eq!(panel.active_id(), Some(third));
+        assert!(panel.select_next());
+        assert_eq!(panel.active_id(), Some(first));
+        assert!(panel.select_prev());
+        assert_eq!(panel.active_id(), Some(third));
+        assert!(panel.select(first));
+        assert_eq!(panel.active_index(), Some(0));
+        assert!(panel.select_next());
+        assert_eq!(panel.active_id(), Some(second));
+    }
+
+    #[test]
+    fn a_single_tab_has_nowhere_to_switch() {
+        let mut panel = detached_panel();
+        panel.open_detached(PathBuf::from("/checkout/one"));
+        assert!(!panel.select_next());
+        assert!(!panel.select_prev());
     }
 
     #[test]

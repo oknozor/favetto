@@ -36,6 +36,18 @@ actions!(
         CloseOverlay,
         /// Open or close the shortcut sheet (`?`).
         ToggleShortcuts,
+        /// Open or close the bottom terminal panel (`Ctrl+backtick`).
+        ToggleTerminal,
+        /// Open a new terminal tab in the active repository (`Ctrl+~`).
+        TerminalNewTab,
+        /// Close the focused terminal tab (`Ctrl+Shift+W`).
+        TerminalCloseTab,
+        /// Switch to the next terminal tab (`Ctrl+PageDown`).
+        TerminalNextTab,
+        /// Switch to the previous terminal tab (`Ctrl+PageUp`).
+        TerminalPrevTab,
+        /// Open the repository picker from the terminal's empty state.
+        TerminalChooseRepo,
         /// Jump to the Inbox.
         GoInbox,
         /// Legacy `g t` alias for the merged Inbox surface.
@@ -281,62 +293,97 @@ pub struct RevealFile {
 /// `⌘K`/`Ctrl+K` and `⌘,`/`Ctrl+,` are one binding each (Jakob's Law, docs §2).
 pub fn bindings() -> Vec<KeyBinding> {
     vec![
-        KeyBinding::new("secondary-k", TogglePalette, Some("Root")),
-        // The quick-launch picker is a global overlay. It must not open on top
-        // of another modal (palette, sheet, repo picker, confirmation, ACP
-        // form, catalog launch/one-shot sheet). The picker's own `secondary-p`
-        // binding is registered later and wins while it is open, so the chord
-        // toggles it shut.
+        KeyBinding::new("secondary-k", TogglePalette, Some("Root && !Terminal")),
+        // While the terminal owns the keyboard Ctrl+K/Ctrl+P belong to the
+        // shell (readline), so the palette keeps a shifted alias one chord away.
+        KeyBinding::new(
+            "secondary-shift-p",
+            TogglePalette,
+            Some("Root && !Palette && !Shortcuts && !Confirm"),
+        ),
+        // The terminal panel is route-independent. It is unavailable while a
+        // modal owns the keyboard, matching the quick-launch guard below.
+        KeyBinding::new(
+            "ctrl-`",
+            ToggleTerminal,
+            Some(
+                "Root && !Palette && !Shortcuts && !Confirm && !RepoPicker && !QuickTaskPicker && !Elicitation && !Launch && !Oneshot && !Sheet",
+            ),
+        ),
+        KeyBinding::new(
+            "ctrl-shift-`",
+            TerminalNewTab,
+            Some(
+                "Root && !Palette && !Shortcuts && !Confirm && !RepoPicker && !QuickTaskPicker && !Elicitation && !Launch && !Oneshot && !Sheet",
+            ),
+        ),
+        // Some layouts deliver the shifted backtick as `~` directly.
+        KeyBinding::new(
+            "ctrl-~",
+            TerminalNewTab,
+            Some(
+                "Root && !Palette && !Shortcuts && !Confirm && !RepoPicker && !QuickTaskPicker && !Elicitation && !Launch && !Oneshot && !Sheet",
+            ),
+        ),
+        KeyBinding::new("ctrl-pagedown", TerminalNextTab, Some("Root && Terminal")),
+        KeyBinding::new("ctrl-pageup", TerminalPrevTab, Some("Root && Terminal")),
+        KeyBinding::new("ctrl-shift-w", TerminalCloseTab, Some("Root && Terminal")),
+        // Copy/paste use the shifted chords so Ctrl+C/Ctrl+V stay with the
+        // shell; macOS keeps its platform chords while the terminal is focused.
+        KeyBinding::new("ctrl-shift-c", TextCopy, Some("Root && Terminal")),
+        KeyBinding::new("ctrl-shift-v", TextPaste, Some("Root && Terminal")),
+        KeyBinding::new("cmd-c", TextCopy, Some("Root && Terminal")),
+        KeyBinding::new("cmd-v", TextPaste, Some("Root && Terminal")),
         KeyBinding::new(
             "secondary-p",
             QuickLaunchTask,
             Some(
-                "Root && !Palette && !Shortcuts && !Confirm && !RepoPicker && !Launch && !Oneshot && !Sheet && !Elicitation",
+                "Root && !Terminal && !Palette && !Shortcuts && !Confirm && !RepoPicker && !Launch && !Oneshot && !Sheet && !Elicitation",
             ),
         ),
         // GPUI does not traverse tab stops by itself. This is the shell-wide
         // binding; the palette/sheet/settings bindings are registered later and
         // therefore win inside their modal scope.
-        KeyBinding::new("tab", FocusNext, Some("Root")),
-        KeyBinding::new("shift-tab", FocusPrev, Some("Root")),
-        KeyBinding::new("escape", CloseOverlay, Some("Root")),
+        KeyBinding::new("tab", FocusNext, Some("Root && !Terminal")),
+        KeyBinding::new("shift-tab", FocusPrev, Some("Root && !Terminal")),
+        KeyBinding::new("escape", CloseOverlay, Some("Root && !Terminal")),
         KeyBinding::new(
             "shift-/",
             ToggleShortcuts,
-            Some("Root && !Palette && !Search && !Confirm"),
+            Some("Root && !Terminal && !Palette && !Search && !Confirm"),
         ),
         // Some layouts deliver `?` as its own key rather than shift-/.
         KeyBinding::new(
             "?",
             ToggleShortcuts,
-            Some("Root && !Palette && !Search && !Confirm"),
+            Some("Root && !Terminal && !Palette && !Search && !Confirm"),
         ),
         KeyBinding::new(
             "g i",
             GoInbox,
-            Some("Root && !Palette && !Shortcuts && !Search && !Confirm"),
+            Some("Root && !Terminal && !Palette && !Shortcuts && !Search && !Confirm"),
         ),
         KeyBinding::new(
             "g t",
             GoTasks,
-            Some("Root && !Palette && !Shortcuts && !Search && !Confirm"),
+            Some("Root && !Terminal && !Palette && !Shortcuts && !Search && !Confirm"),
         ),
         KeyBinding::new(
             "g a",
             GoAgent,
-            Some("Root && !Palette && !Shortcuts && !Search && !Confirm"),
+            Some("Root && !Terminal && !Palette && !Shortcuts && !Search && !Confirm"),
         ),
         KeyBinding::new(
             "n",
             AgentNewSession,
             Some(
-                "Agent && !Sessions && !Palette && !Shortcuts && !Search && !Confirm && !TextField",
+                "Agent && !Terminal && !Sessions && !Palette && !Shortcuts && !Search && !Confirm && !TextField",
             ),
         ),
         KeyBinding::new(
             "s",
             AgentSessions,
-            Some("Agent && !Palette && !Shortcuts && !Search && !Confirm && !TextField"),
+            Some("Agent && !Terminal && !Palette && !Shortcuts && !Search && !Confirm && !TextField"),
         ),
         // Scoped to the panel element's own `Sessions` context, so the Agent
         // composer keeps its `/` slash-command behaviour.
@@ -349,83 +396,83 @@ pub fn bindings() -> Vec<KeyBinding> {
             "i",
             AgentInterrupt,
             Some(
-                "Agent && !Sessions && !Palette && !Shortcuts && !Search && !Confirm && !TextField",
+                "Agent && !Terminal && !Sessions && !Palette && !Shortcuts && !Search && !Confirm && !TextField",
             ),
         ),
         KeyBinding::new(
             "x",
             AgentClose,
             Some(
-                "Agent && !Sessions && !Palette && !Shortcuts && !Search && !Confirm && !TextField",
+                "Agent && !Terminal && !Sessions && !Palette && !Shortcuts && !Search && !Confirm && !TextField",
             ),
         ),
         KeyBinding::new(
             "g c",
             GoCatalog,
-            Some("Root && !Palette && !Shortcuts && !Search && !Confirm"),
+            Some("Root && !Terminal && !Palette && !Shortcuts && !Search && !Confirm"),
         ),
         KeyBinding::new(
             "g w",
             GoWorkflows,
-            Some("Root && !Palette && !Shortcuts && !Search && !Confirm"),
+            Some("Root && !Terminal && !Palette && !Shortcuts && !Search && !Confirm"),
         ),
         KeyBinding::new(
             "g s",
             GoSchedules,
-            Some("Root && !Palette && !Shortcuts && !Search && !Confirm"),
+            Some("Root && !Terminal && !Palette && !Shortcuts && !Search && !Confirm"),
         ),
         KeyBinding::new(
             "secondary-,",
             GoSettings,
-            Some("Root && !Palette && !Shortcuts && !Search && !Confirm"),
+            Some("Root && !Terminal && !Palette && !Shortcuts && !Search && !Confirm"),
         ),
         // List navigation (docs §1: every list is operable with ↑/↓/Enter).
         KeyBinding::new(
             "up",
             ListUp,
-            Some("Root && !Palette && !Shortcuts && !Confirm"),
+            Some("Root && !Terminal && !Palette && !Shortcuts && !Confirm"),
         ),
         KeyBinding::new(
             "down",
             ListDown,
-            Some("Root && !Palette && !Shortcuts && !Confirm"),
+            Some("Root && !Terminal && !Palette && !Shortcuts && !Confirm"),
         ),
         KeyBinding::new(
             "home",
             ListHome,
-            Some("Root && !Palette && !Shortcuts && !Confirm"),
+            Some("Root && !Terminal && !Palette && !Shortcuts && !Confirm"),
         ),
         KeyBinding::new(
             "end",
             ListEnd,
-            Some("Root && !Palette && !Shortcuts && !Confirm"),
+            Some("Root && !Terminal && !Palette && !Shortcuts && !Confirm"),
         ),
         KeyBinding::new(
             "pageup",
             ListPageUp,
-            Some("Root && !Palette && !Shortcuts && !Confirm"),
+            Some("Root && !Terminal && !Palette && !Shortcuts && !Confirm"),
         ),
         KeyBinding::new(
             "pagedown",
             ListPageDown,
-            Some("Root && !Palette && !Shortcuts && !Confirm"),
+            Some("Root && !Terminal && !Palette && !Shortcuts && !Confirm"),
         ),
         KeyBinding::new(
             "enter",
             ListOpen,
-            Some("Root && !Palette && !Shortcuts && !Confirm && !Sheet && !Launch && !Oneshot"),
+            Some("Root && !Terminal && !Palette && !Shortcuts && !Confirm && !Sheet && !Launch && !Oneshot"),
         ),
         KeyBinding::new(
             "r",
             Refresh,
-            Some("Root && !Palette && !Shortcuts && !Search && !Confirm"),
+            Some("Root && !Terminal && !Palette && !Shortcuts && !Search && !Confirm"),
         ),
         // The Inbox shadows `r` with retry, so refresh keeps a conventional
         // function-key chord that works on every surface.
         KeyBinding::new(
             "f5",
             Refresh,
-            Some("Root && !Palette && !Shortcuts && !Search && !Confirm"),
+            Some("Root && !Terminal && !Palette && !Shortcuts && !Search && !Confirm"),
         ),
         KeyBinding::new("up", PaletteUp, Some("Palette")),
         KeyBinding::new("down", PaletteDown, Some("Palette")),
@@ -439,34 +486,34 @@ pub fn bindings() -> Vec<KeyBinding> {
         KeyBinding::new(
             "c",
             TaskCancel,
-            Some("Inbox && !Palette && !Shortcuts && !Search && !Confirm"),
+            Some("Inbox && !Terminal && !Palette && !Shortcuts && !Search && !Confirm"),
         ),
         KeyBinding::new(
             "r",
             TaskRetry,
-            Some("Inbox && !Palette && !Shortcuts && !Search && !Confirm"),
+            Some("Inbox && !Terminal && !Palette && !Shortcuts && !Search && !Confirm"),
         ),
         KeyBinding::new(
             "/",
             TaskSearch,
-            Some("Inbox && !Palette && !Shortcuts && !Search && !Confirm"),
+            Some("Inbox && !Terminal && !Palette && !Shortcuts && !Search && !Confirm"),
         ),
         KeyBinding::new(
             "[",
             TaskFilterPrev,
-            Some("Inbox && !Palette && !Shortcuts && !Search && !Confirm"),
+            Some("Inbox && !Terminal && !Palette && !Shortcuts && !Search && !Confirm"),
         ),
         KeyBinding::new(
             "]",
             TaskFilterNext,
-            Some("Inbox && !Palette && !Shortcuts && !Search && !Confirm"),
+            Some("Inbox && !Terminal && !Palette && !Shortcuts && !Search && !Confirm"),
         ),
         // `d` is free on Inbox (it only declines an ACP form), so it dismisses
         // the visible spawn-failure banner without a confirmation.
         KeyBinding::new(
             "d",
             TaskDismissLaunch,
-            Some("Inbox && !Palette && !Shortcuts && !Search && !Confirm"),
+            Some("Inbox && !Terminal && !Palette && !Shortcuts && !Search && !Confirm"),
         ),
         KeyBinding::new(
             "enter",
@@ -489,7 +536,7 @@ pub fn bindings() -> Vec<KeyBinding> {
         KeyBinding::new(
             "/",
             CatalogSearch,
-            Some("Catalog && !Palette && !Shortcuts && !Search && !Launch && !Oneshot && !Confirm"),
+            Some("Catalog && !Terminal && !Palette && !Shortcuts && !Search && !Launch && !Oneshot && !Confirm"),
         ),
         // `h` collapses/expands the folder containing the highlighted
         // definition; collapsed headers stay visible, so this is recoverable
@@ -498,12 +545,12 @@ pub fn bindings() -> Vec<KeyBinding> {
         KeyBinding::new(
             "h",
             CatalogToggleFolder,
-            Some("Catalog && !Palette && !Shortcuts && !Search && !Launch && !Oneshot && !Confirm"),
+            Some("Catalog && !Terminal && !Palette && !Shortcuts && !Search && !Launch && !Oneshot && !Confirm"),
         ),
         KeyBinding::new(
             "secondary-n",
             CatalogNewOneshot,
-            Some("Catalog && !Palette && !Shortcuts && !Search && !Launch && !Oneshot && !Confirm"),
+            Some("Catalog && !Terminal && !Palette && !Shortcuts && !Search && !Launch && !Oneshot && !Confirm"),
         ),
         KeyBinding::new("tab", CatalogFieldNext, Some("Catalog && Launch")),
         KeyBinding::new("shift-tab", CatalogFieldPrev, Some("Catalog && Launch")),
@@ -534,29 +581,29 @@ pub fn bindings() -> Vec<KeyBinding> {
         KeyBinding::new(
             "c",
             WorkflowCancelRoot,
-            Some("Workflows && !Palette && !Shortcuts && !Confirm"),
+            Some("Workflows && !Terminal && !Palette && !Shortcuts && !Confirm"),
         ),
         KeyBinding::new(
             "r",
             WorkflowRetryInstance,
-            Some("Workflows && !Palette && !Shortcuts && !Confirm"),
+            Some("Workflows && !Terminal && !Palette && !Shortcuts && !Confirm"),
         ),
         // Enter opens the node detail in place; this chord keeps the explicit
         // jump to the Inbox for the highlighted node.
         KeyBinding::new(
             "secondary-enter",
             WorkflowOpenInInbox,
-            Some("Workflows && !Palette && !Shortcuts && !Confirm"),
+            Some("Workflows && !Terminal && !Palette && !Shortcuts && !Confirm"),
         ),
         KeyBinding::new(
             "[",
             WorkflowRootPrev,
-            Some("Workflows && !Palette && !Shortcuts && !Confirm"),
+            Some("Workflows && !Terminal && !Palette && !Shortcuts && !Confirm"),
         ),
         KeyBinding::new(
             "]",
             WorkflowRootNext,
-            Some("Workflows && !Palette && !Shortcuts && !Confirm"),
+            Some("Workflows && !Terminal && !Palette && !Shortcuts && !Confirm"),
         ),
         KeyBinding::new(
             "enter",
@@ -576,19 +623,19 @@ pub fn bindings() -> Vec<KeyBinding> {
         KeyBinding::new(
             "n",
             ScheduleNew,
-            Some("Schedules && !Palette && !Shortcuts && !Sheet && !Confirm"),
+            Some("Schedules && !Terminal && !Palette && !Shortcuts && !Sheet && !Confirm"),
         ),
         KeyBinding::new(
             "d",
             ScheduleDelete,
-            Some("Schedules && !Palette && !Shortcuts && !Sheet && !Confirm"),
+            Some("Schedules && !Terminal && !Palette && !Shortcuts && !Sheet && !Confirm"),
         ),
         // Registered after the generic ListOpen so Enter opens the schedule
         // sheet on this surface, while the other lists keep their own handler.
         KeyBinding::new(
             "enter",
             ScheduleEdit,
-            Some("Schedules && !Palette && !Shortcuts && !Sheet && !Confirm"),
+            Some("Schedules && !Terminal && !Palette && !Shortcuts && !Sheet && !Confirm"),
         ),
         KeyBinding::new("tab", ScheduleFieldNext, Some("Schedules && Sheet")),
         KeyBinding::new("shift-tab", ScheduleFieldPrev, Some("Schedules && Sheet")),
@@ -624,46 +671,46 @@ pub fn bindings() -> Vec<KeyBinding> {
         KeyBinding::new(
             "tab",
             SettingsFieldNext,
-            Some("Settings && !Palette && !Shortcuts"),
+            Some("Settings && !Terminal && !Palette && !Shortcuts"),
         ),
         KeyBinding::new(
             "shift-tab",
             SettingsFieldPrev,
-            Some("Settings && !Palette && !Shortcuts"),
+            Some("Settings && !Terminal && !Palette && !Shortcuts"),
         ),
         KeyBinding::new(
             "enter",
             SettingsActivate,
-            Some("Settings && !Palette && !Shortcuts"),
+            Some("Settings && !Terminal && !Palette && !Shortcuts"),
         ),
         // Space toggles a boolean or cycles an enum, matching the elicitation
         // form. Text fields keep space as input (`!TextField`).
         KeyBinding::new(
             "space",
             SettingsActivate,
-            Some("Settings && !Palette && !Shortcuts && !TextField"),
+            Some("Settings && !Terminal && !Palette && !Shortcuts && !TextField"),
         ),
         KeyBinding::new(
             "secondary-enter",
             SettingsSave,
-            Some("Settings && !Palette && !Shortcuts"),
+            Some("Settings && !Terminal && !Palette && !Shortcuts"),
         ),
         KeyBinding::new(
             "secondary-t",
             SettingsTest,
-            Some("Settings && !Palette && !Shortcuts"),
+            Some("Settings && !Terminal && !Palette && !Shortcuts"),
         ),
         // Section switching keeps the Settings surface one chord away without
         // stealing Tab, Enter, Ctrl+Enter or Ctrl+T from the active controls.
         KeyBinding::new(
             "secondary-tab",
             SettingsSectionNext,
-            Some("Settings && !Palette && !Shortcuts"),
+            Some("Settings && !Terminal && !Palette && !Shortcuts"),
         ),
         KeyBinding::new(
             "secondary-shift-tab",
             SettingsSectionPrev,
-            Some("Settings && !Palette && !Shortcuts"),
+            Some("Settings && !Terminal && !Palette && !Shortcuts"),
         ),
         // The repository picker owns the keyboard while it is open. These are
         // registered last so they win over the generic list bindings; the
@@ -748,8 +795,8 @@ pub fn bindings() -> Vec<KeyBinding> {
         // selectable region and `Cmd/Ctrl+A` selects all of it, even when no
         // text field is focused. The `Root && TextField` bindings below are more
         // specific, so a focused field still wins.
-        KeyBinding::new("secondary-c", TextCopy, Some("Root")),
-        KeyBinding::new("secondary-a", TextSelectAll, Some("Root")),
+        KeyBinding::new("secondary-c", TextCopy, Some("Root && !Terminal")),
+        KeyBinding::new("secondary-a", TextSelectAll, Some("Root && !Terminal")),
         // Text editing. These are registered last so a focused field wins over
         // the shell/list/arrow bindings at equal predicate depth. `TextField`
         // and `Multiline` are appended to the root key context only while an
@@ -895,9 +942,43 @@ mod tests {
     #[test]
     fn the_keymap_binds_actions_in_the_right_contexts() {
         let contexts = contexts();
-        assert!(contexts.contains(&("TogglePalette".into(), Some("Root".into()))));
-        assert!(contexts.contains(&("FocusNext".into(), Some("Root".into()))));
-        assert!(contexts.contains(&("FocusPrev".into(), Some("Root".into()))));
+        assert!(contexts.iter().any(|(action, context)| {
+            action == "TogglePalette"
+                && context
+                    .as_deref()
+                    .is_some_and(|context| context.contains("!Terminal"))
+        }));
+        assert!(contexts.iter().any(|(action, context)| {
+            action == "FocusNext" && context.as_deref().is_some_and(|c| c.contains("!Terminal"))
+        }));
+        assert!(contexts.iter().any(|(action, context)| {
+            action == "FocusPrev" && context.as_deref().is_some_and(|c| c.contains("!Terminal"))
+        }));
+        // The terminal panel is globally available and keeps its own chords.
+        for action in [
+            "ToggleTerminal",
+            "TerminalNewTab",
+            "TerminalNextTab",
+            "TerminalPrevTab",
+        ] {
+            assert!(
+                contexts.iter().any(|(name, _)| name == action),
+                "missing {action} binding"
+            );
+        }
+        assert!(contexts.iter().any(|(action, context)| {
+            action == "TerminalCloseTab"
+                && context
+                    .as_deref()
+                    .is_some_and(|context| context.contains("Terminal"))
+        }));
+        // The shell's plain single-key bindings stay out of a focused terminal.
+        assert!(contexts.iter().any(|(action, context)| {
+            action == "GoInbox"
+                && context
+                    .as_deref()
+                    .is_some_and(|context| context.contains("!Terminal"))
+        }));
         assert!(contexts.iter().any(|(action, context)| {
             action == "GoInbox" && context.as_deref().is_some_and(|c| c.contains("!Palette"))
         }));

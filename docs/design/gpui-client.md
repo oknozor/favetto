@@ -243,5 +243,8 @@ same checkout) and `permission = "allow"` (unattended edits). Firing
   duplicated and out-of-order events.
 - **Permission semantics**: permission requests are session-scoped; the detail
   view must correlate `request_id` exactly and never guess.
-- **Scope**: this is a desktop client, not a terminal emulator. Agent sessions
-  are rendered as structured events, not ANSI frames.
+- **Scope**: this is a desktop client, not an agent terminal emulator. Agent
+  sessions are rendered as structured events, not ANSI frames. The client does
+  include a local user shell terminal (PTY + VTE) in the bottom dock; it is
+  independent of the ACP surfaces, and a daemon-hosted terminal remains a
+  separate, authenticated feature.

@@ -154,6 +154,20 @@ pub struct Colors {
     pub success: Rgba,
 }
 
+/// The local terminal's default colors and ANSI palette.
+///
+/// The terminal is a real VTE grid, so it cannot borrow the document's syntax
+/// tokens: each cell carries a named/indexed/spec color that must resolve to a
+/// readable value in both themes. The 16 ANSI entries are the standard order.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TerminalColors {
+    pub foreground: Rgba,
+    pub background: Rgba,
+    pub cursor: Rgba,
+    pub selection: Rgba,
+    pub ansi: [Rgba; 16],
+}
+
 /// Code-highlighting colors for fenced blocks (Zed-like, accessible on each
 /// theme's surface). Views never use literal colours for syntax.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -189,6 +203,7 @@ pub struct Theme {
     pub controls: Controls,
     pub colors: Colors,
     pub syntax: SyntaxColors,
+    pub terminal: TerminalColors,
 }
 
 static DARK: LazyLock<Theme> = LazyLock::new(|| Theme {
@@ -237,6 +252,30 @@ static DARK: LazyLock<Theme> = LazyLock::new(|| Theme {
         key: rgb(0xE06C75),
         punctuation: rgb(0xABB2BF),
     },
+    terminal: TerminalColors {
+        foreground: rgb(0xF5F5F5),
+        background: rgb(0x171717),
+        cursor: rgb(0x0A84FF),
+        selection: rgb(0x0A84FF),
+        ansi: [
+            rgb(0x282C34),
+            rgb(0xE06C75),
+            rgb(0x98C379),
+            rgb(0xE5C07B),
+            rgb(0x61AFEF),
+            rgb(0xC678DD),
+            rgb(0x56B6C2),
+            rgb(0xABB2BF),
+            rgb(0x5C6370),
+            rgb(0xFF7B86),
+            rgb(0xA5E075),
+            rgb(0xF0C674),
+            rgb(0x7CB7FF),
+            rgb(0xD8A0FF),
+            rgb(0x6FD3DF),
+            rgb(0xFFFFFF),
+        ],
+    },
 });
 
 static LIGHT: LazyLock<Theme> = LazyLock::new(|| Theme {
@@ -284,6 +323,30 @@ static LIGHT: LazyLock<Theme> = LazyLock::new(|| Theme {
         function: rgb(0x4078F2),
         key: rgb(0xE45649),
         punctuation: rgb(0x383A42),
+    },
+    terminal: TerminalColors {
+        foreground: rgb(0x1D1D1F),
+        background: rgb(0xF5F5F5),
+        cursor: rgb(0x007AFF),
+        selection: rgb(0x007AFF),
+        ansi: [
+            rgb(0x383A42),
+            rgb(0xE45649),
+            rgb(0x50A14F),
+            rgb(0x986801),
+            rgb(0x4078F2),
+            rgb(0xA626A4),
+            rgb(0x0184BC),
+            rgb(0xA0A1A7),
+            rgb(0x696C77),
+            rgb(0xCA1240),
+            rgb(0x3A8A39),
+            rgb(0xB76E00),
+            rgb(0x2F62C9),
+            rgb(0x8C1A8A),
+            rgb(0x007A99),
+            rgb(0x202227),
+        ],
     },
 });
 
@@ -385,6 +448,19 @@ mod tests {
         assert_ne!(DARK.syntax.keyword, LIGHT.syntax.keyword);
         assert_ne!(DARK.syntax.string, LIGHT.syntax.string);
         assert_ne!(DARK.syntax.comment, LIGHT.syntax.comment);
+    }
+
+    #[test]
+    fn terminal_palettes_stay_readable_in_both_themes() {
+        assert_ne!(DARK.terminal.ansi, LIGHT.terminal.ansi);
+        assert_ne!(DARK.terminal.background, LIGHT.terminal.background);
+        // The first ANSI color is the dark/light black, so it must track the
+        // theme rather than stay a fixed black in both palettes.
+        assert_ne!(DARK.terminal.ansi[0], LIGHT.terminal.ansi[0]);
+        // Every ANSI slot is populated; a zeroed palette would make red and
+        // green collide.
+        assert!(DARK.terminal.ansi.iter().all(|color| color.a > 0.0));
+        assert!(LIGHT.terminal.ansi.iter().all(|color| color.a > 0.0));
     }
 
     #[test]

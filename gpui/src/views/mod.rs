@@ -15,6 +15,7 @@ pub mod inbox;
 pub(crate) mod markdown;
 pub mod schedules;
 pub mod settings;
+pub mod terminal;
 pub mod workflows;
 
 pub use agent::AgentView;
@@ -25,4 +26,5 @@ pub use document::DocumentView;
 pub use inbox::InboxView;
 pub use schedules::SchedulesView;
 pub use settings::SettingsView;
+pub use terminal::TerminalView;
 pub use workflows::WorkflowsView;
