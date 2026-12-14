@@ -224,6 +224,38 @@ pub fn focus_ring(theme: &Theme) -> impl FnOnce(StyleRefinement) -> StyleRefinem
     move |style| style.border_color(theme.colors.accent)
 }
 
+/// A minimal hover tooltip view for controls whose visible label is compact.
+/// GPUI 0.2.2 has no accessibility tree, so this is the closest label channel
+/// available beside the visible text.
+pub struct TooltipView {
+    text: &'static str,
+    theme: Theme,
+}
+
+impl Render for TooltipView {
+    fn render(&mut self, _window: &mut Window, _cx: &mut gpui::Context<Self>) -> impl IntoElement {
+        div()
+            .px(px(self.theme.spacing.s2))
+            .py(px(self.theme.spacing.s1))
+            .rounded(px(self.theme.radii.r4))
+            .border_1()
+            .border_color(self.theme.colors.border)
+            .bg(self.theme.colors.surface)
+            .text_size(px(self.theme.font.xs))
+            .text_color(self.theme.colors.text)
+            .child(self.text)
+    }
+}
+
+/// Build a [`TooltipView`] closure for `Div::tooltip`.
+pub fn tooltip(
+    theme: &Theme,
+    text: &'static str,
+) -> impl Fn(&mut Window, &mut gpui::App) -> gpui::AnyView {
+    let theme = *theme;
+    move |_window, cx| cx.new(|_| TooltipView { text, theme }).into()
+}
+
 /// A small keycap used for `⌘K`, `g i`, `↑` and friends.
 pub fn keycap(theme: &Theme, keys: &str) -> Div {
     div()

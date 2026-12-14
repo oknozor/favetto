@@ -79,6 +79,18 @@ pub enum TerminalEvent {
     Bell,
 }
 
+/// A best-effort snapshot of the live shell state used for tab titles.
+///
+/// `cwd` follows the shell's current directory (or the foreground command's
+/// directory while one runs); `foreground_command` names the running job when
+/// it belongs to a foreground process group. Both are `None` where the
+/// platform cannot report them, leaving the caller to keep its last value.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TerminalRuntimeState {
+    pub cwd: Option<PathBuf>,
+    pub foreground_command: Option<String>,
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum TerminalRuntimeError {
     #[error("terminal working directory is not a local directory: {}", .0.display())]
@@ -149,6 +161,7 @@ pub struct TerminalSession {
     wakeup: Arc<AtomicBool>,
     exited: Arc<AtomicBool>,
     handle: Option<EventLoopHandle>,
+    shell_name: String,
     #[cfg(unix)]
     child_pid: u32,
 }
@@ -160,13 +173,15 @@ impl TerminalSession {
     /// a checkout that vanished between the model check and the spawn cannot
     /// let the child start in the process directory.
     pub fn spawn(cwd: &Path, size: TerminalSize) -> Result<Self, TerminalRuntimeError> {
-        Self::spawn_inner(cwd, size, shell())
+        let (shell, shell_name) = shell();
+        Self::spawn_inner(cwd, size, shell, shell_name)
     }
 
     fn spawn_inner(
         cwd: &Path,
         size: TerminalSize,
         shell: Option<Shell>,
+        shell_name: String,
     ) -> Result<Self, TerminalRuntimeError> {
         if !cwd.is_dir() {
             return Err(TerminalRuntimeError::CwdNotLocal(cwd.to_path_buf()));
@@ -223,9 +238,30 @@ impl TerminalSession {
             wakeup,
             exited,
             handle: Some(handle),
+            shell_name,
             #[cfg(unix)]
             child_pid,
         })
+    }
+
+    /// The short name of the shell process this session spawned (for example
+    /// `bash`, `zsh` or `fish`), used when no foreground command is running.
+    pub fn shell_name(&self) -> &str {
+        &self.shell_name
+    }
+
+    /// Read the live working directory and foreground command for the tab
+    /// title. On Unix this reads `/proc`; other platforms return an empty
+    /// snapshot and the tab keeps its spawn-time state.
+    pub fn runtime_state(&self) -> TerminalRuntimeState {
+        #[cfg(unix)]
+        {
+            runtime_state_for_pid(self.child_pid)
+        }
+        #[cfg(not(unix))]
+        {
+            TerminalRuntimeState::default()
+        }
     }
 
     /// The emulator grid, locked by the caller for rendering or inspection.
@@ -315,12 +351,129 @@ fn term_config() -> Config {
 
 /// `$SHELL` is a path, never a shell-split command line. When it is unset or
 /// not valid UTF-8, alacritty's platform default (the passwd shell on Unix) is
-/// used instead.
-fn shell() -> Option<Shell> {
-    std::env::var_os("SHELL")
+/// used instead; the title falls back to the generic `shell` label until a
+/// more specific name is available.
+fn shell() -> (Option<Shell>, String) {
+    match std::env::var_os("SHELL")
         .and_then(|value| value.to_str().map(str::to_owned))
         .filter(|value| !value.trim().is_empty())
-        .map(|program| Shell::new(program, Vec::new()))
+    {
+        Some(program) => {
+            let name = shell_name_from_program(&program);
+            (Some(Shell::new(program, Vec::new())), name)
+        }
+        None => (None, "shell".to_string()),
+    }
+}
+
+/// The short shell name shown in the tab title: the program's basename.
+fn shell_name_from_program(program: &str) -> String {
+    Path::new(program)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .map(|name| name.trim().trim_start_matches('-'))
+        .filter(|name| !name.is_empty())
+        .unwrap_or("shell")
+        .to_string()
+}
+
+#[cfg(unix)]
+fn runtime_state_for_pid(shell_pid: u32) -> TerminalRuntimeState {
+    let (shell_group, terminal_group) = process_groups(shell_pid).unwrap_or((0, 0));
+    let foreground_pid = if terminal_group > 0 && terminal_group != shell_group {
+        process_in_group(terminal_group as u32, shell_pid)
+    } else {
+        None
+    };
+    let cwd = foreground_pid
+        .and_then(process_cwd)
+        .or_else(|| process_cwd(shell_pid));
+    let foreground_command = foreground_pid.and_then(process_command_name);
+    TerminalRuntimeState {
+        cwd,
+        foreground_command,
+    }
+}
+
+/// Read `(pgrp, tpgid)` from `/proc/<pid>/stat`. The `comm` field can contain
+/// spaces and parentheses, so split after the last `)`.
+#[cfg(unix)]
+fn process_groups(pid: u32) -> Option<(i32, i32)> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    parse_process_groups(&stat)
+}
+
+#[cfg(unix)]
+fn parse_process_groups(stat: &str) -> Option<(i32, i32)> {
+    let tail = stat.rsplit_once(')')?.1;
+    let mut fields = tail.split_whitespace();
+    let _state = fields.next()?;
+    let _ppid = fields.next()?;
+    let pgrp = fields.next()?.parse().ok()?;
+    let _session = fields.next()?;
+    let _tty_nr = fields.next()?;
+    let tpgid = fields.next()?.parse().ok()?;
+    Some((pgrp, tpgid))
+}
+
+#[cfg(unix)]
+fn process_in_group(group: u32, shell_pid: u32) -> Option<u32> {
+    if group != shell_pid && process_groups(group).is_some_and(|(pgrp, _)| pgrp == group as i32) {
+        return Some(group);
+    }
+    let entries = std::fs::read_dir("/proc").ok()?;
+    for entry in entries.flatten() {
+        let Some(pid) = entry
+            .file_name()
+            .to_str()
+            .and_then(|name| name.parse::<u32>().ok())
+        else {
+            continue;
+        };
+        if pid == shell_pid {
+            continue;
+        }
+        if process_groups(pid).is_some_and(|(pgrp, _)| pgrp == group as i32) {
+            return Some(pid);
+        }
+    }
+    None
+}
+
+#[cfg(unix)]
+fn process_cwd(pid: u32) -> Option<PathBuf> {
+    std::fs::read_link(format!("/proc/{pid}/cwd")).ok()
+}
+
+#[cfg(unix)]
+fn process_command_name(pid: u32) -> Option<String> {
+    if let Ok(cmdline) = std::fs::read(format!("/proc/{pid}/cmdline")) {
+        if let Some(name) = command_name_from_cmdline(&cmdline) {
+            return Some(name);
+        }
+    }
+    std::fs::read_to_string(format!("/proc/{pid}/comm"))
+        .ok()
+        .map(|comm| comm.trim().trim_start_matches('-').to_string())
+        .filter(|comm| !comm.is_empty())
+}
+
+#[cfg(unix)]
+fn command_name_from_cmdline(cmdline: &[u8]) -> Option<String> {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    let first = cmdline.split(|byte| *byte == 0).next()?;
+    if first.is_empty() {
+        return None;
+    }
+    let path = Path::new(OsStr::from_bytes(first));
+    let name = path
+        .file_name()
+        .unwrap_or_else(|| OsStr::from_bytes(first))
+        .to_string_lossy();
+    let name = name.trim().trim_start_matches('-');
+    (!name.is_empty()).then(|| name.to_string())
 }
 
 #[cfg(test)]
@@ -374,6 +527,7 @@ mod tests {
                 "sh".to_string(),
                 vec!["-c".to_string(), "pwd; exit 7".to_string()],
             )),
+            "sh".to_string(),
         )
         .expect("spawn sh in temp directory");
 
@@ -419,6 +573,7 @@ mod tests {
                 "sh".to_string(),
                 vec!["-c".to_string(), "sleep 30".to_string()],
             )),
+            "sh".to_string(),
         )
         .expect("spawn sleep");
         let pid = session.child_pid().expect("unix child pid");
@@ -430,6 +585,78 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
         assert!(!process_is_alive(pid), "child process {pid} was not reaped");
+    }
+
+    #[test]
+    fn shell_names_use_the_program_basename() {
+        assert_eq!(shell_name_from_program("/bin/zsh"), "zsh");
+        assert_eq!(shell_name_from_program("/usr/bin/fish"), "fish");
+        assert_eq!(shell_name_from_program("bash"), "bash");
+        assert_eq!(shell_name_from_program("/bin/-login"), "login");
+        assert_eq!(shell_name_from_program("/"), "shell");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn process_groups_parse_after_a_parenthesized_command_name() {
+        let stat = "123 (my ) shell) S 1 123 123 0 456 4194304 100 0 0 0";
+        assert_eq!(parse_process_groups(stat), Some((123, 456)));
+        assert_eq!(parse_process_groups("not a stat line"), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn command_names_use_the_executable_basename_and_survive_non_utf8() {
+        assert_eq!(
+            command_name_from_cmdline(b"/usr/bin/sleep\0-s\0"),
+            Some("sleep".to_string())
+        );
+        assert_eq!(
+            command_name_from_cmdline(b"-bash\0"),
+            Some("bash".to_string())
+        );
+        let non_utf8 = command_name_from_cmdline(b"/tmp/\xff\xfe\0").expect("lossy name");
+        assert!(!non_utf8.is_empty());
+        assert!(non_utf8.contains('\u{fffd}'));
+        assert_eq!(command_name_from_cmdline(b"\0--flag\0"), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_runtime_reports_the_live_shell_cwd() {
+        let dir = std::env::temp_dir().join(format!(
+            "favetto-terminal-runtime-cwd-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock after epoch")
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).expect("create temp directory");
+        let expected = dir.canonicalize().expect("canonical temp directory");
+        let mut session = TerminalSession::spawn_inner(
+            &dir,
+            TerminalSize::default(),
+            Some(Shell::new(
+                "sh".to_string(),
+                vec!["-c".to_string(), "sleep 1".to_string()],
+            )),
+            "sh".to_string(),
+        )
+        .expect("spawn sh");
+        assert_eq!(session.shell_name(), "sh");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        let mut cwd = None;
+        while std::time::Instant::now() < deadline {
+            cwd = session.runtime_state().cwd;
+            if cwd.is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(cwd.as_deref(), Some(expected.as_path()));
+        session.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[cfg(unix)]

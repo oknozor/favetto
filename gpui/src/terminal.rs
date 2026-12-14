@@ -78,13 +78,51 @@ pub fn resolve_cwd(checkout: Option<&Path>) -> Result<PathBuf, TerminalError> {
     Ok(path.to_path_buf())
 }
 
-/// One terminal tab. Its cwd is frozen when the tab is created; a later active
-/// repo change only affects tabs opened after it.
+/// The compact icon that prefixes a terminal tab title and marks the
+/// status-bar terminal toggle.
+pub const TERMINAL_GLYPH: &str = ">_";
+
+/// The last path component of `path`, never the absolute path or home prefix.
+///
+/// Root (`/`) and other paths without a file name keep their display form, and
+/// non-UTF-8 names are rendered lossily so a tab title is never empty.
+pub fn directory_basename(path: &Path) -> String {
+    if let Some(name) = path.file_name().map(|name| name.to_string_lossy()) {
+        if !name.is_empty() {
+            return name.into_owned();
+        }
+    }
+    let display = path.to_string_lossy();
+    if display.is_empty() {
+        ".".to_string()
+    } else {
+        display.into_owned()
+    }
+}
+
+/// The one-line tab title: `{terminal icon} {directory basename} - {activity}`.
+pub fn terminal_tab_title(directory: &Path, activity: &str) -> String {
+    let activity = activity.trim();
+    let activity = if activity.is_empty() {
+        "shell"
+    } else {
+        activity
+    };
+    format!(
+        "{TERMINAL_GLYPH} {} - {activity}",
+        directory_basename(directory)
+    )
+}
+
+/// One terminal tab. Its initial cwd is frozen when the tab is created; later
+/// active repo changes only affect tabs opened after it. The current cwd and
+/// foreground command update from the live shell for the tab title.
 pub struct TerminalTab {
     id: TerminalId,
     cwd: PathBuf,
     status: TerminalStatus,
-    title: Option<String>,
+    shell_name: String,
+    foreground_command: Option<String>,
     session: Option<TerminalSession>,
 }
 
@@ -94,7 +132,8 @@ impl TerminalTab {
             id,
             cwd,
             status: TerminalStatus::Starting,
-            title: None,
+            shell_name: "shell".to_string(),
+            foreground_command: None,
             session: None,
         }
     }
@@ -104,11 +143,13 @@ impl TerminalTab {
             TerminalRuntimeError::CwdNotLocal(path) => TerminalError::CwdNotLocal(path),
             error => TerminalError::Spawn(error.to_string()),
         })?;
+        let shell_name = session.shell_name().to_string();
         Ok(Self {
             id,
             cwd,
             status: TerminalStatus::Running,
-            title: None,
+            shell_name,
+            foreground_command: None,
             session: Some(session),
         })
     }
@@ -121,6 +162,8 @@ impl TerminalTab {
         self.id.to_string()
     }
 
+    /// The live working directory (updated after `cd`, and from the foreground
+    /// command while one is running).
     pub fn cwd(&self) -> &Path {
         &self.cwd
     }
@@ -129,8 +172,32 @@ impl TerminalTab {
         &self.status
     }
 
-    pub fn title(&self) -> Option<&str> {
-        self.title.as_deref()
+    pub fn shell_name(&self) -> &str {
+        &self.shell_name
+    }
+
+    pub fn foreground_command(&self) -> Option<&str> {
+        self.foreground_command.as_deref()
+    }
+
+    /// The concise one-line tab title shown in the tab strip.
+    pub fn title(&self) -> String {
+        let activity = match &self.status {
+            TerminalStatus::Exited(code) => format!("exited ({code})"),
+            TerminalStatus::Failed(_) => "failed".to_string(),
+            TerminalStatus::Running | TerminalStatus::Starting => self
+                .foreground_command
+                .as_deref()
+                .map(str::trim)
+                .filter(|command| !command.is_empty())
+                .or_else(|| {
+                    let shell = self.shell_name.trim();
+                    (!shell.is_empty()).then_some(shell)
+                })
+                .unwrap_or("shell")
+                .to_string(),
+        };
+        terminal_tab_title(&self.cwd, &activity)
     }
 
     pub fn session(&self) -> Option<&TerminalSession> {
@@ -181,15 +248,11 @@ impl TerminalTab {
 
         for event in events {
             match event {
-                crate::terminal_runtime::TerminalEvent::Title(title) => {
-                    self.title = Some(title);
-                    changed = true;
-                }
-                crate::terminal_runtime::TerminalEvent::ResetTitle => {
-                    if self.title.take().is_some() {
-                        changed = true;
-                    }
-                }
+                // The tab title is derived from the live cwd and foreground
+                // command rather than shell OSC title updates.
+                crate::terminal_runtime::TerminalEvent::Title(_)
+                | crate::terminal_runtime::TerminalEvent::ResetTitle
+                | crate::terminal_runtime::TerminalEvent::Bell => {}
                 crate::terminal_runtime::TerminalEvent::Exited(code) => {
                     self.status = TerminalStatus::Exited(code);
                     changed = true;
@@ -200,7 +263,20 @@ impl TerminalTab {
                         changed = true;
                     }
                 }
-                crate::terminal_runtime::TerminalEvent::Bell => {}
+            }
+        }
+
+        if self.status.is_running() {
+            let state = session.runtime_state();
+            if let Some(cwd) = state.cwd {
+                if cwd != self.cwd {
+                    self.cwd = cwd;
+                    changed = true;
+                }
+            }
+            if state.foreground_command != self.foreground_command {
+                self.foreground_command = state.foreground_command;
+                changed = true;
             }
         }
 
@@ -410,6 +486,11 @@ impl TerminalPanel {
         self.open = true;
         id
     }
+
+    #[cfg(test)]
+    fn tabs_mut_for_test(&mut self) -> impl Iterator<Item = &mut TerminalTab> {
+        self.tabs.iter_mut()
+    }
 }
 
 impl Drop for TerminalPanel {
@@ -555,6 +636,77 @@ mod tests {
     fn resolve_cwd_accepts_a_local_directory_and_returns_it_unchanged() {
         let dir = std::env::temp_dir();
         assert_eq!(resolve_cwd(Some(&dir)).expect("temp dir is local"), dir);
+    }
+
+    #[test]
+    fn tab_titles_use_only_the_directory_basename() {
+        let mut panel = detached_panel();
+        let id = panel.open_detached(PathBuf::from("/home/okno/projects/favetto"));
+        let tab = panel.tabs().iter().find(|tab| tab.id() == id).unwrap();
+        let title = tab.title();
+        assert_eq!(title, ">_ favetto - shell");
+        assert!(!title.contains("/home/okno"), "{title}");
+        assert!(!title.contains("projects"), "{title}");
+
+        let long = PathBuf::from("/tmp/a-very-long-nested-directory/favetto-long-name");
+        assert_eq!(directory_basename(&long), "favetto-long-name");
+        assert_eq!(
+            terminal_tab_title(&long, "zsh"),
+            ">_ favetto-long-name - zsh"
+        );
+    }
+
+    #[test]
+    fn tab_titles_fall_back_to_the_shell_name_and_show_running_commands() {
+        let mut panel = detached_panel();
+        let id = panel.open_detached(PathBuf::from("/checkout/favetto"));
+        let tab = panel
+            .tabs_mut_for_test()
+            .find(|tab| tab.id() == id)
+            .unwrap();
+        tab.shell_name = "fish".to_string();
+        assert_eq!(tab.title(), ">_ favetto - fish");
+
+        tab.shell_name = "  ".to_string();
+        assert_eq!(tab.title(), ">_ favetto - shell");
+
+        tab.shell_name = "zsh".to_string();
+        tab.foreground_command = Some("cargo".to_string());
+        assert_eq!(tab.title(), ">_ favetto - cargo");
+
+        tab.foreground_command = Some("  ".to_string());
+        assert_eq!(tab.title(), ">_ favetto - zsh");
+    }
+
+    #[test]
+    fn tab_titles_handle_root_non_utf8_and_finished_states() {
+        assert_eq!(directory_basename(Path::new("/")), "/");
+        assert_eq!(terminal_tab_title(Path::new("/"), "bash"), ">_ / - bash");
+        assert_eq!(directory_basename(Path::new("")), ".");
+        assert_eq!(terminal_tab_title(Path::new(""), "bash"), ">_ . - bash");
+
+        #[cfg(unix)]
+        {
+            use std::ffi::OsString;
+            use std::os::unix::ffi::OsStringExt;
+            let path = PathBuf::from(OsString::from_vec(b"/tmp/caf\xe9-\xff".to_vec()));
+            let basename = directory_basename(&path);
+            assert!(!basename.is_empty());
+            assert!(!basename.contains('/'));
+            assert!(basename.contains('\u{fffd}'));
+            assert!(terminal_tab_title(&path, "sh").starts_with(">_ caf"));
+        }
+
+        let mut panel = detached_panel();
+        let id = panel.open_detached(PathBuf::from("/checkout/favetto"));
+        let tab = panel
+            .tabs_mut_for_test()
+            .find(|tab| tab.id() == id)
+            .unwrap();
+        tab.status = TerminalStatus::Exited(7);
+        assert_eq!(tab.title(), ">_ favetto - exited (7)");
+        tab.status = TerminalStatus::Failed("spawn failed".to_string());
+        assert_eq!(tab.title(), ">_ favetto - failed");
     }
 
     #[test]

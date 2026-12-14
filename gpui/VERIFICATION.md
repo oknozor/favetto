@@ -146,13 +146,14 @@ These are framework or current-scope limits, not regressions from this pass:
    above assume a live local daemon; a future verification step could wrap the
    stop/restart portion in a script under `gpui/` without changing the client.
 4. **Exercise the terminal panel against a real shell.** Press `Ctrl+backtick`
+   (or `Ctrl+²` on AZERTY, or the status-bar **Terminal** button)
    on every route and confirm the panel sits above the status bar, shrinks the
    route instead of covering it, and restores focus after a modal. Run the user's
    shell (`bash`/`zsh`/`fish`), check prompt/colors/cursor, run `vim`, `less`,
    `htop`, `fzf` and `cargo`, scroll the scrollback, resize the window and drag
    the top border within its clamp, and type `g i`, `r`, `?`, `Enter`, `Esc`,
    `Tab` and arrows to prove no app action fires. Create several tabs with
-   `Ctrl+~`, switch with `Ctrl+PageDown`/`Ctrl+PageUp`, close with `Ctrl+Shift+W`
+   `Ctrl+~` (or `Ctrl+³`), switch with `Ctrl+PageDown`/`Ctrl+PageUp`, close with `Ctrl+Shift+W`
    and confirm closing the last tab hides the panel. Exit a shell and use
    **Restart**; make the cwd unavailable and confirm the error/Retry state.
    Check a `repo: global` empty state and a daemon-only checkout path, then

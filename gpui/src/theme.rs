@@ -163,6 +163,9 @@ pub struct Colors {
 pub struct TerminalColors {
     pub foreground: Rgba,
     pub background: Rgba,
+    /// Greyed chrome strip behind the terminal tabs, distinct from both the
+    /// route background and the active tab (which uses `background`).
+    pub tab_bar: Rgba,
     pub cursor: Rgba,
     pub selection: Rgba,
     pub ansi: [Rgba; 16],
@@ -255,6 +258,7 @@ static DARK: LazyLock<Theme> = LazyLock::new(|| Theme {
     terminal: TerminalColors {
         foreground: rgb(0xF5F5F5),
         background: rgb(0x171717),
+        tab_bar: rgb(0x2A2A2C),
         cursor: rgb(0x0A84FF),
         selection: rgb(0x0A84FF),
         ansi: [
@@ -327,6 +331,7 @@ static LIGHT: LazyLock<Theme> = LazyLock::new(|| Theme {
     terminal: TerminalColors {
         foreground: rgb(0x1D1D1F),
         background: rgb(0xF5F5F5),
+        tab_bar: rgb(0xE3E3E6),
         cursor: rgb(0x007AFF),
         selection: rgb(0x007AFF),
         ansi: [
@@ -461,6 +466,16 @@ mod tests {
         // green collide.
         assert!(DARK.terminal.ansi.iter().all(|color| color.a > 0.0));
         assert!(LIGHT.terminal.ansi.iter().all(|color| color.a > 0.0));
+    }
+
+    #[test]
+    fn terminal_tab_bar_is_greyed_and_distinct_from_both_surfaces() {
+        for theme in [&*DARK, &*LIGHT] {
+            assert_ne!(theme.terminal.tab_bar, theme.terminal.background);
+            assert_ne!(theme.terminal.tab_bar, theme.colors.bg);
+            assert_ne!(theme.terminal.tab_bar, theme.colors.surface);
+            assert!(theme.terminal.tab_bar.a > 0.0);
+        }
     }
 
     #[test]

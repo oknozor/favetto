@@ -36,9 +36,9 @@ actions!(
         CloseOverlay,
         /// Open or close the shortcut sheet (`?`).
         ToggleShortcuts,
-        /// Open or close the bottom terminal panel (`Ctrl+backtick`).
+        /// Open or close the bottom terminal panel (`Ctrl+backtick` or `Ctrl+²`).
         ToggleTerminal,
-        /// Open a new terminal tab in the active repository (`Ctrl+~`).
+        /// Open a new terminal tab in the active repository (`Ctrl+~` or `Ctrl+³`).
         TerminalNewTab,
         /// Close the focused terminal tab (`Ctrl+Shift+W`).
         TerminalCloseTab,
@@ -370,6 +370,16 @@ pub fn bindings() -> Vec<KeyBinding> {
                 "Root && !Palette && !Shortcuts && !Confirm && !RepoPicker && !QuickTaskPicker && !Elicitation && !Launch && !Oneshot && !Sheet",
             ),
         ),
+        // AZERTY (and other layouts) put `²` on the top-left physical key
+        // where QWERTY has the backtick. Bind the produced character too so
+        // the panel opens when `Ctrl+backtick` is not reachable (issue #670).
+        KeyBinding::new(
+            "ctrl-²",
+            ToggleTerminal,
+            Some(
+                "Root && !Palette && !Shortcuts && !Confirm && !RepoPicker && !QuickTaskPicker && !Elicitation && !Launch && !Oneshot && !Sheet",
+            ),
+        ),
         KeyBinding::new(
             "ctrl-shift-`",
             TerminalNewTab,
@@ -380,6 +390,22 @@ pub fn bindings() -> Vec<KeyBinding> {
         // Some layouts deliver the shifted backtick as `~` directly.
         KeyBinding::new(
             "ctrl-~",
+            TerminalNewTab,
+            Some(
+                "Root && !Palette && !Shortcuts && !Confirm && !RepoPicker && !QuickTaskPicker && !Elicitation && !Launch && !Oneshot && !Sheet",
+            ),
+        ),
+        // AZERTY top-left shifted symbols: some layouts produce `³`, others
+        // keep `²` with an explicit shift; accept both spellings.
+        KeyBinding::new(
+            "ctrl-shift-²",
+            TerminalNewTab,
+            Some(
+                "Root && !Palette && !Shortcuts && !Confirm && !RepoPicker && !QuickTaskPicker && !Elicitation && !Launch && !Oneshot && !Sheet",
+            ),
+        ),
+        KeyBinding::new(
+            "ctrl-³",
             TerminalNewTab,
             Some(
                 "Root && !Palette && !Shortcuts && !Confirm && !RepoPicker && !QuickTaskPicker && !Elicitation && !Launch && !Oneshot && !Sheet",
@@ -1234,6 +1260,59 @@ mod tests {
                         .is_some_and(|context| context.contains("!Palette"))),
                 "{action} must be reachable outside the palette"
             );
+        }
+    }
+
+    #[test]
+    fn terminal_shortcuts_include_azerty_alternatives_and_keep_modal_guards() {
+        let bindings = bindings();
+        let keys_for = |action: &str| -> Vec<String> {
+            bindings
+                .iter()
+                .filter(|binding| {
+                    binding
+                        .action()
+                        .name()
+                        .rsplit("::")
+                        .next()
+                        .is_some_and(|name| name == action)
+                })
+                .flat_map(|binding| {
+                    binding
+                        .keystrokes()
+                        .iter()
+                        .map(|stroke| stroke.key().to_string())
+                })
+                .collect()
+        };
+        let toggle = keys_for("ToggleTerminal");
+        assert!(toggle.iter().any(|key| key == "`"), "{toggle:?}");
+        assert!(toggle.iter().any(|key| key == "²"), "{toggle:?}");
+        let new_tab = keys_for("TerminalNewTab");
+        assert!(new_tab.iter().any(|key| key == "~"), "{new_tab:?}");
+        assert!(new_tab.iter().any(|key| key == "²"), "{new_tab:?}");
+        assert!(new_tab.iter().any(|key| key == "³"), "{new_tab:?}");
+        for action in ["ToggleTerminal", "TerminalNewTab"] {
+            for binding in bindings.iter().filter(|binding| {
+                binding
+                    .action()
+                    .name()
+                    .rsplit("::")
+                    .next()
+                    .is_some_and(|name| name == action)
+            }) {
+                let context = binding
+                    .predicate()
+                    .map(|predicate| predicate.to_string())
+                    .unwrap_or_default();
+                for guard in ["!Palette", "!Shortcuts", "!Confirm", "!Sheet"] {
+                    assert!(context.contains(guard), "{action}: {context}");
+                }
+                assert!(
+                    !context.contains("!Terminal"),
+                    "{action} must stay reachable while the terminal is focused"
+                );
+            }
         }
     }
 

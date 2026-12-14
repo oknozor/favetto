@@ -106,14 +106,14 @@ pub const COMMANDS: [Command; 16] = [
         id: "toggle-terminal",
         label: "Toggle terminal panel",
         keywords: "terminal shell console bottom dock pty local",
-        shortcut: Some("Ctrl+`"),
+        shortcut: Some("Ctrl+` / Ctrl+²"),
         kind: CommandKind::ToggleTerminal,
     },
     Command {
         id: "terminal-new-tab",
         label: "New terminal tab",
         keywords: "terminal shell console tab new directory repository",
-        shortcut: Some("Ctrl+~"),
+        shortcut: Some("Ctrl+~ / Ctrl+³"),
         kind: CommandKind::TerminalNewTab,
     },
     Command {
@@ -368,6 +368,20 @@ mod tests {
             let first = palette.filtered().first().map(|command| command.id);
             assert_eq!(first, Some(expected), "query {query:?}");
         }
+    }
+
+    #[test]
+    fn terminal_command_hints_cover_qwerty_and_azerty() {
+        let toggle = COMMANDS
+            .iter()
+            .find(|command| command.id == "toggle-terminal")
+            .expect("toggle-terminal command");
+        assert_eq!(toggle.shortcut, Some("Ctrl+` / Ctrl+²"));
+        let new_tab = COMMANDS
+            .iter()
+            .find(|command| command.id == "terminal-new-tab")
+            .expect("terminal-new-tab command");
+        assert_eq!(new_tab.shortcut, Some("Ctrl+~ / Ctrl+³"));
     }
 
     #[test]
