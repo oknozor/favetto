@@ -8,8 +8,9 @@
 //! client filesystem or opens an editor (docs/design/workspace-ui.md §4-§5).
 
 use gpui::{
-    div, prelude::*, px, uniform_list, AnyElement, Context, Div, Entity, FocusHandle, Hsla,
-    IntoElement, MouseButton, Render, ScrollStrategy, UniformListScrollHandle, Window,
+    div, prelude::*, px, transparent_black, uniform_list, AnyElement, Context, Div, Entity,
+    FocusHandle, Hsla, IntoElement, MouseButton, Render, ScrollStrategy, UniformListScrollHandle,
+    Window,
 };
 
 use crate::actions::{
@@ -40,6 +41,23 @@ pub struct FilesView {
     scroll: UniformListScrollHandle,
     scrolled_to: Option<String>,
     resize: Option<ResizeStart>,
+    focus_hooked: bool,
+}
+
+/// Neutral greyed background for the active file row, kept in both focus
+/// states so the current file stays marked when the tree is unfocused.
+fn selected_row_background(theme: &Theme) -> Hsla {
+    Hsla::from(theme.colors.border).opacity(0.5)
+}
+
+/// The accent focus ring on the active file row. It is transparent whenever
+/// the tree does not own keyboard focus.
+fn selected_row_border(theme: &Theme, focused: bool) -> Hsla {
+    if focused {
+        Hsla::from(theme.colors.accent)
+    } else {
+        transparent_black()
+    }
 }
 
 impl FilesView {
@@ -61,6 +79,7 @@ impl FilesView {
             scroll: UniformListScrollHandle::new(),
             scrolled_to: None,
             resize: None,
+            focus_hooked: false,
         }
     }
 
@@ -69,9 +88,28 @@ impl FilesView {
         window.focus(&self.tree_focus);
     }
 
-    /// Whether the tree owns keyboard focus.
-    pub fn tree_focused(&self, window: &Window, cx: &gpui::App) -> bool {
-        self.tree_focus.is_focused(window) || self.tree_focus.contains_focused(window, cx)
+    /// Whether the tree itself owns keyboard focus.
+    ///
+    /// Header controls are focusable descendants of the panel, so using
+    /// `contains_focused` here would keep the row highlight lit after focus
+    /// moved to a header button. Only the tree handle itself counts.
+    pub fn tree_focused(&self, window: &Window, _cx: &gpui::App) -> bool {
+        self.tree_focus.is_focused(window)
+    }
+
+    /// Repaint when the tree gains or loses focus so the active-row ring
+    /// follows focus immediately.
+    fn hook_tree_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.focus_hooked {
+            return;
+        }
+        self.focus_hooked = true;
+        let focus = self.tree_focus.clone();
+        cx.on_focus(&focus, window, |_this, _window, cx| cx.notify())
+            .detach();
+        let focus = self.tree_focus.clone();
+        cx.on_blur(&focus, window, |_this, _window, cx| cx.notify())
+            .detach();
     }
 
     fn notify_state(&mut self, cx: &mut Context<Self>) {
@@ -553,9 +591,15 @@ impl FilesView {
                     } else {
                         list_theme.colors.muted
                     };
+                    let border = if is_selected {
+                        selected_row_border(&list_theme, focused)
+                    } else {
+                        transparent_black()
+                    };
                     Some(
                         div()
                             .id(("files-row", index))
+                            .debug_selector(move || format!("files-row-{index}"))
                             .flex()
                             .items_center()
                             .gap(px(list_theme.spacing.s1))
@@ -563,9 +607,11 @@ impl FilesView {
                             .pl(px(list_theme.spacing.s2 + indent))
                             .pr(px(list_theme.spacing.s2))
                             .rounded(px(list_theme.radii.r4))
+                            .border_1()
+                            .border_color(border)
                             .cursor_pointer()
                             .when(is_selected, |row| {
-                                row.bg(Hsla::from(list_theme.colors.accent).opacity(0.14))
+                                row.bg(selected_row_background(&list_theme))
                             })
                             .when(!is_selected, |row| {
                                 row.hover(|style| style.bg(list_theme.colors.bg))
@@ -606,13 +652,10 @@ impl FilesView {
                 })
                 .collect()
         })
+        .debug_selector(|| "files-tree".to_string())
         .track_scroll(self.scroll.clone())
         .flex_1()
         .min_h_0()
-        .when(focused, |list| {
-            list.border_1()
-                .border_color(Hsla::from(theme.colors.accent).opacity(0.4))
-        })
         .into_any_element()
     }
 
@@ -677,6 +720,7 @@ impl FilesView {
 
 impl Render for FilesView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.hook_tree_focus(window, cx);
         let theme = *self.state.read(cx).theme(window.appearance());
         let (open, active_repo, filter_active) = {
             let state = self.state.read(cx);
@@ -999,6 +1043,25 @@ mod tests {
         (view, cx)
     }
 
+    #[test]
+    fn selected_row_style_keeps_a_neutral_background_and_gates_the_accent_border_on_focus() {
+        for appearance in [gpui::WindowAppearance::Dark, gpui::WindowAppearance::Light] {
+            let theme = Theme::for_appearance(appearance);
+            let background = selected_row_background(theme);
+            assert_eq!(background, Hsla::from(theme.colors.border).opacity(0.5));
+            assert!(background.a > 0.0 && background.a < 1.0);
+            assert!(
+                background.s < 0.2,
+                "the selected row background must stay neutral grey"
+            );
+            let focused = selected_row_border(theme, true);
+            let unfocused = selected_row_border(theme, false);
+            assert_eq!(focused, Hsla::from(theme.colors.accent));
+            assert!(focused.s > 0.5);
+            assert!(unfocused.is_transparent());
+        }
+    }
+
     #[gpui::test]
     fn no_repository_renders_the_select_a_repository_state(cx: &mut TestAppContext) {
         let (view, mut cx) = open_view(cx);
@@ -1049,5 +1112,61 @@ mod tests {
             .expect("files filter renders");
         assert_eq!(header.size.height, px(crate::theme::PANEL_HEADER_HEIGHT));
         assert_eq!(filter.size.height, px(crate::theme::PANEL_SUBHEADER_HEIGHT));
+    }
+
+    #[gpui::test]
+    fn the_tree_has_no_list_border_and_the_active_row_is_stable_across_focus(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, mut cx) = open_view(cx);
+        cx.update(|_window, cx| {
+            view.update(cx, |view, cx| {
+                view.state.update(cx, |state, cx| {
+                    state.set_repo_files_for_test(RepoFilesSnapshot::new(
+                        "favetto",
+                        "/code/favetto",
+                        vec!["README.md".into(), "src/lib.rs".into()],
+                        false,
+                    ));
+                    cx.notify();
+                });
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+
+        let tree = cx.debug_bounds("files-tree").expect("files tree renders");
+        let row = cx
+            .debug_bounds("files-row-0")
+            .expect("selected row renders");
+        assert_eq!(row.size.height, px(FILES_ROW_HEIGHT));
+        assert_eq!(
+            row.origin.x, tree.origin.x,
+            "the tree must not inset its rows with a focus border"
+        );
+        assert_eq!(
+            row.origin.y, tree.origin.y,
+            "the tree must not draw a border above its rows"
+        );
+        assert!(row.size.width <= tree.size.width);
+
+        cx.update(|window, cx| {
+            view.read(cx).focus_tree(window);
+        });
+        cx.run_until_parked();
+        assert!(cx.update(|window, cx| view.read(cx).tree_focused(window, cx)));
+        let focused_row = cx.debug_bounds("files-row-0").expect("focused row renders");
+        assert_eq!(focused_row, row, "focus must not shift the active row");
+
+        cx.update(|window, cx| {
+            let refresh = view.read(cx).refresh_focus.clone();
+            window.focus(&refresh);
+        });
+        cx.run_until_parked();
+        assert!(!cx.update(|window, cx| view.read(cx).tree_focused(window, cx)));
+        let unfocused_row = cx
+            .debug_bounds("files-row-0")
+            .expect("unfocused row renders");
+        assert_eq!(unfocused_row, row, "blur must not shift the active row");
     }
 }
