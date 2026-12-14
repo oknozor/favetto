@@ -10,31 +10,35 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::{
-    div, point, prelude::*, px, transparent_black, Animation, AnimationExt, AnyElement, App, Div,
-    DragMoveEvent, ElementId, FocusHandle, Hsla, ListState, MouseButton, MouseDownEvent, Render,
-    Rgba, ScrollHandle, Stateful, StyleRefinement, Window,
+    canvas, div, point, prelude::*, px, transparent_black, Animation, AnimationExt, AnyElement,
+    App, Div, DragMoveEvent, ElementId, FocusHandle, Hsla, ListState, MouseButton, MouseDownEvent,
+    PathBuilder, Render, Rgba, ScrollHandle, Stateful, StyleRefinement, Window,
 };
 
 use crate::state::ConnectionState;
 use crate::theme::{Theme, MICRO_GAP};
 
-/// One spinner revolution. Four quadrant frames step every 130 ms, so the
-/// glyph moves at ~2 Hz — well under the WCAG flash threshold.
+/// One spinner revolution. The canvas redraws the half-disc continuously at
+/// display refresh, so the turn is smooth rather than a four-frame flip; the
+/// full rotation is slow enough to stay well under the WCAG flash threshold.
 const SPINNER_DURATION: Duration = Duration::from_millis(520);
+
+/// The static running glyph. It also reserves the exact same line box behind
+/// the canvas, so switching between the static and rotating states never shifts
+/// the neighbouring label or the row height.
+const SPINNER_STATIC_GLYPH: &str = "◐";
 
 /// One pulse cycle: the dot fades down and back up over 1.2 s.
 const PULSE_DURATION: Duration = Duration::from_millis(1200);
 
-/// The spinner frame for a normalized animation delta.
+/// The angle in degrees for a normalized animation delta.
 ///
-/// The frames stay inside the quadrant family that already provides the static
-/// `◐` running glyph, so the vocabulary does not change. The calculation is
-/// pure so the frame math is unit-tested without a window.
-pub fn spinner_glyph(delta: f32) -> &'static str {
-    const FRAMES: [&str; 4] = ["◐", "◓", "◑", "◒"];
-    let delta = normalized_delta(delta);
-    let frame = (delta * FRAMES.len() as f32) as usize;
-    FRAMES[frame.min(FRAMES.len() - 1)]
+/// The spinner draws a half-disc rotated by this angle on every animation
+/// frame, so the value changes continuously instead of quantizing into four
+/// 90° steps. The calculation is pure so the rotation math is unit-tested
+/// without a window.
+pub fn spinner_rotation(delta: f32) -> f32 {
+    normalized_delta(delta) * 360.0
 }
 
 /// The opacity for a normalized animation delta: a triangle wave between `0.3`
@@ -81,21 +85,75 @@ pub fn animated_icon(
     id: impl Into<ElementId>,
 ) -> AnyElement {
     let slot = div()
+        .relative()
         .w(px(text_size))
         .flex_shrink_0()
         .text_center()
-        .text_size(px(text_size))
-        .text_color(color);
+        .text_size(px(text_size));
 
     if !should_animate(running, crate::motion::prefers_reduced_motion()) {
-        return slot.child(icon).into_any_element();
+        return slot.text_color(color).child(icon).into_any_element();
     }
 
     slot.with_animation(
         id,
         Animation::new(SPINNER_DURATION).repeat(),
-        |slot, delta| slot.child(spinner_glyph(delta)),
+        move |slot, delta| {
+            // The transparent glyph reserves the text line box; the canvas
+            // paints a half-disc over it at the frame's angle.
+            slot.text_color(transparent_black())
+                .child(SPINNER_STATIC_GLYPH)
+                .child(spinner_canvas(delta, color, text_size))
+        },
     )
+    .into_any_element()
+}
+
+/// Paint a half-disc in `color`, rotated by the frame's delta.
+fn spinner_canvas(delta: f32, color: Rgba, text_size: f32) -> AnyElement {
+    let rotation = spinner_rotation(delta).to_radians();
+    canvas(
+        |_bounds, _window, _cx| (),
+        move |bounds, (), window, _cx| {
+            let center = bounds.center();
+            // Keep the disc inside the fixed slot and close to the size of the
+            // static quadrant glyph it replaces.
+            let radius = text_size * 0.32;
+            let radii = point(px(radius), px(radius));
+            let at = |angle: f32| {
+                point(
+                    center.x + px(radius * angle.cos()),
+                    center.y + px(radius * angle.sin()),
+                )
+            };
+
+            // The rim stays put, like the outline of the static `◐`.
+            let mut rim = PathBuilder::stroke(px((text_size * 0.08).max(1.0)));
+            rim.move_to(at(0.0));
+            rim.arc_to(radii, px(0.0), false, true, at(std::f32::consts::PI));
+            rim.arc_to(radii, px(0.0), false, true, at(std::f32::consts::TAU));
+            rim.close();
+            if let Ok(rim) = rim.build() {
+                window.paint_path(rim, color);
+            }
+
+            // Start at the bottom and sweep through the left half, so delta 0
+            // matches the static `◐`, then turn with the animation.
+            let start_angle = std::f32::consts::FRAC_PI_2 + rotation;
+            let end_angle = start_angle + std::f32::consts::PI;
+            let mut half = PathBuilder::fill();
+            half.move_to(at(start_angle));
+            half.arc_to(radii, px(0.0), false, true, at(end_angle));
+            half.close();
+            if let Ok(half) = half.build() {
+                window.paint_path(half, color);
+            }
+        },
+    )
+    .absolute()
+    .left_0()
+    .top_0()
+    .size_full()
     .into_any_element()
 }
 
@@ -793,14 +851,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn spinner_frames_cycle_through_the_quadrant_family() {
-        assert_eq!(spinner_glyph(0.0), "◐");
-        assert_eq!(spinner_glyph(0.26), "◓");
-        assert_eq!(spinner_glyph(0.51), "◑");
-        assert_eq!(spinner_glyph(0.76), "◒");
-        // A full turn wraps to the first frame instead of falling off the end.
-        assert_eq!(spinner_glyph(1.0), "◐");
-        assert_eq!(spinner_glyph(f32::NAN), "◐");
+    fn spinner_rotation_is_continuous_and_wraps() {
+        assert_eq!(spinner_rotation(0.0), 0.0);
+        assert!((spinner_rotation(0.25) - 90.0).abs() < f32::EPSILON);
+        assert!((spinner_rotation(0.5) - 180.0).abs() < f32::EPSILON);
+        assert!((spinner_rotation(0.75) - 270.0).abs() < f32::EPSILON);
+        // Small time steps produce small angle steps: no four-bucket jumps.
+        assert!((spinner_rotation(0.01) - spinner_rotation(0.0) - 3.6).abs() < 0.001);
+        // A full turn wraps to the start instead of falling off the end.
+        assert_eq!(spinner_rotation(1.0), 0.0);
+        assert_eq!(spinner_rotation(f32::NAN), 0.0);
+        // A repeating animation must never receive a zero duration.
+        assert!(!SPINNER_DURATION.is_zero());
     }
 
     #[test]
