@@ -25,17 +25,22 @@ use crate::actions::{
 use crate::agent::{AgentModelSelection, AgentProviderCatalog};
 use crate::components;
 use crate::detail;
-use crate::layout::{clamp_session_panel_width, container_query, session_panel_docked, LayoutMode};
+use crate::layout::{clamp_session_panel_width, container_query, LayoutMode};
 use crate::resize::{ResizeDrag, ResizePreview, ResizeStart};
 use crate::routes::Route;
 use crate::session_menu::{SessionMenuGroup, SessionMenuRow, SessionMenuState};
 use crate::state::ClientState;
 use crate::text_element::state_text_element;
 use crate::text_input::TextTarget;
-use crate::theme::{Theme, RESIZE_HANDLE, SESSION_PANEL_WIDTH, SIDEBAR_WIDTH};
+use crate::theme::{Theme, RESIZE_HANDLE, SESSION_PANEL_MIN_WIDTH, SESSION_PANEL_WIDTH};
 use crate::views::conversation::{
     ConversationPanel, SESSION_SELECT_MAX_HEIGHT, SESSION_SELECT_WIDTH,
 };
+use crate::workspace::{DockSide, PanelSizing, Size, WorkspaceGeometry};
+
+fn workspace_size(window: &Window) -> Size {
+    window.viewport_size().into()
+}
 
 /// The Agent surface view.
 pub struct AgentView {
@@ -62,7 +67,14 @@ impl AgentView {
     pub fn new(state: Entity<ClientState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let conversation = cx.new(|cx| ConversationPanel::new(state.clone(), cx));
         cx.observe(&state, |_this, _state, cx| cx.notify()).detach();
-        let docked = session_panel_docked(f32::from(window.viewport_size().width));
+        let docked = WorkspaceGeometry::new(workspace_size(window))
+            .with_left(PanelSizing::new(
+                SESSION_PANEL_WIDTH,
+                SESSION_PANEL_MIN_WIDTH,
+                f32::MAX,
+            ))
+            .dock_or_drawer(DockSide::Left, SESSION_PANEL_WIDTH)
+            .is_docked();
         state.update(cx, |state, _cx| {
             state.set_agent_sessions_panel_open(docked);
         });
@@ -854,10 +866,12 @@ impl AgentView {
                         return;
                     };
                     let pointer_x = f32::from(event.event.position.x);
-                    let available_width = f32::from(window.viewport_size().width) - SIDEBAR_WIDTH;
+                    let content_width = WorkspaceGeometry::new(workspace_size(window))
+                        .content_rect()
+                        .width;
                     let width = clamp_session_panel_width(
                         start.requested_width_left_docked(pointer_x),
-                        available_width,
+                        content_width,
                     );
                     if width != this.panel_width {
                         this.panel_width = width;
@@ -1451,18 +1465,26 @@ impl Render for AgentView {
             repo.as_deref()
         };
 
-        let docked = session_panel_docked(f32::from(window.viewport_size().width));
-        let available_width = f32::from(window.viewport_size().width) - SIDEBAR_WIDTH;
-        self.panel_width = clamp_session_panel_width(self.panel_width, available_width);
+        let geometry = WorkspaceGeometry::new(workspace_size(window));
+        let content_width = geometry.content_rect().width;
+        self.panel_width = clamp_session_panel_width(self.panel_width, content_width);
+        let docked_geometry = geometry.with_left(PanelSizing::new(
+            self.panel_width,
+            SESSION_PANEL_MIN_WIDTH,
+            f32::MAX,
+        ));
+        let docked = docked_geometry
+            .dock_or_drawer(DockSide::Left, self.panel_width)
+            .is_docked();
         // The conversation column needs a definite width. Left to `flex_1` in
         // the shell's flexible content region, Taffy can measure the composer's
         // inner row with an indefinite inline size; the field's `flex_1` base
         // is zero, so the shared `TextElement` collapses to 0 px wide and the
         // otherwise editable input paints nothing.
         let main_width = if menu_open && docked {
-            (available_width - self.panel_width).max(0.0)
+            docked_geometry.content_rect().width
         } else {
-            available_width.max(0.0)
+            content_width
         };
         let panel = menu_open.then(|| {
             self.session_panel(

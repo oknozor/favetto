@@ -34,6 +34,7 @@ use crate::text_element::state_text_element;
 use crate::text_input::TextTarget;
 use crate::theme::{Theme, RESIZE_HANDLE};
 use crate::views::markdown::{self as markdown_view, Tone};
+use crate::workspace::WorkspaceGeometry;
 
 /// One parsed Catalog source, keyed by definition name and content revision.
 ///
@@ -792,10 +793,12 @@ impl CatalogView {
                         return;
                     };
                     let pointer_x = f32::from(event.event.position.x);
-                    let viewport_width = f32::from(window.viewport_size().width);
+                    let content_width = WorkspaceGeometry::new(window.viewport_size().into())
+                        .content_rect()
+                        .width;
                     let next = this
                         .preview_width
-                        .dragged(start.requested_width(pointer_x), viewport_width);
+                        .dragged_content(start.requested_width(pointer_x), content_width);
                     if next.width() != this.preview_width.width() {
                         cx.notify();
                     }
@@ -1971,8 +1974,10 @@ impl Render for CatalogView {
 
         // Re-fit on every render, like the detail column: the default follows
         // the viewport until the divider is dragged, then only clamps.
-        let viewport_width = f32::from(window.viewport_size().width);
-        self.preview_width = self.preview_width.fit(viewport_width);
+        let content_width = WorkspaceGeometry::new(window.viewport_size().into())
+            .content_rect()
+            .width;
+        self.preview_width = self.preview_width.fit_content(content_width);
 
         let mut root = div()
             .relative()

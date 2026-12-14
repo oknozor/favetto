@@ -47,6 +47,28 @@ pub const SESSION_PANEL_MIN_WIDTH: f32 = 240.0;
 /// Width the conversation keeps before the session panel becomes a drawer.
 pub const CONVERSATION_MIN_WIDTH: f32 = 420.0;
 
+/// Default width of the left-docked Files panel.
+#[allow(dead_code)] // Consumed by the Files/terminal slices.
+pub const FILES_PANEL_WIDTH: f32 = 280.0;
+
+/// Narrowest usable Files panel.
+#[allow(dead_code)] // Consumed by the Files/terminal slices.
+pub const FILES_PANEL_MIN_WIDTH: f32 = 240.0;
+
+/// Default height of the bottom-docked terminal panel.
+#[allow(dead_code)] // Consumed by the Files/terminal slices.
+pub const TERMINAL_PANEL_HEIGHT: f32 = 280.0;
+
+/// Narrowest usable terminal panel.
+#[allow(dead_code)] // Consumed by the Files/terminal slices.
+pub const TERMINAL_PANEL_MIN_HEIGHT: f32 = 120.0;
+
+/// Smallest working area a dock must leave beside or above it.
+pub const WORKING_AREA_MIN_WIDTH: f32 = 420.0;
+
+/// Smallest working height a bottom dock must leave for the route.
+pub const WORKING_AREA_MIN_HEIGHT: f32 = 160.0;
+
 /// Below this viewport width the detail region becomes a pushed page instead
 /// of a third column (docs §1, "Responsive layout").
 pub const NARROW_BREAKPOINT: f32 = 1120.0;

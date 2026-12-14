@@ -42,6 +42,10 @@ mod theme;
 mod transport;
 mod views;
 mod workflow;
+// The shared foundation exposes the complete dock contract before the Files,
+// terminal and Changes slices consume it; unused variants are intentional.
+#[allow(dead_code)]
+mod workspace;
 
 use gpui::{px, size, App, AppContext as _, Application, Bounds, WindowBounds, WindowOptions};
 
