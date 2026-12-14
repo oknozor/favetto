@@ -80,6 +80,9 @@ A `Request` carries `id`, `method`, and `params`; the matching `Response` carrie
 | `repos.remove` | Remove a known repository by name. |
 | `repos.activate` | Set (or clear) the daemon-wide active repository. |
 | `repos.refresh` | Re-scan the base directory and reconcile the repository registry. |
+| `repos.diff_targets` | List local branches, remote-tracking branches, tags and worktrees that a repo-scoped diff can compare, with short SHAs and availability. Read-only. |
+| `repos.diff` | Compare two discovered ref or worktree targets directly (two-dot) and return bounded file summaries, aggregate additions/deletions and an opaque revision. A worktree reflects HEAD plus staged, unstaged and untracked non-ignored files. |
+| `repos.diff_file` | Return unified hunks for one path in a diff revision, re-resolving the targets and rejecting stale revisions or paths outside the revision. |
 | `files.list` | List the mentionable files in a session's frozen checkout. Discovery runs on the daemon against the session's persisted cwd and returns a bounded snapshot the client filters locally. |
 | `skills.list` | List the agent skills discoverable from a session's checkout and the daemon host's global skill directories, with frontmatter name/description and source scope. Duplicate ids resolve by source precedence. |
 | `mcp.list` | List registered MCP server definitions. Secret values are never returned; each entry reports only its source and `has_value`. |
@@ -1243,6 +1246,84 @@ object
 |-------|------|---------|----------|-------------|
 | `repos` | RepoInfo[] | — | yes |  |
 | `active` | string (optional) | null | no |  |
+
+### `repos.diff_targets`
+
+List local branches, remote-tracking branches, tags and worktrees that a repo-scoped diff can compare, with short SHAs and availability. Read-only.
+
+**Request**
+
+| Field | Type | Default | Required | Description |
+|-------|------|---------|----------|-------------|
+| `repo` | string (optional) | null | no |  |
+
+**Response**
+
+| Field | Type | Default | Required | Description |
+|-------|------|---------|----------|-------------|
+| `repo` | string | — | yes |  |
+| `path` | string | — | yes | The daemon-host checkout root, for display only. |
+| `available` | boolean | — | yes | Whether the checkout can be read as a git working tree. |
+| `reason` | string (optional) | — | no | Why the checkout is unavailable, for display. |
+| `head` | string (optional) | — | no | The main worktree's short HEAD, when it has a commit. |
+| `branch` | string (optional) | — | no | The main worktree's branch short name, when HEAD is attached. |
+| `targets` | DiffTarget[] | `[]` | no | Worktrees, local branches, remote-tracking branches and tags, in that deterministic order. |
+
+### `repos.diff`
+
+Compare two discovered ref or worktree targets directly (two-dot) and return bounded file summaries, aggregate additions/deletions and an opaque revision. A worktree reflects HEAD plus staged, unstaged and untracked non-ignored files.
+
+**Request**
+
+| Field | Type | Default | Required | Description |
+|-------|------|---------|----------|-------------|
+| `repo` | string (optional) | null | no |  |
+| `base` | DiffTargetId | — | yes |  |
+| `compare` | DiffTargetId | — | yes |  |
+| `context_lines` | integer (optional) | null | no | Unified context lines, clamped to `0..=20`; defaults to 3. |
+
+**Response**
+
+| Field | Type | Default | Required | Description |
+|-------|------|---------|----------|-------------|
+| `repo` | string | — | yes |  |
+| `available` | boolean | — | yes | Whether both endpoints resolved and the diff was computed. |
+| `reason` | string (optional) | — | no | Why the diff is unavailable, or why an endpoint was rejected. |
+| `revision` | string | `` | no | An opaque token that `repos.diff_file` verifies before returning hunks. |
+| `base` | DiffTarget (optional) | — | no | The resolved base endpoint. |
+| `compare` | DiffTarget (optional) | — | no | The resolved compare endpoint. |
+| `files` | DiffFileSummary[] | `[]` | no | Bounded file summaries, sorted by git's path order. |
+| `additions` | integer | `0` | no |  |
+| `deletions` | integer | `0` | no |  |
+| `truncated` | boolean | `false` | no | The file list exceeded the 500-file bound. |
+
+### `repos.diff_file`
+
+Return unified hunks for one path in a diff revision, re-resolving the targets and rejecting stale revisions or paths outside the revision.
+
+**Request**
+
+| Field | Type | Default | Required | Description |
+|-------|------|---------|----------|-------------|
+| `repo` | string (optional) | null | no |  |
+| `revision` | string | — | yes | The opaque revision returned by `repos.diff`. |
+| `path` | string | — | yes | A repo-relative path that must exactly match a summary in `revision`. |
+| `context_lines` | integer (optional) | null | no | Unified context lines, clamped to `0..=20`. |
+
+**Response**
+
+| Field | Type | Default | Required | Description |
+|-------|------|---------|----------|-------------|
+| `repo` | string | — | yes |  |
+| `revision` | string | — | yes | The revision the client asked for (or the current one when stale). |
+| `path` | string | — | yes | The requested repo-relative path. |
+| `available` | boolean | — | yes | Whether the revision still matches the targets and the path exists. |
+| `stale` | boolean | `false` | no | The endpoints or worktree state moved since `revision`. |
+| `reason` | string (optional) | — | no | Why the file is unavailable or stale, for display. |
+| `file` | DiffFileSummary (optional) | — | no | The file summary from the verified revision. |
+| `hunks` | DiffHunk[] | `[]` | no |  |
+| `crlf` | boolean | `false` | no | At least one hunk line used CRLF endings. |
+| `truncated` | boolean | `false` | no | The hunks hit the per-file byte or line bound. |
 
 ### `files.list`
 

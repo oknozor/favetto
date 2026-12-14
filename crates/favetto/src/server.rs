@@ -1514,6 +1514,30 @@ async fn dispatch_method(state: &Arc<State>, req: &Request) -> Result<serde_json
             Err(e) => Err(RpcError::Internal(e.to_string())),
         },
 
+        method::REPOS_DIFF_TARGETS => {
+            let p: ReposDiffTargetsParams = parse_params(&req.method, &req.params)?;
+            let repo = crate::repo_read::read_repo(state, p.repo.as_deref())?;
+            crate::git_diff::targets_async(repo)
+                .await
+                .and_then(to_value)
+        }
+
+        method::REPOS_DIFF => {
+            let p: ReposDiffParams = parse_params(&req.method, &req.params)?;
+            let repo = crate::repo_read::read_repo(state, p.repo.as_deref())?;
+            crate::git_diff::diff_async(repo, p)
+                .await
+                .and_then(to_value)
+        }
+
+        method::REPOS_DIFF_FILE => {
+            let p: ReposDiffFileParams = parse_params(&req.method, &req.params)?;
+            let repo = crate::repo_read::read_repo(state, p.repo.as_deref())?;
+            crate::git_diff::diff_file_async(repo, p)
+                .await
+                .and_then(to_value)
+        }
+
         method::FILES_LIST => {
             let p: FilesListParams = parse_params(&req.method, &req.params)?;
             let snapshot = session_context(state, &p.session_id).await?;
