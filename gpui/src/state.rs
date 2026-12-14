@@ -4520,9 +4520,14 @@ impl ClientState {
         self.active_route
     }
 
-    /// Switch surfaces. Changing routes always leaves a pushed detail page, so
-    /// the sidebar never navigates "back" into a stale detail.
+    /// Switch surfaces. Changing routes always leaves a pushed detail page and
+    /// dismisses the read-only file viewer, invalidating any in-flight read, so
+    /// navigating from the sidebar/palette/keyboard never leaves the viewer
+    /// hiding the destination or holding the keyboard.
     pub fn navigate(&mut self, route: Route) {
+        // The viewer replaces the route surface; route changes always close it
+        // (including navigating to the route that was already active).
+        self.file_view.close();
         if self.active_route == Route::Inbox && route != Route::Inbox {
             // Leave search mode but keep the query, filter and lens for the
             // session (docs §2, Working Memory).
@@ -8121,6 +8126,50 @@ mod tests {
             cx.update(|cx| cx.read_from_clipboard().and_then(|item| item.text())),
             Some("gpui/src/repos.rs".to_string())
         );
+    }
+
+    #[test]
+    fn navigation_closes_the_file_viewer_and_drops_late_replies() {
+        let mut state = ClientState::test_instance();
+        let result = |path: &str, content: &str| favetto_wire::rpc::ReposReadFileResult {
+            repo: "favetto".to_string(),
+            path: path.to_string(),
+            available: true,
+            status: favetto_wire::rpc::RepoFileStatus::Ok,
+            reason: None,
+            content: content.to_string(),
+            truncated: false,
+            bytes: content.len() as u64,
+        };
+
+        // Re-selecting the active route still closes the viewer.
+        let request = state.file_view.begin_open("favetto", "src/lib.rs");
+        assert!(state.file_viewer_open());
+        state.navigate(Route::Inbox);
+        assert!(!state.file_viewer_open());
+        assert!(state.file_view().request().is_none());
+        assert!(matches!(
+            state
+                .file_view
+                .accept(&request, result("src/lib.rs", "fn main() {}\n")),
+            AcceptOutcome::Rejected
+        ));
+        assert!(!state.file_viewer_open());
+
+        // Navigating to another route closes the viewer and invalidates its
+        // in-flight read so a late reply cannot reopen or paint it.
+        let request = state.file_view.begin_open("favetto", "README.md");
+        state.navigate(Route::Changes);
+        assert_eq!(state.active_route(), Route::Changes);
+        assert!(!state.file_viewer_open());
+        assert!(state.file_view().request().is_none());
+        assert!(matches!(
+            state
+                .file_view
+                .accept(&request, result("README.md", "# favetto\n")),
+            AcceptOutcome::Rejected
+        ));
+        assert!(!state.file_viewer_open());
     }
 
     fn catalog_agent(name: &str, default: bool) -> favetto_wire::model::AgentCatalogEntry {

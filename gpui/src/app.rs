@@ -369,6 +369,10 @@ impl RootView {
             state.navigate(route);
             cx.notify();
         });
+        // `ClientState::navigate` closes the viewer; clear the shell's
+        // open/closed bookkeeping so render does not restore focus to the
+        // Files tree and override navigation's root focus.
+        self.file_viewer_was_open = false;
         self.palette.close();
         self.shortcuts_open = false;
         cx.notify();
@@ -1289,10 +1293,7 @@ impl RootView {
         window.focus(&self.root_focus);
         match kind {
             CommandKind::Navigate(route) => {
-                self.state.update(cx, |state, cx| {
-                    state.navigate(route);
-                    cx.notify();
-                });
+                self.navigate(route, cx);
             }
             CommandKind::Reconnect => {
                 self.state.update(cx, |state, cx| {
@@ -1438,6 +1439,7 @@ impl RootView {
         let settings_button = components::with_focus(
             div()
                 .id("open-settings")
+                .debug_selector(|| "open-settings".to_string())
                 .h(px(32.0))
                 .px(px(theme.spacing.s2))
                 .flex()
@@ -1555,6 +1557,7 @@ impl RootView {
         components::with_focus(
             div()
                 .id(("nav", route.index()))
+                .debug_selector(move || format!("nav-{}", route.label().to_lowercase()))
                 .flex()
                 .items_center()
                 .gap(px(theme.spacing.s2))
@@ -5462,5 +5465,181 @@ mod tests {
             ""
         );
         assert!(cx.update(|_window, cx| state.read(cx).files_panel_open()));
+    }
+
+    fn open_file_viewer_in_shell(state: &Entity<ClientState>, cx: &mut VisualTestContext) {
+        state.update(cx, |state, cx| {
+            state.apply_file_result_for_test(
+                "favetto",
+                "README.md",
+                favetto_wire::rpc::ReposReadFileResult {
+                    repo: "favetto".to_string(),
+                    path: "README.md".to_string(),
+                    available: true,
+                    status: favetto_wire::rpc::RepoFileStatus::Ok,
+                    reason: None,
+                    content: "# favetto\n".to_string(),
+                    truncated: false,
+                    bytes: 10,
+                },
+                true,
+            );
+            cx.notify();
+        });
+        cx.run_until_parked();
+    }
+
+    fn nav_selector(route: Route) -> &'static str {
+        match route {
+            Route::Inbox => "nav-inbox",
+            Route::Changes => "nav-changes",
+            Route::Agent => "nav-agent",
+            Route::Catalog => "nav-catalog",
+            Route::Workflows => "nav-workflows",
+            Route::Schedules => "nav-schedules",
+            Route::Settings => "nav-settings",
+        }
+    }
+
+    fn route_surface_selector(route: Route) -> &'static str {
+        match route {
+            Route::Inbox => "inbox-header",
+            Route::Changes => "diff-surface",
+            Route::Agent => "agent-header",
+            Route::Catalog => "catalog-header",
+            Route::Workflows => "workflows-header",
+            Route::Schedules => "schedules-header",
+            Route::Settings => "settings-header",
+        }
+    }
+
+    #[gpui::test]
+    fn sidebar_navigation_closes_the_file_viewer_for_every_route(cx: &mut TestAppContext) {
+        let state = workspace_state(cx, Route::Inbox);
+        let (window, mut cx) = open_shell(cx, state.clone(), 1440.0, 900.0);
+
+        for route in Route::ALL {
+            open_file_viewer_in_shell(&state, &mut cx);
+            assert!(
+                cx.debug_bounds("file-viewer-surface").is_some(),
+                "viewer should be open before navigating to {}",
+                route.label()
+            );
+
+            let bounds = cx
+                .debug_bounds(nav_selector(route))
+                .unwrap_or_else(|| panic!("{} nav entry is laid out", route.label()));
+            cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+            cx.run_until_parked();
+            cx.refresh().expect("refresh the test window");
+            cx.run_until_parked();
+
+            assert_eq!(
+                cx.update(|_window, cx| state.read(cx).active_route()),
+                route
+            );
+            assert!(
+                !cx.update(|_window, cx| state.read(cx).file_viewer_open()),
+                "navigating to {} closes the viewer",
+                route.label()
+            );
+            assert!(
+                cx.debug_bounds(route_surface_selector(route)).is_some(),
+                "{} renders instead of the viewer",
+                route.label()
+            );
+            assert!(
+                window
+                    .update(&mut cx, |root, window, _cx| root
+                        .root_focus
+                        .is_focused(window))
+                    .expect("root view"),
+                "sidebar navigation focuses the shell root, not the Files tree"
+            );
+        }
+    }
+
+    #[gpui::test]
+    fn palette_top_bar_and_keyboard_navigation_close_the_file_viewer(cx: &mut TestAppContext) {
+        let state = workspace_state(cx, Route::Inbox);
+        let (window, mut cx) = open_shell(cx, state.clone(), 1440.0, 900.0);
+
+        open_file_viewer_in_shell(&state, &mut cx);
+        window
+            .update(&mut cx, |root, window, cx| {
+                root.activate_command("nav-catalog", window, cx);
+            })
+            .expect("root view");
+        cx.run_until_parked();
+        cx.refresh().expect("refresh the test window");
+        cx.run_until_parked();
+        assert_eq!(
+            cx.update(|_window, cx| state.read(cx).active_route()),
+            Route::Catalog
+        );
+        assert!(!cx.update(|_window, cx| state.read(cx).file_viewer_open()));
+        assert!(cx.debug_bounds("catalog-header").is_some());
+
+        open_file_viewer_in_shell(&state, &mut cx);
+        let settings = cx
+            .debug_bounds("open-settings")
+            .expect("top-bar Settings is laid out");
+        cx.simulate_click(settings.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        cx.refresh().expect("refresh the test window");
+        cx.run_until_parked();
+        assert_eq!(
+            cx.update(|_window, cx| state.read(cx).active_route()),
+            Route::Settings
+        );
+        assert!(!cx.update(|_window, cx| state.read(cx).file_viewer_open()));
+        assert!(cx.debug_bounds("settings-header").is_some());
+        assert!(window
+            .update(&mut cx, |root, window, _cx| root
+                .root_focus
+                .is_focused(window))
+            .expect("root view"));
+
+        open_file_viewer_in_shell(&state, &mut cx);
+        cx.simulate_keystrokes("g d");
+        cx.run_until_parked();
+        cx.refresh().expect("refresh the test window");
+        cx.run_until_parked();
+        assert_eq!(
+            cx.update(|_window, cx| state.read(cx).active_route()),
+            Route::Changes
+        );
+        assert!(!cx.update(|_window, cx| state.read(cx).file_viewer_open()));
+        assert!(cx.debug_bounds("diff-surface").is_some());
+        assert!(window
+            .update(&mut cx, |root, window, _cx| root
+                .root_focus
+                .is_focused(window))
+            .expect("root view"));
+    }
+
+    #[gpui::test]
+    fn close_and_escape_keep_file_viewer_focus_restoration(cx: &mut TestAppContext) {
+        let state = workspace_state(cx, Route::Inbox);
+        let (window, mut cx) = open_shell(cx, state.clone(), 1440.0, 900.0);
+        let files_focused = |cx: &mut VisualTestContext| {
+            window
+                .update(cx, |root, window, cx| {
+                    root.files.read(cx).tree_focused(window, cx)
+                })
+                .expect("root view")
+        };
+
+        open_file_viewer_in_shell(&state, &mut cx);
+        cx.dispatch_action(FileViewerClose);
+        cx.run_until_parked();
+        assert!(!cx.update(|_window, cx| state.read(cx).file_viewer_open()));
+        assert!(files_focused(&mut cx));
+
+        open_file_viewer_in_shell(&state, &mut cx);
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(!cx.update(|_window, cx| state.read(cx).file_viewer_open()));
+        assert!(files_focused(&mut cx));
     }
 }

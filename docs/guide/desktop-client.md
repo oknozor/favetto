@@ -362,8 +362,10 @@ collapsed.
 Keys: `↑`/`↓`, `Home`/`End` and `PgUp`/`PgDn` move the row; `→` expands a
 directory or enters its first child; `←` collapses it or returns to its parent;
 `⌘→`/`⌘←` expand or collapse every directory; `Enter`/`Space` toggles a
-directory or opens a file in the read-only viewer; `c` copies the highlighted
-repo-relative path with the standard **Copied to clipboard.** toast; `r`
+directory or opens a file in the read-only viewer (navigating to any route
+closes the viewer and focuses the destination shell); `c` copies the
+highlighted repo-relative path with the standard **Copied to clipboard.**
+toast; `r`
 refreshes; `/` focuses the inline path filter, and `Esc` clears a non-empty
 filter before dismissing only a drawer. Clicks select a row, click a directory
 to toggle it, and double-click a file to open it. The filter is a
