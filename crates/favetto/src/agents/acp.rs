@@ -316,14 +316,23 @@ fn filter_mcp_servers(
 
 /// Internal messages from the ACP runtime to the manager's state task.
 ///
-/// Only [`AcpEvent::State`] is wire-visible. The marker keeps readiness ordered
-/// behind replay: the runtime waits for the state task to fold every replayed
-/// update into the feed (and event sequence) before reporting the load complete.
+/// Only [`AcpEvent::State`] is wire-visible. The markers keep readiness ordered
+/// behind replay and setup: the runtime waits for the state task to fold every
+/// replayed update into the feed (and event sequence) before reporting the load
+/// complete, and waits for the ready marker to settle the live activity before
+/// entering the prompt loop.
 #[derive(Debug)]
 pub(crate) enum AcpEvent {
     State(AgentStateEvent),
     /// Replay is fully emitted; acknowledge once it is in the feed.
     ReplayApplied(oneshot::Sender<()>),
+    /// Session setup finished and the runtime is waiting for its first prompt.
+    ///
+    /// This is a live-state marker, not a turn event: the manager settles the
+    /// activity to `Idle` without appending a fake turn boundary to the feed.
+    /// It is acknowledged so a load does not report readiness before the
+    /// snapshot is idle.
+    Ready(oneshot::Sender<()>),
     /// The runtime has stopped. The manager publishes the terminal `Exited`
     /// live state and exit event exactly once from this marker.
     Exited {
@@ -1748,6 +1757,14 @@ pub(crate) fn spawn(
                             lifecycle.error = None;
                         }
                     }
+                    // The runtime is about to wait for its first prompt. A
+                    // successful setup leaves an interactive session alive but
+                    // idle, not `Starting`, and a load must not report
+                    // readiness before that state is visible. Acknowledge the
+                    // marker so both paths return an idle snapshot.
+                    let (ready_tx, ready_rx) = oneshot::channel();
+                    let _ = events_tx.send(AcpEvent::Ready(ready_tx));
+                    let _ = ready_rx.await;
                     // A load is only reported as restored after the replay is
                     // applied and the record is ready.
                     if let Some(tx) = &load_tx {

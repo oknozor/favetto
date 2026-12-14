@@ -888,7 +888,11 @@ impl Conversation {
             tone: ActivityTone::Active,
         };
         match self.activity.as_ref() {
-            Some(AgentActivity::Starting) => return Some(active("Starting…".to_string())),
+            // An attached session that has finished setup is idle even if the
+            // roster still reports the pre-setup `Starting` value. The panel's
+            // own start/load state owns the genuine setup window, so a pinned,
+            // endlessly spinning "Starting…" row here is never truthful.
+            Some(AgentActivity::Starting) => return None,
             Some(AgentActivity::Thinking) => {
                 // The feed's animated `◐ Thinking` header is the single
                 // indicator while reasoning streams. Keep the pinned line for
@@ -2427,7 +2431,7 @@ mod tests {
     fn every_activity_variant_maps_to_a_label_or_none() {
         let mut conversation = Conversation::for_session("ses_a");
         let cases = [
-            (AgentActivity::Starting, Some("Starting…")),
+            (AgentActivity::Starting, None),
             (AgentActivity::Thinking, Some("Thinking")),
             (AgentActivity::Responding, Some("Responding")),
             (
@@ -2460,6 +2464,23 @@ mod tests {
                 expected.map(str::to_string)
             );
         }
+    }
+
+    #[test]
+    fn a_promptless_started_session_shows_no_activity_and_keeps_the_composer() {
+        let mut conversation = Conversation::for_session("ses_a");
+        let mut live = session("ses_a", None);
+        live.activity = Some(AgentActivity::Starting);
+        conversation.sync_activity(&[live]);
+
+        assert!(
+            conversation.activity_indicator().is_none(),
+            "a session waiting for its first prompt is idle, not starting"
+        );
+        assert!(
+            conversation.prompt_enabled(true),
+            "the composer must stay enabled for the first prompt"
+        );
     }
 
     #[test]

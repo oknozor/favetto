@@ -50,6 +50,7 @@ impl Daemon {
         std::fs::create_dir_all(&tasks_dir).unwrap();
 
         let transcript = root.join("acp-transcript.jsonl");
+        let gate = root.join("gate");
         let agent = env!("CARGO_BIN_EXE_fake-acp-agent");
         let config_path = root.join("config.toml");
         std::fs::write(
@@ -61,7 +62,10 @@ impl Daemon {
                  [agents.perm]\ncommand = {agent:?}\nargs = []\n\
                  [agents.perm.env]\n\
                  FAKE_ACP_PERMISSION = \"1\"\n\
-                 FAKE_ACP_TRANSCRIPT = {transcript:?}\n"
+                 FAKE_ACP_TRANSCRIPT = {transcript:?}\n\n\
+                 [agents.gated]\ncommand = {agent:?}\nargs = []\n\
+                 [agents.gated.env]\n\
+                 FAKE_ACP_GATE_DIR = {gate:?}\n"
             ),
         )
         .unwrap();
@@ -196,6 +200,23 @@ async fn wait_transcript(daemon: &Daemon, pred: impl Fn(&Value) -> bool) -> Vec<
             tokio::time::Instant::now() < deadline,
             "no transcript message matched\n--- transcript ---\n{:?}\n--- daemon log ---\n{}",
             daemon.transcript(),
+            daemon.log()
+        );
+        tokio::time::sleep(POLL).await;
+    }
+}
+
+/// Poll until the fake agent has created `path`.
+async fn wait_for_file(path: &Path, daemon: &Daemon) {
+    let deadline = tokio::time::Instant::now() + SETTLE_TIMEOUT;
+    loop {
+        if path.exists() {
+            return;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "{} was never created\n--- daemon log ---\n{}",
+            path.display(),
             daemon.log()
         );
         tokio::time::sleep(POLL).await;
@@ -360,6 +381,66 @@ async fn client_handshake_and_prompt_wire_contract() {
             "client called an unadvertised agent→client surface: {message:?}"
         );
     }
+}
+
+#[tokio::test]
+async fn a_promptless_session_settles_to_idle_before_its_first_turn() {
+    let daemon = Daemon::spawn();
+    wait_for_socket(&daemon.socket, &daemon).await;
+    let client = Client::connect(Transport::Unix(daemon.socket.clone()))
+        .await
+        .expect("connect to the daemon");
+    let cwd = daemon.root.to_string_lossy().into_owned();
+
+    let started = call(
+        &client,
+        method::AGENTS_START,
+        json!({ "agent": "gated", "cwd": cwd }),
+    )
+    .await;
+    let local_id = started["session"]["id"]
+        .as_str()
+        .expect("local id")
+        .to_string();
+
+    // Setup finished but no prompt has been sent. An interactive session stays
+    // alive between turns, so its activity is idle — never a pinned `Starting`.
+    let ready = wait_session(&client, &daemon, &local_id, |session| {
+        session["running"] == json!(true)
+            && session["session_id"].is_string()
+            && session["activity"]["kind"] == "idle"
+    })
+    .await;
+    assert!(ready["awaiting_input"].is_null());
+
+    // The first prompt starts a real turn: the gated fake agent holds it open
+    // while the roster must report `Thinking`.
+    let prompt = {
+        let client = client.clone();
+        let local_id = local_id.clone();
+        tokio::spawn(async move {
+            client
+                .request(
+                    method::AGENTS_PROMPT,
+                    json!({ "session_id": local_id, "prompt": "first" }),
+                )
+                .await
+        })
+    };
+    wait_for_file(&daemon.root.join("gate/agent-ready"), &daemon).await;
+    wait_session(&client, &daemon, &local_id, |session| {
+        session["activity"]["kind"] == "thinking"
+    })
+    .await;
+
+    // Releasing the turn settles the session back to idle.
+    std::fs::write(daemon.root.join("gate/agent-release"), b"").unwrap();
+    let response = prompt.await.expect("prompt task").expect("prompt rpc");
+    assert!(response.error.is_none(), "{:?}", response.error);
+    wait_session(&client, &daemon, &local_id, |session| {
+        session["awaiting_input"].is_null() && session["activity"]["kind"] == "idle"
+    })
+    .await;
 }
 
 #[tokio::test]

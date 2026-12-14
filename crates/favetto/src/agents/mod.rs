@@ -1776,6 +1776,23 @@ fn spawn_state_task(
                     let _ = applied.send(());
                     continue;
                 }
+                acp::AcpEvent::Ready(ready) => {
+                    // Setup is over and no turn is in flight: the attached
+                    // session is alive but waiting for its first prompt, which
+                    // is `Idle`, not `Starting`. This is a live-state marker,
+                    // not a turn boundary, so it never enters the durable feed.
+                    {
+                        let mut live = session.live.lock();
+                        live.activity = Some(AgentActivity::Idle);
+                    }
+                    let live = session.live.lock().clone();
+                    let _ = tx.send(AgentEvent::State {
+                        session_id: session.id.clone(),
+                        live: Box::new(live),
+                    });
+                    let _ = ready.send(());
+                    continue;
+                }
                 acp::AcpEvent::Exited { code } => {
                     publish_session_exit(&session, &tx, code);
                     return;

@@ -767,6 +767,23 @@ mod tests {
     }
 
     #[test]
+    fn adopting_a_promptless_session_leaves_the_composer_ready() {
+        let mut agent = StandaloneAgent::default();
+        agent.adopt(attached("new"));
+        let mut live = info("new", true);
+        live.activity = Some(AgentActivity::Starting);
+        agent.conversation.sync_activity(&[live]);
+
+        assert!(
+            agent.conversation.activity_indicator().is_none(),
+            "a newly adopted session waiting for its first prompt is idle"
+        );
+        assert!(agent
+            .conversation
+            .prompt_enabled(agent.session_id.is_some()));
+    }
+
+    #[test]
     fn a_standalone_conversation_ignores_a_task_backed_sessions_events() {
         let mut agent = StandaloneAgent::default();
         agent.adopt(attached("ses_a"));

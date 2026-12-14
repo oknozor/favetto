@@ -527,6 +527,10 @@ async fn load_replays_history_in_order_before_it_is_ready() {
     std::fs::write(daemon.root.join("replay-gate/load-release"), b"").unwrap();
     let loaded = result(load.await.expect("load task"), method::AGENTS_LOAD);
     assert_eq!(loaded["session"]["load_state"], "ready");
+    assert_eq!(
+        loaded["session"]["activity"]["kind"], "idle",
+        "a restored session waiting for prompts is idle, not starting"
+    );
     assert!(
         loaded["session"].get("load_error").is_none(),
         "a successful load carries no error"
