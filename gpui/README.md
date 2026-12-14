@@ -769,12 +769,14 @@ window creation, which is not network data).
 The shell reads the OS setting through `motion::prefers_reduced_motion()`:
 `FAVETTO_REDUCE_MOTION` first, then `GTK_ENABLE_ANIMATIONS`, then
 `gtk-enable-animations` in the GTK 3/GTK 4 `settings.ini`. Motion is reserved
-for three meanings: a running status glyph spins, an armed Follow dot on a live
-run pulses, and the connection retry ring / Settings "Testing…" spinner turn
-while the client is actually retrying or testing. The 140 ms toast fade is the
-only one-shot transition. Reduced motion renders every final state immediately
-and requests no frames; skeleton rows stay static, terminal glyphs never move,
-and no message is conveyed by motion alone.
+for three meanings: a running status glyph turns continuously (a canvas
+half-disc at display refresh, ~520 ms per revolution), an armed Follow dot on a
+live run pulses, and the connection retry ring / Settings "Testing…" spinner
+turn while the client is actually retrying or testing. The 140 ms toast fade is
+the only one-shot transition. Reduced motion renders every final state
+immediately — including the static `◐` instead of the rotating disc — and
+requests no frames; skeleton rows stay static, terminal glyphs never move, and
+no message is conveyed by motion alone.
 
 #### Performance
 
