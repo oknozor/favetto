@@ -415,13 +415,9 @@ fn path_relevant(path: &Path) -> bool {
 
     // Match the file discovery walk: build output and dependencies are not
     // part of the checkout snapshot.
-    if components
+    !components
         .iter()
         .any(|name| matches!(name.as_str(), "target" | "node_modules"))
-    {
-        return false;
-    }
-    true
 }
 
 /// Reconstruct the repo name from a state helper for tests.
