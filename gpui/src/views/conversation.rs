@@ -1588,26 +1588,29 @@ impl ConversationPanel {
                     OutputSource::Summary
                 )
             });
-        // A successful restore needs no banner: the structured feed (or the raw
-        // transcript fallback) speaks for itself. Only the in-flight and failure
-        // states get chrome.
+        // A successful restore paints its transcript, not a status banner: the
+        // structured feed (or the raw transcript fallback) speaks for itself.
         if let SessionRestore::Restored(restored) = restore {
             return self.restored_transcript(theme, restored, feed_readable, has_summary, cx);
+        }
+        // A task with no associated (or restorable) conversation has nothing to
+        // announce; its normal body and composer use the space instead. Only
+        // the in-flight and failure states get restore chrome.
+        if !restore_banner_visible(restore) {
+            return None;
         }
         let (headline, color) = match restore {
             SessionRestore::Checking => ("Restoring conversation…".to_string(), theme.colors.muted),
             SessionRestore::Attaching { .. } => {
                 ("Restoring conversation…".to_string(), theme.colors.warning)
             }
-            SessionRestore::Restored(_) => unreachable!("handled above"),
-            SessionRestore::Unavailable(_) => (
-                "No agent conversation to restore".to_string(),
-                theme.colors.muted,
-            ),
             SessionRestore::Failed(_) => (
                 "The agent conversation could not be restored".to_string(),
                 theme.colors.danger,
             ),
+            SessionRestore::Restored(_) | SessionRestore::Unavailable(_) => {
+                unreachable!("hidden above")
+            }
         };
         let detail = restore_detail_text(restore);
 
@@ -3953,6 +3956,19 @@ fn show_raw_transcript(has_transcript: bool, feed_readable: bool, has_summary: b
     has_transcript && !feed_readable && !has_summary
 }
 
+/// Whether a restore state paints the banner above the conversation.
+///
+/// A restored session renders its transcript instead, and an unavailable one
+/// has no conversation to talk about, so neither gets chrome. Checking,
+/// attaching and failure stay visible because they explain what the surface is
+/// doing, or why no history appeared.
+fn restore_banner_visible(restore: &SessionRestore) -> bool {
+    matches!(
+        restore,
+        SessionRestore::Checking | SessionRestore::Attaching { .. } | SessionRestore::Failed(_)
+    )
+}
+
 /// The detail line under the restore banner. The session id is an internal
 /// routing key, so this never includes it.
 fn restore_detail_text(restore: &SessionRestore) -> String {
@@ -4111,6 +4127,34 @@ mod tests {
             transcript: String::new(),
         });
         assert!(restore_detail_text(&restored).is_empty());
+    }
+
+    #[test]
+    fn restore_banner_only_covers_in_flight_and_failure_states() {
+        assert!(restore_banner_visible(&SessionRestore::Checking));
+        assert!(restore_banner_visible(&SessionRestore::Attaching {
+            session_id: "ses_internal".to_string(),
+            agent: "opencode".to_string(),
+            live: true,
+        }));
+        assert!(restore_banner_visible(&SessionRestore::Failed(
+            "load failed".to_string()
+        )));
+
+        // A task with no associated session has no conversation to announce.
+        assert!(!restore_banner_visible(&SessionRestore::Unavailable(
+            "No agent conversation is associated with this task.".to_string()
+        )));
+
+        // A successful restore paints the feed/transcript instead of chrome.
+        let restored = SessionRestore::Restored(crate::detail::RestoredSession {
+            session_id: "ses_internal".to_string(),
+            agent: "opencode".to_string(),
+            state: favetto_wire::model::AgentSessionState::Ended,
+            seq: 0,
+            transcript: String::new(),
+        });
+        assert!(!restore_banner_visible(&restored));
     }
 
     #[test]
