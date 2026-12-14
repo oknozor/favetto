@@ -143,7 +143,13 @@ unavailable/missing/permission-denied, stale and error-with-Retry/Copy-error
 states are explicit, and stale replies from an older repo, path or request id
 are dropped. Selection, **Copy file** (only the loaded text, never truncated
 bytes) and **Copy path** use the shared clipboard toast. The surface has no
-editable buffer: paste and editing shortcuts are no-ops.
+editable buffer: paste and editing shortcuts are no-ops. The viewer and the
+Changes diff share the configured editor typography from `[editor]` in
+`gpui.toml` (default `monospace` 13 px, size 8–32 px): line height, gutter,
+horizontal scroll bounds, selection hit-testing and the shaped-row cache follow
+the saved font, and changes apply live to open views. An unavailable face falls
+back to an installed monospace family and a missing or proportional face is
+warned about in Settings.
 
 The **terminal panel** is a local interactive shell in the bottom dock. Press
 `Ctrl+backtick` (or `Ctrl+²` on AZERTY) to show or hide it, or click the
@@ -190,7 +196,8 @@ compare default is the main worktree. The header shows both short SHAs, a
 `dirty` marker for worktrees and `N files, +A -D`. The file list is virtualized
 and filterable (`f`; matching is a case-insensitive path substring), while
 selecting a file loads its unified hunks lazily through the shared read-only
-document view. `[`/`]` move between files, `↑`/`↓` and `PgUp`/`PgDn` scroll,
+document view using the configured editor font. `[`/`]` move between files,
+`↑`/`↓` and `PgUp`/`PgDn` scroll,
 `r` re-lists targets and re-runs the comparison, and `c` copies the selected
 patch. The previous file stays visible while the next one loads, and replies
 from an older repository, revision or request id are dropped. No-active-repo,
@@ -871,16 +878,20 @@ Deviations from the plan are recorded in this file as the chain progresses
   documented 4/8/12/16/24 scale; Compact uses 3/6/9/12/18 everywhere the theme
   tokens are read. Fixed row/control heights stay as designed so targets never
   drop below the accessibility minimum (docs §2, Fitts's Law).
-- **Theme, density, thinking and terminal preferences live in `gpui.toml`.**
-  The file carries optional `theme`, `density` and `thinking` keys beside
-  `endpoint`/`token`, plus a `[terminal]` table with `font_family`, `font_size`,
-  optional `shell` and `args` (also accepted as `shell_args`). `System` follows
-  the OS; Dark and Light override it. Changing an appearance or terminal setting
-  writes the whole settings file, so an edit never drops the connection override
-  (and a token sourced from the shared file is never copied into it). `thinking`
-  only sets the finished default: a streaming reasoning row stays expanded
-  until it completes. Invalid stored terminal values warn and fall back to the
-  defaults on load; the terminal renderer stays usable.
+- **Theme, density, thinking, editor/document and terminal preferences live in
+  `gpui.toml`.** The file carries optional `theme`, `density` and `thinking` keys
+  beside `endpoint`/`token`, plus a `[terminal]` table with `font_family`,
+  `font_size`, optional `shell` and `args` (also accepted as `shell_args`) and
+  an `[editor]` table (also accepted as `[document]`) with the `font_family`
+  and `font_size` shared by the file viewer and Changes diff. `System` follows
+  the OS; Dark and Light override it. Changing an appearance, editor or terminal
+  setting writes the whole settings file, so an edit never drops the connection
+  override (and a token sourced from the shared file is never copied into it).
+  `thinking` only sets the finished default: a streaming reasoning row stays
+  expanded until it completes. Editor font changes invalidate the shaped-row
+  cache and apply live to open document/diff views without restarting.
+  Invalid stored editor or terminal values warn and fall back to the defaults
+  on load; both renderers stay usable.
 - **The daemon version is not reported.** `system.ping` carries `pong` and
   `cwd` only; there is no `system.version`/info method in the wire API. The
   About card therefore shows the client version, the daemon cwd and endpoint,

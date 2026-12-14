@@ -70,6 +70,15 @@ font_size = 13
 # the platform default.
 # shell = "/bin/zsh"
 # args = ["-l"]
+
+[editor]
+# Optional monospace family shared by the read-only file viewer and the
+# Changes diff (default "monospace"); unavailable faces fall back to the first
+# installed monospace family.
+font_family = "monospace"
+# Optional size in px, 8–32 (default 13). Line height, gutter width and scroll
+# metrics follow it.
+font_size = 13
 ```
 
 Endpoint input is normalized: trailing slashes, a pasted `/rpc` or `/events`
@@ -81,12 +90,15 @@ Connection, Daemon config, Agents, Appearance and About — with a section rail 
 wide windows and wrapping tabs on narrow ones. It edits the endpoint and token
 in place, can test the connection with `system.ping`, and switches theme,
 density and the default thinking presentation. Appearance also carries the
-**Terminal** rows for font family, font size, shell and shell arguments; they
-validate input (size 8–32 px, an executable shell path, quoted arguments) and
-warn when the selected font is missing or looks proportional. **Save terminal**
-(or `⌘↵` in Appearance) rewrites the `[terminal]` table in `gpui.toml`; font
-changes apply to the renderer on the next frame, and new/restarted terminal
-tabs use the saved shell while existing tabs keep their spawn-time shell.
+**Editor / Document** rows (font family and font size) shared by the read-only
+file viewer and the Changes diff, plus the **Terminal** rows for font family,
+font size, shell and shell arguments. They validate input (font size 8–32 px,
+an executable shell path, quoted arguments) and warn when the selected font is
+missing or looks proportional. **Save editor** and **Save terminal** (or `⌘↵`
+in Appearance) rewrite the `[editor]` and `[terminal]` tables in `gpui.toml`;
+font changes apply to open document/diff views and the terminal renderer on the
+next frame, and new/restarted terminal tabs use the saved shell while existing
+tabs keep their spawn-time shell.
 Switching sections keeps the connection and daemon drafts, their dirty state and
 the last test result; the scroll area returns to the top and focus moves to the
 new section's first control. **Save** rewrites `gpui.toml` and reconnects.
@@ -167,8 +179,8 @@ The file list shows a status glyph, the status word, the path and
 file loads its unified hunks lazily: the previous file remains visible while the
 next reply is in flight, and replies are dropped when the repository, revision
 or request id no longer match. The body is the shared read-only document view:
-monospace text, a line-number gutter, hunk headers, `+`/`-` glyph and color, and
-horizontal scrolling (Shift+wheel). Binary files, truncated files, unavailable
+configured monospace text, a line-number gutter, hunk headers, `+`/`-` glyph
+and color, and horizontal scrolling (Shift+wheel). Binary files, truncated files, unavailable
 worktrees and stale revisions each have an explicit state. `[`/`]` move between
 files, `↑`/`↓` and `PgUp`/`PgDn` scroll, `r` refreshes, `c` copies the selected
 patch and `f` focuses the filter. **Copy path** and **Copy patch** are the only

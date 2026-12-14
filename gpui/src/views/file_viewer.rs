@@ -676,6 +676,46 @@ mod tests {
     }
 
     #[gpui::test]
+    fn configured_editor_font_applies_live_to_the_viewer_document(cx: &mut TestAppContext) {
+        let (view, state, mut cx) = open_view(cx);
+        cx.update(|_window, cx| {
+            state.update(cx, |state, cx| {
+                state.apply_file_result_for_test(
+                    "favetto",
+                    "notes.txt",
+                    ok_result("favetto", "notes.txt", "alpha beta\ngamma delta\n"),
+                    false,
+                );
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            cx.update(|_window, cx| view.read(cx).document_view().read(cx).font_size()),
+            crate::config::DEFAULT_EDITOR_FONT_SIZE
+        );
+
+        cx.update(|_window, cx| {
+            state.update(cx, |state, cx| {
+                state.set_editor_config_for_test(crate::config::EditorConfig {
+                    font_family: "Liberation Mono".to_string(),
+                    font_size: 21.0,
+                });
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+
+        cx.update(|_window, cx| {
+            let document = view.read(cx).document_view().read(cx);
+            assert_eq!(document.font_family(), "Liberation Mono");
+            assert_eq!(document.font_size(), 21.0);
+            assert_eq!(document.line_height(), 29.0);
+            assert!((document.char_width() - 12.6).abs() < 0.001);
+        });
+    }
+
+    #[gpui::test]
     fn viewer_renders_explicit_empty_binary_and_error_states_with_controls(
         cx: &mut TestAppContext,
     ) {

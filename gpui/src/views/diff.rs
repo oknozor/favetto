@@ -25,7 +25,7 @@ use crate::state::ClientState;
 use crate::text_element::state_text_element;
 use crate::text_input::TextTarget;
 use crate::theme::Theme;
-use crate::views::document::{DocumentView, DOCUMENT_LINE_HEIGHT};
+use crate::views::document::DocumentView;
 
 /// The file list's fixed row height.
 const FILE_ROW_HEIGHT: f32 = 34.0;
@@ -188,7 +188,8 @@ impl DiffView {
 
     /// Scroll one page of rows.
     pub fn scroll_page(&mut self, pages: f32, cx: &mut Context<Self>) -> bool {
-        self.scroll_body(0.0, pages * PAGE_ROWS * DOCUMENT_LINE_HEIGHT, cx)
+        let line_height = self.document.read(cx).line_height();
+        self.scroll_body(0.0, pages * PAGE_ROWS * line_height, cx)
     }
 
     fn sync_document(&mut self, cx: &mut Context<Self>) {
@@ -1869,6 +1870,42 @@ mod tests {
             .filter_map(|line| line.number)
             .collect();
         assert_eq!(numbers, vec![10, 11, 11]);
+    }
+
+    #[gpui::test]
+    fn configured_editor_font_applies_live_to_the_diff_document(cx: &mut TestAppContext) {
+        let state = state(cx, true);
+        let (view, mut cx) = open_view(cx, state.clone(), (1200.0, 700.0));
+        let before = cx.update(|_window, cx| {
+            let document = view.read(cx).document_view().read(cx);
+            (document.font_family().to_string(), document.font_size())
+        });
+        assert_eq!(before.1, crate::config::DEFAULT_EDITOR_FONT_SIZE);
+
+        cx.update(|_window, cx| {
+            state.update(cx, |state, cx| {
+                state.set_editor_config_for_test(crate::config::EditorConfig {
+                    font_family: "DejaVu Sans Mono".to_string(),
+                    font_size: 17.0,
+                });
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+
+        let (family, size, line_height, char_width) = cx.update(|_window, cx| {
+            let document = view.read(cx).document_view().read(cx);
+            (
+                document.font_family().to_string(),
+                document.font_size(),
+                document.line_height(),
+                document.char_width(),
+            )
+        });
+        assert_eq!(family, "DejaVu Sans Mono");
+        assert_eq!(size, 17.0);
+        assert_eq!(line_height, 24.0);
+        assert!((char_width - 10.2).abs() < 0.001);
     }
 
     #[gpui::test]

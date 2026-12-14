@@ -657,6 +657,10 @@ pub enum TextTarget {
     SettingsEndpoint,
     /// The Settings bearer token.
     SettingsToken,
+    /// The Settings editor/document font family.
+    SettingsEditorFontFamily,
+    /// The Settings editor/document font size.
+    SettingsEditorFontSize,
     /// The Settings terminal font family.
     SettingsTerminalFontFamily,
     /// The Settings terminal font size.
