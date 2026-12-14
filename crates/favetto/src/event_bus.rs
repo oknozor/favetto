@@ -26,6 +26,11 @@ pub enum ServerPush {
     TaskDeleted(uuid::Uuid),
     /// The task catalog changed on disk; clients should re-fetch it.
     CatalogUpdated,
+    /// A registered repository's checkout or git metadata changed on disk.
+    /// Non-durable and repo-scoped: no paths or file contents are carried.
+    RepoChanged {
+        repo: String,
+    },
     /// One normalized agent-state event (non-durable). Carried on the bus so it
     /// reaches every client, including the stateless HTTP/SSE client; the
     /// bounded per-session ring buffer behind `tasks.events` serves backfill.
@@ -48,6 +53,10 @@ impl ServerPush {
             ServerPush::CatalogUpdated => Ok(Notification {
                 method: push::CATALOG_UPDATED.to_string(),
                 params: serde_json::json!({}),
+            }),
+            ServerPush::RepoChanged { repo } => Ok(Notification {
+                method: push::REPO_CHANGED.to_string(),
+                params: serde_json::to_value(favetto_core::rpc::RepoChangedPush { repo })?,
             }),
             ServerPush::AgentEvent(ev) => Ok(Notification {
                 method: push::AGENT_EVENT.to_string(),
@@ -176,6 +185,19 @@ mod tests {
     }
 
     #[test]
+    fn repo_changed_push_maps_to_repo_scoped_notification() {
+        let push = ServerPush::RepoChanged {
+            repo: "favetto".to_string(),
+        };
+        assert_eq!(push.event_id(), None);
+        let n = push
+            .into_notification()
+            .expect("repo changed serialization");
+        assert_eq!(n.method, push::REPO_CHANGED);
+        assert_eq!(n.params, serde_json::json!({ "repo": "favetto" }));
+    }
+
+    #[test]
     fn agent_event_push_is_non_durable() {
         use favetto_core::model::AgentStateEvent;
         use favetto_core::rpc::AgentEventPush;
@@ -252,6 +274,13 @@ mod tests {
         };
         assert_eq!(ServerPush::Event(event).event_id(), Some(7));
         assert_eq!(ServerPush::CatalogUpdated.event_id(), None);
+        assert_eq!(
+            ServerPush::RepoChanged {
+                repo: "favetto".to_string()
+            }
+            .event_id(),
+            None
+        );
         assert_eq!(
             ServerPush::TaskUpdated(Box::new(favetto_core::model::Task {
                 id: uuid::Uuid::new_v4(),

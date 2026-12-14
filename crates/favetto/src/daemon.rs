@@ -237,6 +237,12 @@ pub async fn run(args: DaemonArgs) -> anyhow::Result<()> {
         tracing::warn!(error = %e, dir = %state.tasks_dir.display(), "failed to watch task catalog");
     }
 
+    // Watch the active repository's checkout and git metadata. A watcher setup
+    // failure degrades gracefully to manual refresh / reconnect.
+    if let Err(e) = crate::repo_watch::spawn(state.clone()) {
+        tracing::warn!(error = %e, "failed to watch the active repository");
+    }
+
     let unix_state = state.clone();
     let unix_task = tokio::spawn(async move { transport::serve_unix(&socket, unix_state).await });
 

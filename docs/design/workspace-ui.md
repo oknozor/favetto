@@ -640,14 +640,16 @@ Gates:
 - The document view is read-only. No editing, saving, undo, cursor placement,
   IME composition, LSP, diagnostics, folding, minimap, multiple editor tabs or
   full IDE. The file viewer adds whole-file Tree-sitter syntax highlighting
-  (#671) but tree-sitter injections beyond basic highlighting, file watching
-  and binary/image previews remain out of scope.
+  (#671) but tree-sitter injections beyond basic highlighting and binary/image
+  previews remain out of scope. Checkout changes reach Files, the viewer and
+  Changes through the daemon's debounced, repo-scoped `repo.changed` push
+  (#687); the client still never reads the filesystem itself.
 - #635 remains a navigator: no preview, `@path` insertion, mutations, git
-  status, diagnostics, drag-and-drop, multi-select or watcher.
+  status, diagnostics, drag-and-drop or multi-select.
 - #637 remains a local client terminal: no daemon/remote terminal, no ACP
   terminal frames and no hyperlinks in this program.
 - #633 remains review-only: no staging, revert, commit, branch creation or
-  merge-base rewriting.
+  merge-base rewriting. Its read-only views refresh live on `repo.changed`.
 - No TUI parity, GitHub/GitLab integration, new database tables, worktree
   snapshots, hidden refs, retention changes or executor changes.
 - Panel open state and widths are session-scoped; nothing is persisted across

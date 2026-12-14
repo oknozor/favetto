@@ -1610,6 +1610,14 @@ pub type McpApproveResult = McpServerInfo;
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct CatalogUpdatedPush {}
 
+/// `repo.changed` push: the registered repo whose checkout or git metadata
+/// changed on disk. No paths or file contents are sent.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct RepoChangedPush {
+    pub repo: String,
+}
+
 /// `task.deleted` push: the id of a permanently deleted task. Clients remove the
 /// row instead of upserting it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -2238,6 +2246,10 @@ pub const PUSH_CALLS: &[PushSpec] = &[
         params_schema: schema_of::<CatalogUpdatedPush>,
     },
     PushSpec {
+        method: super::push::REPO_CHANGED,
+        params_schema: schema_of::<RepoChangedPush>,
+    },
+    PushSpec {
         method: super::push::AGENT_EXIT,
         params_schema: schema_of::<AgentExitPush>,
     },
@@ -2324,6 +2336,18 @@ mod tests {
         let p: UsageStatsParams =
             serde_json::from_value(serde_json::json!({ "period": 3 })).unwrap();
         assert_eq!(p.period, None);
+    }
+
+    #[test]
+    fn repo_changed_push_round_trips_with_only_the_repo_name() {
+        let push = RepoChangedPush {
+            repo: "favetto".to_string(),
+        };
+        let json = serde_json::to_value(&push).unwrap();
+        assert_eq!(json, serde_json::json!({ "repo": "favetto" }));
+        let back: RepoChangedPush = serde_json::from_value(json).unwrap();
+        assert_eq!(back, push);
+        assert!(serde_json::from_value::<RepoChangedPush>(serde_json::json!({})).is_err());
     }
 
     #[test]

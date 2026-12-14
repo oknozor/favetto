@@ -1593,6 +1593,7 @@ Approve (or revoke) launching a stdio MCP command at the current definition fing
 | `task.updated` | A task row changed. |
 | `task.deleted` | A task and its recorded run history were permanently deleted. |
 | `catalog.updated` | The task catalog changed on disk; clients should re-fetch it. |
+| `repo.changed` | A registered repository's checkout or git metadata changed on disk; clients should refresh its Files/Changes views. |
 | `agent.exit` | An agent session's child process exited. |
 | `agent.state` | A session's folded live state (activity/usage) changed. |
 | `agent.event` | One normalized agent-state event, in order. Non-durable; backfill with `tasks.events`. |
@@ -1661,6 +1662,16 @@ The task catalog changed on disk; clients should re-fetch it.
 **Payload**
 
 object
+
+### `repo.changed`
+
+A registered repository's checkout or git metadata changed on disk; clients should refresh its Files/Changes views.
+
+**Payload**
+
+| Field | Type | Default | Required | Description |
+|-------|------|---------|----------|-------------|
+| `repo` | string | — | yes |  |
 
 ### `agent.exit`
 

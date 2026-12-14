@@ -15,7 +15,9 @@
 //! [`run`] touches the network.
 
 use favetto_wire::model::{AgentStateEvent, Event, Task};
-use favetto_wire::rpc::{push, AgentEventPush, AgentExitPush, AgentStatePush, TaskDeletedPush};
+use favetto_wire::rpc::{
+    push, AgentEventPush, AgentExitPush, AgentStatePush, RepoChangedPush, TaskDeletedPush,
+};
 use serde::Deserialize;
 
 /// The outer shape of an `agent.event` push. The event itself stays raw until
@@ -66,6 +68,9 @@ pub enum Push {
     TaskDeleted(TaskDeletedPush),
     /// The catalog changed on disk; re-fetch it (`catalog.updated`).
     CatalogUpdated,
+    /// A registered repository's checkout or git metadata changed on disk
+    /// (`repo.changed`); refresh the matching checkout surfaces.
+    RepoChanged { repo: String },
     /// One normalized agent-state event (`agent.event`).
     AgentEvent(AgentEventPush),
     /// An `agent.event` whose kind this client does not know yet. The frame is
@@ -94,6 +99,7 @@ impl Push {
             Self::TaskUpdated(task) => format!("task {} ({:?})", task.name, task.status),
             Self::TaskDeleted(push) => format!("task {} deleted", push.id),
             Self::CatalogUpdated => "catalog updated".to_string(),
+            Self::RepoChanged { repo } => format!("repo {repo} changed"),
             Self::AgentEvent(event) => format!("agent event {} #{}", event.session_id, event.seq),
             Self::UnsupportedAgentEvent { session_id, seq } => {
                 format!("agent event {session_id} #{seq} (unsupported)")
@@ -147,6 +153,8 @@ pub fn decode_push(event: &SseEvent) -> Result<Option<Push>, PushError> {
         push::TASK_DELETED => {
             serde_json::from_value::<TaskDeletedPush>(params).map(Push::TaskDeleted)
         }
+        push::REPO_CHANGED => serde_json::from_value::<RepoChangedPush>(params)
+            .map(|push| Push::RepoChanged { repo: push.repo }),
         push::AGENT_EVENT => return decode_agent_event(params).map(Some).map_err(failure),
         push::AGENT_STATE => serde_json::from_value::<AgentStatePush>(params).map(Push::AgentState),
         push::AGENT_EXIT => serde_json::from_value::<AgentExitPush>(params).map(Push::AgentExit),
@@ -606,6 +614,34 @@ mod tests {
             decode_push(&event).expect("decode"),
             Some(Push::CatalogUpdated)
         ));
+    }
+
+    #[test]
+    fn repo_changed_decodes_the_registered_repo_name() {
+        let event = SseEvent {
+            event: Some(push::REPO_CHANGED.to_string()),
+            data: serde_json::json!({ "repo": "favetto" }).to_string(),
+            ..SseEvent::default()
+        };
+        match decode_push(&event).expect("decode") {
+            Some(Push::RepoChanged { repo }) => assert_eq!(repo, "favetto"),
+            other => panic!("expected a repo changed push, got {other:?}"),
+        }
+        assert_eq!(
+            Push::RepoChanged {
+                repo: "favetto".to_string()
+            }
+            .label(),
+            "repo favetto changed"
+        );
+
+        let malformed = SseEvent {
+            event: Some(push::REPO_CHANGED.to_string()),
+            data: "{}".into(),
+            ..SseEvent::default()
+        };
+        let error = decode_push(&malformed).expect_err("missing repo");
+        assert_eq!(error.method, push::REPO_CHANGED);
     }
 
     #[test]

@@ -698,6 +698,27 @@ impl ClientState {
                         );
                         self.refresh_snapshot();
                     }
+                    // The active repository changed on disk (editor save, add,
+                    // delete, stage, commit, branch switch). Refresh every open
+                    // checkout surface for that repo; pushes for another repo
+                    // or the global view are ignored.
+                    Push::RepoChanged { repo } => {
+                        if self.active_repo.as_deref() == Some(repo.as_str()) {
+                            if self.files_panel_open {
+                                self.refresh_repo_files();
+                            }
+                            if self.active_route == Route::Changes {
+                                self.refresh_diff();
+                            }
+                            if self
+                                .file_view
+                                .target()
+                                .is_some_and(|target| target.repo == *repo)
+                            {
+                                self.refresh_file_viewer_live(cx);
+                            }
+                        }
+                    }
                     // The definition files changed on disk: reload the list and
                     // drop the cached source so the preview shows the new text.
                     Push::CatalogUpdated => {
@@ -3636,6 +3657,25 @@ impl ClientState {
     /// Retry a failed viewer read (same target, fresh request id).
     pub fn retry_file_viewer(&mut self, cx: &mut Context<Self>) {
         self.reload_file_viewer(cx);
+    }
+
+    /// Reload the open viewer in place when its repository changes on disk.
+    /// The current content stays visible while the read is in flight; the new
+    /// request id still drops any older reply.
+    fn refresh_file_viewer_live(&mut self, cx: &mut Context<Self>) {
+        let Some(request) = self.file_view.begin_refresh() else {
+            return;
+        };
+        match &self.runtime {
+            Some(runtime) => runtime.load_repo_file(request),
+            None => {
+                self.file_view.fail(
+                    &request,
+                    "The transport is not running, so the file could not be reloaded.",
+                );
+            }
+        }
+        cx.notify();
     }
 
     /// Close the viewer and invalidate its in-flight request.
@@ -9086,6 +9126,154 @@ mod tests {
             crlf: false,
             truncated: false,
         }
+    }
+
+    #[gpui::test]
+    fn repo_changed_refreshes_the_active_repos_changes_files_and_viewer(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::file_view::FileView;
+        use crate::runtime::Update;
+        use crate::sse::Push;
+
+        let (runtime, commands) = Runtime::test_handle();
+        let state = cx.update(|cx| {
+            cx.new(|_| {
+                let mut state = test_state();
+                state.runtime = Some(runtime);
+                state.repos = vec![repo("favetto", true), repo("web", false)];
+                state.active_repo = Some("favetto".to_string());
+                state.navigate(Route::Changes);
+                state
+            })
+        });
+        // Initial Changes load from route entry.
+        let Command::LoadDiffTargets { .. } = commands.try_recv().expect("initial targets command")
+        else {
+            panic!("expected the initial target discovery command");
+        };
+
+        // Load a plain-text file in the viewer so it is Ready without a
+        // background highlight job.
+        state.update(cx, |state, cx| {
+            state.open_file_viewer("favetto", "notes.txt", cx);
+        });
+        let Command::LoadRepoFile { request } = commands.try_recv().expect("open viewer command")
+        else {
+            panic!("expected the initial repo file read");
+        };
+        let initial_request_id = request.request_id;
+        state.update(cx, |state, cx| {
+            state.apply(
+                Update::RepoFileLoaded {
+                    request,
+                    result: Ok(Box::new(favetto_wire::rpc::ReposReadFileResult {
+                        repo: "favetto".to_string(),
+                        path: "notes.txt".to_string(),
+                        available: true,
+                        status: favetto_wire::rpc::RepoFileStatus::Ok,
+                        reason: None,
+                        content: "old\n".to_string(),
+                        truncated: false,
+                        bytes: 4,
+                    })),
+                },
+                cx,
+            );
+        });
+        state.read_with(cx, |state, _| {
+            assert!(matches!(state.file_view().view(), FileView::Ready { .. }));
+            assert_eq!(state.file_view().content(), Some("old\n"));
+        });
+        state.update(cx, |state, _| {
+            state.files_panel_open = true;
+        });
+        assert!(commands.try_recv().is_err());
+
+        // A push for another repo or the global view is ignored.
+        state.update(cx, |state, cx| {
+            state.apply(
+                Update::Push(Box::new(Push::RepoChanged {
+                    repo: "web".to_string(),
+                })),
+                cx,
+            );
+        });
+        assert!(commands.try_recv().is_err());
+
+        // A matching push coalesces into a Changes refresh, a Files refresh and
+        // an in-place viewer reload.
+        state.update(cx, |state, cx| {
+            state.apply(
+                Update::Push(Box::new(Push::RepoChanged {
+                    repo: "favetto".to_string(),
+                })),
+                cx,
+            );
+        });
+        let mut saw_files = false;
+        let mut saw_targets = false;
+        let mut viewer_request = None;
+        while let Ok(command) = commands.try_recv() {
+            match command {
+                Command::LoadRepoFiles { repo, .. } => {
+                    assert_eq!(repo, "favetto");
+                    saw_files = true;
+                }
+                Command::LoadDiffTargets { request } => {
+                    assert_eq!(request.repo, "favetto");
+                    saw_targets = true;
+                }
+                Command::LoadRepoFile { request } => viewer_request = Some(request),
+                other => panic!("unexpected command after repo.changed: {other:?}"),
+            }
+        }
+        assert!(saw_files, "open Files panel should refresh");
+        assert!(saw_targets, "Changes surface should refresh");
+        let viewer_request = viewer_request.expect("open viewer should refresh");
+        assert!(viewer_request.request_id > initial_request_id);
+
+        // The previous content stays visible while the live reload is in flight.
+        state.read_with(cx, |state, _| {
+            assert!(matches!(state.file_view().view(), FileView::Ready { .. }));
+            assert_eq!(state.file_view().content(), Some("old\n"));
+        });
+        state.update(cx, |state, cx| {
+            state.apply(
+                Update::RepoFileLoaded {
+                    request: viewer_request,
+                    result: Ok(Box::new(favetto_wire::rpc::ReposReadFileResult {
+                        repo: "favetto".to_string(),
+                        path: "notes.txt".to_string(),
+                        available: true,
+                        status: favetto_wire::rpc::RepoFileStatus::Ok,
+                        reason: None,
+                        content: "new\n".to_string(),
+                        truncated: false,
+                        bytes: 4,
+                    })),
+                },
+                cx,
+            );
+        });
+        state.read_with(cx, |state, _| {
+            assert_eq!(state.file_view().content(), Some("new\n"));
+        });
+
+        // Global view ignores every repo.changed push.
+        state.update(cx, |state, _| {
+            state.active_repo = None;
+        });
+        while commands.try_recv().is_ok() {}
+        state.update(cx, |state, cx| {
+            state.apply(
+                Update::Push(Box::new(Push::RepoChanged {
+                    repo: "favetto".to_string(),
+                })),
+                cx,
+            );
+        });
+        assert!(commands.try_recv().is_err());
     }
 
     #[gpui::test]

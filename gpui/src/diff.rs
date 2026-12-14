@@ -708,6 +708,12 @@ impl DiffState {
         {
             return false;
         }
+        let previous_files: Vec<String> = self
+            .summary_files()
+            .iter()
+            .map(|file| file.path.clone())
+            .collect();
+        let previous_selected = self.selected_path.clone();
         if !self.summary.accept(request.request_id, result) {
             return false;
         }
@@ -728,9 +734,36 @@ impl DiffState {
             .as_deref()
             .is_some_and(|path| files.iter().any(|file| file.path == path));
         if !keep_selection {
-            self.selected_path = files.first().map(|file| file.path.clone());
+            self.selected_path =
+                self.nearest_surviving_path(&previous_files, previous_selected.as_deref());
         }
         true
+    }
+
+    /// Pick the row nearest the previous selection when that file disappeared:
+    /// keep its old index in the new list (the following row shifts into place),
+    /// or fall back to the last/first surviving row.
+    fn nearest_surviving_path(
+        &self,
+        previous_files: &[String],
+        previous_selected: Option<&str>,
+    ) -> Option<String> {
+        let files = self.summary_files();
+        if files.is_empty() {
+            return None;
+        }
+        let old_index = previous_selected.and_then(|path| {
+            previous_files
+                .iter()
+                .position(|candidate| candidate == path)
+        });
+        match old_index {
+            Some(index) => files
+                .get(index)
+                .or_else(|| files.last())
+                .map(|file| file.path.clone()),
+            None => files.first().map(|file| file.path.clone()),
+        }
     }
 
     /// Fail a summary read while keeping the previous list visible.
@@ -1424,6 +1457,53 @@ mod tests {
             "the previous file stays visible while the next one loads"
         );
         assert!(state.accept_file(&request, file_result("r2", "src/main.rs")));
+    }
+
+    #[test]
+    fn refresh_preserves_the_selection_and_picks_the_nearest_surviving_file() {
+        fn summary_with_paths(revision: &str, paths: &[&str]) -> ReposDiffResult {
+            let mut summary = summary_result(revision);
+            summary.files = paths
+                .iter()
+                .map(|path| file(path, DiffStatus::Modified))
+                .collect();
+            summary
+        }
+
+        let mut state = DiffState::default();
+        state.set_repo(Some("favetto".to_string()));
+        let targets = state.begin_targets().expect("targets request");
+        assert!(state.accept_targets(&targets, targets_result()));
+        let request = state.begin_summary().expect("summary request");
+        assert!(state.accept_summary(
+            &request,
+            summary_with_paths("r1", &["a.rs", "b.rs", "c.rs"])
+        ));
+        assert_eq!(state.selected_path(), Some("a.rs"));
+
+        state.file_filter_mut().set_value("rs".to_string());
+        state.select_file("b.rs").expect("select b");
+        let request = state.begin_summary().expect("refresh request");
+        assert!(state.accept_summary(&request, summary_with_paths("r2", &["a.rs", "c.rs"])));
+        assert_eq!(
+            state.selected_path(),
+            Some("c.rs"),
+            "the following row shifts into the deleted file's place"
+        );
+        assert_eq!(state.file_filter().value(), "rs");
+
+        // Deleting the last selected row falls back to the previous surviving row.
+        let request = state.begin_summary().expect("refresh request");
+        assert!(state.accept_summary(&request, summary_with_paths("r3", &["a.rs"])));
+        assert_eq!(state.selected_path(), Some("a.rs"));
+
+        // A still-present selection survives, and an empty diff clears it.
+        let request = state.begin_summary().expect("refresh request");
+        assert!(state.accept_summary(&request, summary_with_paths("r4", &["a.rs", "d.rs"])));
+        assert_eq!(state.selected_path(), Some("a.rs"));
+        let request = state.begin_summary().expect("refresh request");
+        assert!(state.accept_summary(&request, summary_with_paths("r5", &[])));
+        assert_eq!(state.selected_path(), None);
     }
 
     #[test]

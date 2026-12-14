@@ -276,6 +276,22 @@ impl FileViewState {
         Some(self.begin_open(target.repo, target.path))
     }
 
+    /// Start a background refresh for the currently open file without replacing
+    /// the visible content with a loading state. A newer request id invalidates
+    /// any older in-flight read; the accepted reply still updates in place and
+    /// a previously loaded file that vanished becomes stale.
+    pub fn begin_refresh(&mut self) -> Option<FileRequest> {
+        let target = self.target()?.clone();
+        self.next_request_id = self.next_request_id.wrapping_add(1);
+        let request = FileRequest {
+            request_id: self.next_request_id,
+            repo: target.repo,
+            path: target.path,
+        };
+        self.request = Some(request.clone());
+        Some(request)
+    }
+
     /// Close the viewer and drop any in-flight request. The syntax cache is
     /// content-addressed and stays bounded, so reopening unchanged content can
     /// reuse it.
@@ -739,6 +755,37 @@ mod tests {
         assert!(state.reconcile_files_snapshot("favetto", &["README.md".to_string()]));
         assert!(matches!(state.view(), FileView::Stale { .. }));
         assert!(state.document().is_none());
+    }
+
+    #[test]
+    fn live_refresh_keeps_the_current_content_visible_and_updates_in_place() {
+        let mut state = FileViewState::default();
+        open_and_accept(&mut state, "favetto", "notes.txt", "old\n");
+        assert!(matches!(state.view(), FileView::Ready { .. }));
+        let generation = state.generation();
+
+        let request = state.begin_refresh().expect("refresh request");
+        assert!(matches!(state.view(), FileView::Ready { .. }));
+        assert_eq!(state.content(), Some("old\n"));
+        assert_eq!(state.generation(), generation);
+
+        // The old in-flight request (if any) is superseded by the refresh id.
+        assert!(state.begin_refresh().expect("second refresh").request_id > request.request_id);
+        assert!(matches!(
+            state.accept(
+                &request,
+                result("favetto", "notes.txt", RepoFileStatus::Ok, "stale\n")
+            ),
+            AcceptOutcome::Rejected
+        ));
+
+        let latest = state.request().cloned().expect("latest request");
+        state.accept(
+            &latest,
+            result("favetto", "notes.txt", RepoFileStatus::Ok, "new\n"),
+        );
+        assert_eq!(state.content(), Some("new\n"));
+        assert!(state.generation() > generation);
     }
 
     #[test]

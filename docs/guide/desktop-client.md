@@ -174,6 +174,18 @@ then `main`, then `master`, then the main worktree's branch), and the default
 compare is the main worktree, so uncommitted work is visible immediately.
 Comparing two identical trees shows **No changes**.
 
+While Changes is open, the daemon watches the active repository's checkout
+and git metadata (HEAD, refs, tags, remote refs, packed-refs and linked
+worktrees) and publishes a debounced `repo.changed` push naming the repo. The
+surface refreshes automatically on a matching push — editing/saving, adding
+or deleting files, staging, committing, switching branches or checking out
+from another process updates the target SHAs, dirty marker, counts, file list
+and hunks without pressing `r` or switching tabs. The previous list and
+document stay visible while the refresh loads, the selected endpoints, filter
+and still-existing file path are preserved (a deleted selected file moves to
+the nearest surviving row), and pushes for another repo or `repo: global` are
+ignored. Manual Refresh, `r`, the stale banner and route re-entry still work.
+
 The file list shows a status glyph, the status word, the path and
 `+additions/-deletions`; it is virtualized and filterable with `f`. Selecting a
 file loads its unified hunks lazily: the previous file remains visible while the
@@ -348,7 +360,11 @@ to toggle it, and double-click a file to open it. The filter is a
 case-insensitive literal substring of the full path, auto-expands matching
 ancestors and restores the prior expansion when cleared. Expansion, selection
 and the filter survive closing and reopening the panel for the session;
-switching repositories starts a fresh tree. The no-active-repo, empty,
+switching repositories starts a fresh tree. While open, the tree refreshes on
+the active repo's debounced `repo.changed` push without resetting the filter,
+expansion or selection when the paths still exist; an open file viewer reloads
+its file in place on the same push without flashing a loading state. The
+no-active-repo, empty,
 unavailable-checkout, error, zero-match and truncated states are explicit, and
 failure offers **Retry** and **Copy error**. Closing the panel returns focus to
 the route content or the top-bar control that opened it; closing it while the

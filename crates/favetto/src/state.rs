@@ -70,6 +70,12 @@ pub struct State {
     /// Receiver half of [`Self::watch_tx`], taken exactly once by
     /// [`crate::catalog_watch::spawn`].
     pub(crate) watch_rx: parking_lot::Mutex<Option<tokio::sync::mpsc::UnboundedReceiver<()>>>,
+    /// Control signal to the active-repo watcher: sent when the active repo or
+    /// the registry changes. The watcher re-targets its filesystem watches.
+    pub repo_watch_tx: tokio::sync::mpsc::UnboundedSender<()>,
+    /// Receiver half of [`Self::repo_watch_tx`], taken exactly once by
+    /// [`crate::repo_watch::spawn`].
+    pub(crate) repo_watch_rx: parking_lot::Mutex<Option<tokio::sync::mpsc::UnboundedReceiver<()>>>,
 }
 
 /// Arguments for [`State::new`], grouped into a struct so the constructor's
@@ -95,6 +101,7 @@ impl State {
             init.config.auth.login_window_secs,
         );
         let (watch_tx, watch_rx) = tokio::sync::mpsc::unbounded_channel();
+        let (repo_watch_tx, repo_watch_rx) = tokio::sync::mpsc::unbounded_channel();
         let mcp = Arc::new(RwLock::new(McpRegistry::new(&init.data_dir)));
         // Attach the bus to the agent manager before it is stored, so every
         // normalized event is published as an `agent.event` push.
@@ -124,6 +131,8 @@ impl State {
             context: crate::context::ContextCache::default(),
             watch_tx,
             watch_rx: parking_lot::Mutex::new(Some(watch_rx)),
+            repo_watch_tx,
+            repo_watch_rx: parking_lot::Mutex::new(Some(repo_watch_rx)),
         }
     }
 
