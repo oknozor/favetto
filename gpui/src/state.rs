@@ -36,10 +36,11 @@ use crate::config::{self, ClientConfig, Density, ThemeChoice, Thinking};
 use crate::conversation::{Conversation, ConversationTarget};
 use crate::daemon_config::{DaemonConfigState, DaemonConfigStatus};
 use crate::detail::{DetailTab, PendingElicitation, PendingRequest, TaskDetail};
+use crate::file_ref::{OpenFileRequest, RepoPath, RevealFileRequest};
 use crate::inbox::{self, InboxKey, InboxRows};
 use crate::launch::{self, LaunchFailure};
 use crate::quick_tasks::{QuickTaskPicker, QuickTaskRow};
-use crate::repos::{self, RepoPicker};
+use crate::repos::{self, repo_checkout, RepoCheckout, RepoPicker};
 use crate::routes::Route;
 use crate::runtime::{PingSnapshot, Runtime, Update};
 use crate::schedules::{
@@ -3319,8 +3320,48 @@ impl ClientState {
     /// The active repo's daemon-side main checkout path.
     ///
     /// The Agent panel never falls back to the daemon cwd or a task worktree.
+    /// This keeps the historical `RepoInfo.available` gate on purpose: moving
+    /// the Agent panel onto [`Self::active_repo_checkout`] is a separate,
+    /// explicit behavior change. Files, Changes and the terminal use the new
+    /// resolver.
     pub fn active_repo_path(&self) -> Option<PathBuf> {
+        let name = self.active_repo.as_deref()?;
+        self.repos
+            .iter()
+            .find(|repo| repo.name == name && repo.available)
+            .map(|repo| PathBuf::from(&repo.path))
+            .filter(|path| !path.as_os_str().is_empty())
+    }
+
+    /// The active repository's checkout for Files, Changes and the terminal.
+    ///
+    /// Unlike [`Self::active_repo_path`], this does not consult the
+    /// catalog-only `RepoInfo.available` flag, so a checkout without
+    /// `.favetto/tasks/` still resolves. It returns `None` for the global view
+    /// and never falls back to another path.
+    pub fn active_repo_checkout(&self) -> Option<RepoCheckout> {
         repo_checkout(&self.repos, self.active_repo.as_deref())
+    }
+
+    /// Perform the default `OpenFile` action.
+    ///
+    /// There is no document viewer yet, so the complete v1 action is to copy
+    /// the repo-relative path with the standard toast. Once the viewer lands it
+    /// can take precedence here without changing the action vocabulary.
+    pub fn open_file(&mut self, request: OpenFileRequest, cx: &mut Context<Self>) {
+        self.copy_repo_path(request.repo_path(), cx);
+    }
+
+    /// Perform the default `RevealFile` action.
+    ///
+    /// Reveal prefers the Files panel; until that panel exists it selects
+    /// nothing and copies the repo-relative path, never opening a viewer.
+    pub fn reveal_file(&mut self, request: RevealFileRequest, cx: &mut Context<Self>) {
+        self.copy_repo_path(request.repo_path(), cx);
+    }
+
+    fn copy_repo_path(&mut self, path: RepoPath, cx: &mut Context<Self>) {
+        self.copy_to_clipboard(path.path, cx);
     }
 
     /// Focus one var in the launch sheet (a field click).
@@ -6441,17 +6482,6 @@ impl gpui::EntityInputHandler for ClientState {
     }
 }
 
-/// The active repo's main-checkout path, or `None` for the global view and an
-/// unavailable/missing registry entry. It never falls back to the daemon cwd.
-fn repo_checkout(repos: &[RepoInfo], active: Option<&str>) -> Option<PathBuf> {
-    let name = active?;
-    repos
-        .iter()
-        .find(|repo| repo.name == name && repo.available)
-        .map(|repo| PathBuf::from(&repo.path))
-        .filter(|path| !path.as_os_str().is_empty())
-}
-
 /// An id suffix for the rare placeholder whose root task is outside the
 /// snapshot window: short enough for a heading, unique enough to disambiguate.
 fn short_id(id: uuid::Uuid) -> String {
@@ -6873,17 +6903,91 @@ mod tests {
                 source: Default::default(),
             },
         ];
+        let mut state = ClientState::test_instance();
+        state.repos = repos;
+
+        state.active_repo = Some("favetto".to_string());
         assert_eq!(
-            repo_checkout(&repos, Some("favetto")),
+            state.active_repo_path(),
             Some(PathBuf::from("/code/favetto"))
         );
-        assert_eq!(repo_checkout(&repos, None), None, "global has no checkout");
+        state.active_repo = None;
+        assert_eq!(state.active_repo_path(), None, "global has no checkout");
+        state.active_repo = Some("missing".to_string());
         assert_eq!(
-            repo_checkout(&repos, Some("missing")),
+            state.active_repo_path(),
             None,
-            "an unavailable repo must block the start"
+            "the Agent panel keeps its unavailable-repo gate"
         );
-        assert_eq!(repo_checkout(&repos, Some("unknown")), None);
+        state.active_repo = Some("unknown".to_string());
+        assert_eq!(state.active_repo_path(), None);
+    }
+
+    #[test]
+    fn the_shared_checkout_resolver_ignores_the_catalog_availability_flag() {
+        let mut state = ClientState::test_instance();
+        state.repos = vec![RepoInfo {
+            name: "favetto".to_string(),
+            path: "/code/favetto".to_string(),
+            // A checkout without `.favetto/tasks/` is still browsable.
+            available: false,
+            active: true,
+            source: Default::default(),
+        }];
+
+        state.active_repo = Some("favetto".to_string());
+        assert_eq!(
+            state.active_repo_checkout(),
+            Some(RepoCheckout {
+                name: "favetto".to_string(),
+                path: PathBuf::from("/code/favetto"),
+            })
+        );
+        assert_eq!(
+            state.active_repo_path(),
+            None,
+            "the Agent panel's existing semantics stay unchanged"
+        );
+
+        state.active_repo = None;
+        assert_eq!(state.active_repo_checkout(), None);
+        state.active_repo = Some("unknown".to_string());
+        assert_eq!(state.active_repo_checkout(), None);
+    }
+
+    #[gpui::test]
+    fn open_and_reveal_copy_the_repo_relative_path(cx: &mut gpui::TestAppContext) {
+        let state = cx.update(|cx| cx.new(|_| ClientState::test_instance()));
+
+        state.update(cx, |state, cx| {
+            state.open_file(
+                OpenFileRequest::FileRef(crate::file_ref::FileRef {
+                    repo: "favetto".to_string(),
+                    path: "gpui/src/state.rs".to_string(),
+                    line: Some(12),
+                    column: None,
+                }),
+                cx,
+            );
+        });
+        assert_eq!(
+            cx.update(|cx| cx.read_from_clipboard().and_then(|item| item.text())),
+            Some("gpui/src/state.rs".to_string())
+        );
+
+        state.update(cx, |state, cx| {
+            state.reveal_file(
+                RevealFileRequest::RepoPath(crate::file_ref::RepoPath::new(
+                    "favetto",
+                    "gpui/src/repos.rs",
+                )),
+                cx,
+            );
+        });
+        assert_eq!(
+            cx.update(|cx| cx.read_from_clipboard().and_then(|item| item.text())),
+            Some("gpui/src/repos.rs".to_string())
+        );
     }
 
     fn catalog_agent(name: &str, default: bool) -> favetto_wire::model::AgentCatalogEntry {

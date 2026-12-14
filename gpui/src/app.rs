@@ -23,18 +23,19 @@ use crate::actions::{
     ElicitationDecline, ElicitationEdit, ElicitationLeft, ElicitationNext, ElicitationPrev,
     ElicitationRight, ElicitationToggle, FocusNext, FocusPrev, GoAgent, GoCatalog, GoInbox,
     GoSchedules, GoSettings, GoTasks, GoWorkflows, ListDown, ListEnd, ListHome, ListOpen,
-    ListPageDown, ListPageUp, ListUp, PaletteConfirm, PaletteDown, PaletteUp, QuickLaunchTask,
-    QuickTaskConfirm, QuickTaskDown, QuickTaskUp, Refresh, RepoPickerConfirm, RepoPickerDown,
-    RepoPickerUp, ScheduleDelete, ScheduleEdit, ScheduleFieldNext, ScheduleFieldPrev, ScheduleNew,
-    ScheduleSubmit, ScheduleToggleEnabled, SettingsActivate, SettingsFieldNext, SettingsFieldPrev,
-    SettingsSave, SettingsSectionNext, SettingsSectionPrev, SettingsTest, TaskCancel,
-    TaskConfirmAccept, TaskConfirmReject, TaskDismissLaunch, TaskFilterNext, TaskFilterPrev,
-    TaskRetry, TaskSearch, TextBackspace, TextCopy, TextCut, TextDelete, TextDeleteWordBackward,
-    TextDeleteWordForward, TextMoveDown, TextMoveEnd, TextMoveHome, TextMoveLeft, TextMoveRight,
-    TextMoveUp, TextMoveWordLeft, TextMoveWordRight, TextNewline, TextPaste, TextSelectAll,
-    TextSelectDown, TextSelectEnd, TextSelectHome, TextSelectLeft, TextSelectRight, TextSelectUp,
-    TextSelectWordLeft, TextSelectWordRight, TogglePalette, ToggleShortcuts, WorkflowCancelRoot,
-    WorkflowOpenInInbox, WorkflowRetryInstance, WorkflowRootNext, WorkflowRootPrev,
+    ListPageDown, ListPageUp, ListUp, OpenFile, PaletteConfirm, PaletteDown, PaletteUp,
+    QuickLaunchTask, QuickTaskConfirm, QuickTaskDown, QuickTaskUp, Refresh, RepoPickerConfirm,
+    RepoPickerDown, RepoPickerUp, RevealFile, ScheduleDelete, ScheduleEdit, ScheduleFieldNext,
+    ScheduleFieldPrev, ScheduleNew, ScheduleSubmit, ScheduleToggleEnabled, SettingsActivate,
+    SettingsFieldNext, SettingsFieldPrev, SettingsSave, SettingsSectionNext, SettingsSectionPrev,
+    SettingsTest, TaskCancel, TaskConfirmAccept, TaskConfirmReject, TaskDismissLaunch,
+    TaskFilterNext, TaskFilterPrev, TaskRetry, TaskSearch, TextBackspace, TextCopy, TextCut,
+    TextDelete, TextDeleteWordBackward, TextDeleteWordForward, TextMoveDown, TextMoveEnd,
+    TextMoveHome, TextMoveLeft, TextMoveRight, TextMoveUp, TextMoveWordLeft, TextMoveWordRight,
+    TextNewline, TextPaste, TextSelectAll, TextSelectDown, TextSelectEnd, TextSelectHome,
+    TextSelectLeft, TextSelectRight, TextSelectUp, TextSelectWordLeft, TextSelectWordRight,
+    TogglePalette, ToggleShortcuts, WorkflowCancelRoot, WorkflowOpenInInbox, WorkflowRetryInstance,
+    WorkflowRootNext, WorkflowRootPrev,
 };
 use crate::catalog::{CatalogStatus, OneShotFocus};
 use crate::components;
@@ -3333,6 +3334,21 @@ impl Render for RootView {
             }))
             .on_action(cx.listener(|this, action: &GoSettings, window, cx| {
                 this.on_jump(action, window, cx);
+            }))
+            // The file-reference vocabulary is shared by Files, Changes and
+            // (later) terminal hyperlinks. Until a viewer or Files panel
+            // exists, the default action copies the repo-relative path.
+            .on_action(cx.listener(|this, action: &OpenFile, _window, cx| {
+                this.state.update(cx, |state, cx| {
+                    state.open_file(action.request.clone(), cx);
+                    cx.notify();
+                });
+            }))
+            .on_action(cx.listener(|this, action: &RevealFile, _window, cx| {
+                this.state.update(cx, |state, cx| {
+                    state.reveal_file(action.request.clone(), cx);
+                    cx.notify();
+                });
             }))
             .on_action(cx.listener(|this, _: &ListUp, window, cx| {
                 this.move_list(-1, window, cx);
