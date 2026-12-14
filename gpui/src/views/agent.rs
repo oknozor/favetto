@@ -178,26 +178,48 @@ impl AgentView {
         narrow: bool,
         cx: &mut Context<Self>,
     ) -> Div {
-        let (status, color) = if data.starting {
-            ("starting…".to_string(), theme.colors.accent)
+        let (status, color, icon, spinning) = if data.starting {
+            ("starting…".to_string(), theme.colors.accent, "✦", true)
         } else if let Some(exit) = data.exit {
             let code = exit
                 .code
                 .map(|code| format!(" · exit {code}"))
                 .unwrap_or_default();
-            (format!("ended{code}"), theme.colors.muted)
-        } else if data.session.is_some_and(|session| session.running) {
-            ("running".to_string(), theme.colors.accent)
-        } else if data.session.is_some() {
-            ("ended".to_string(), theme.colors.muted)
+            (
+                format!("ended{code}"),
+                theme.colors.muted,
+                SessionMenuState::Ended.icon(),
+                false,
+            )
+        } else if let Some(session) = data.session {
+            let state = SessionMenuState::from_live(session);
+            (
+                state.label().to_string(),
+                session_state_color(theme, state),
+                state.icon(),
+                state.is_running(),
+            )
         } else {
-            ("idle".to_string(), theme.colors.muted)
+            (
+                "idle".to_string(),
+                theme.colors.muted,
+                SessionMenuState::Idle.icon(),
+                false,
+            )
         };
         let usage = data
             .session
             .and_then(|session| session.usage.as_ref())
             .and_then(|usage| detail::usage_summary(Some(usage)));
-        let live = data.session.is_some_and(|session| session.running) && data.exit.is_none();
+        // An interactive session stays alive between turns; only a turn in
+        // flight (or one blocked on the user) can be interrupted.
+        let live = data.exit.is_none()
+            && data.session.is_some_and(|session| {
+                matches!(
+                    SessionMenuState::from_live(session),
+                    SessionMenuState::Running | SessionMenuState::AwaitingInput
+                )
+            });
         let busy = data.starting || data.closing;
         let cancel_pending = self.state.read(cx).detail_turn_cancel_pending();
 
@@ -318,8 +340,8 @@ impl AgentView {
                             .text_size(px(theme.font.xs))
                             .text_color(color)
                             .child(components::animated_icon(
-                                "✦",
-                                data.starting,
+                                icon,
+                                spinning,
                                 color,
                                 theme.font.xs,
                                 components::motion_id(
@@ -615,12 +637,7 @@ impl AgentView {
             let selectable = row.selectable();
             let selected = index == highlighted && selectable;
             let current = row.current;
-            let color = match row.state {
-                SessionMenuState::Active => theme.colors.success,
-                SessionMenuState::Loading => theme.colors.warning,
-                SessionMenuState::Ended => theme.colors.muted,
-                SessionMenuState::Failed | SessionMenuState::Unsupported => theme.colors.danger,
-            };
+            let color = session_state_color(theme, row.state);
             let id = row.id.clone();
             let focus = self.panel_rows.handle(row_focus_key(&row.id), cx);
             let click_focus = focus.clone();
@@ -669,6 +686,15 @@ impl AgentView {
                         .items_center()
                         .gap(px(theme.spacing.s2))
                         .min_w_0()
+                        .when_some(row.current_marker(), |row, marker| {
+                            row.child(
+                                div()
+                                    .flex_shrink_0()
+                                    .text_size(px(theme.font.xs))
+                                    .text_color(theme.colors.success)
+                                    .child(marker),
+                            )
+                        })
                         .child(
                             div()
                                 .flex_1()
@@ -678,13 +704,13 @@ impl AgentView {
                                 .text_color(theme.colors.text)
                                 .child(row.display_title()),
                         )
-                        .child(
-                            div()
-                                .flex_shrink_0()
-                                .text_size(px(theme.font.xs))
-                                .text_color(color)
-                                .child(row.state_label()),
-                        ),
+                        .child(components::animated_icon(
+                            row.status_icon(),
+                            row.status_animates(),
+                            color,
+                            theme.font.xs,
+                            components::motion_id("agent-session-row-status", &row.id),
+                        )),
                 )
                 .child(
                     div()
@@ -1378,6 +1404,18 @@ fn row_focus_key(id: &str) -> u64 {
     hasher.finish()
 }
 
+/// The semantic color for a session row/header state. The glyph carries the
+/// same distinction, so status is never conveyed by color alone.
+fn session_state_color(theme: &Theme, state: SessionMenuState) -> gpui::Rgba {
+    match state {
+        SessionMenuState::Running => theme.colors.accent,
+        SessionMenuState::AwaitingInput | SessionMenuState::Loading => theme.colors.warning,
+        SessionMenuState::Idle | SessionMenuState::Ended => theme.colors.muted,
+        SessionMenuState::Active => theme.colors.success,
+        SessionMenuState::Failed | SessionMenuState::Unsupported => theme.colors.danger,
+    }
+}
+
 fn meta(theme: &Theme, label: &str, value: &str) -> Div {
     div()
         .flex()
@@ -1687,5 +1725,35 @@ impl Render for AgentView {
                 }
             })
             .child(content)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn session_state_colors_distinguish_running_awaiting_failed_and_idle() {
+        let theme = Theme::for_appearance(gpui::WindowAppearance::Dark);
+        assert_eq!(
+            session_state_color(theme, SessionMenuState::Running),
+            theme.colors.accent
+        );
+        assert_eq!(
+            session_state_color(theme, SessionMenuState::AwaitingInput),
+            theme.colors.warning
+        );
+        assert_eq!(
+            session_state_color(theme, SessionMenuState::Failed),
+            theme.colors.danger
+        );
+        assert_ne!(
+            session_state_color(theme, SessionMenuState::Running),
+            session_state_color(theme, SessionMenuState::Idle)
+        );
+        assert_ne!(
+            session_state_color(theme, SessionMenuState::AwaitingInput),
+            session_state_color(theme, SessionMenuState::Failed)
+        );
     }
 }

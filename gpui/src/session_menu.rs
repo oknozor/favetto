@@ -9,17 +9,25 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use favetto_wire::model::{
-    AgentLoadState, AgentSessionHistoryEntry, AgentSessionInfo, AgentSessionState, Task,
+    AgentActivity, AgentLoadState, AgentSessionHistoryEntry, AgentSessionInfo, AgentSessionState,
+    Task,
 };
 use favetto_wire::Timestamp;
 
-use crate::inbox::elapsed_since;
+use crate::inbox::{elapsed_since, StatusKind};
 use crate::text_input::TextInput;
 
-/// The lifecycle label shown for one menu row.
+/// The lifecycle state shown for one menu row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SessionMenuState {
-    /// A live process is available to attach to.
+    /// A live session whose turn is in flight.
+    Running,
+    /// A live session that is alive and waiting for the next turn.
+    Idle,
+    /// A live session blocked on the user.
+    AwaitingInput,
+    /// A durable history record whose process is still alive, but whose turn
+    /// state is not reported. It is *not* proof that a turn is running.
     Active,
     /// A restore/launch is still in flight.
     Loading,
@@ -29,6 +37,74 @@ pub enum SessionMenuState {
     Failed,
     /// The record cannot be opened (missing ACP id or unavailable agent).
     Unsupported,
+}
+
+impl SessionMenuState {
+    /// Derive the display state from the live roster row.
+    ///
+    /// Turn activity is authoritative: an interactive session stays alive
+    /// between prompts, so process liveness alone cannot distinguish a working
+    /// agent from an idle one. Older daemons omit `activity`, in which case the
+    /// process flag remains the best available fallback.
+    pub fn from_live(session: &AgentSessionInfo) -> Self {
+        if session.load_state == AgentLoadState::Failed {
+            return Self::Failed;
+        }
+        if session.load_state == AgentLoadState::Loading {
+            return Self::Loading;
+        }
+        if session.awaiting_input.is_some()
+            || matches!(session.activity, Some(AgentActivity::Waiting { .. }))
+        {
+            return Self::AwaitingInput;
+        }
+        match session.activity {
+            Some(
+                AgentActivity::Starting
+                | AgentActivity::Thinking
+                | AgentActivity::Responding
+                | AgentActivity::Tool { .. },
+            ) => Self::Running,
+            Some(AgentActivity::Idle) => Self::Idle,
+            Some(AgentActivity::Exited { .. }) => Self::Ended,
+            Some(AgentActivity::Waiting { .. }) => Self::AwaitingInput,
+            None if session.running => Self::Running,
+            None => Self::Ended,
+        }
+    }
+
+    /// The short lifecycle label, used by tests and accessible fallback text.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Running => StatusKind::Running.label(),
+            Self::Idle => "idle",
+            Self::AwaitingInput => StatusKind::AwaitingInput.label(),
+            Self::Active => "active",
+            Self::Loading => "loading",
+            Self::Ended => "ended",
+            Self::Failed => StatusKind::Failed.label(),
+            Self::Unsupported => "cannot load",
+        }
+    }
+
+    /// The glyph that carries the state independently of color.
+    pub fn icon(self) -> &'static str {
+        match self {
+            Self::Running => StatusKind::Running.icon(),
+            Self::Idle => "○",
+            Self::AwaitingInput => StatusKind::AwaitingInput.icon(),
+            Self::Active => "◉",
+            Self::Loading => StatusKind::Pending.icon(),
+            Self::Ended => StatusKind::Cancelled.icon(),
+            Self::Failed => StatusKind::Failed.icon(),
+            Self::Unsupported => StatusKind::Neutral.icon(),
+        }
+    }
+
+    /// Whether this state is an in-flight turn whose glyph should spin.
+    pub fn is_running(self) -> bool {
+        self == Self::Running
+    }
 }
 
 /// The section a row belongs to in the side panel.
@@ -86,7 +162,8 @@ impl SessionMenuRow {
         !self.current && self.action != SessionMenuAction::None
     }
 
-    /// The short lifecycle label.
+    /// The short lifecycle label, kept as the accessible fallback text.
+    #[allow(dead_code)]
     pub fn state_label(&self) -> &'static str {
         if self.current {
             return "current";
@@ -94,13 +171,23 @@ impl SessionMenuRow {
         if self.awaiting_input {
             return "awaiting input";
         }
-        match self.state {
-            SessionMenuState::Active => "running",
-            SessionMenuState::Loading => "loading",
-            SessionMenuState::Ended => "ended",
-            SessionMenuState::Failed => "failed",
-            SessionMenuState::Unsupported => "cannot load",
-        }
+        self.state.label()
+    }
+
+    /// The glyph that marks the displayed conversation, when this is its row.
+    pub fn current_marker(&self) -> Option<&'static str> {
+        self.current.then_some("▸")
+    }
+
+    /// The lifecycle glyph. Running rows animate through
+    /// [`components::animated_icon`](crate::components::animated_icon).
+    pub fn status_icon(&self) -> &'static str {
+        self.state.icon()
+    }
+
+    /// Whether the lifecycle glyph should animate.
+    pub fn status_animates(&self) -> bool {
+        self.state.is_running()
     }
 
     /// The primary label. It never exposes the raw Favetto-local session id.
@@ -150,9 +237,12 @@ impl SessionMenuRow {
         Some(self.detail.clone().unwrap_or_else(|| match self.state {
             SessionMenuState::Failed => "This session failed and cannot be loaded.".to_string(),
             SessionMenuState::Unsupported => "This session cannot be restored.".to_string(),
-            SessionMenuState::Active | SessionMenuState::Ended | SessionMenuState::Loading => {
-                "This session cannot be opened.".to_string()
-            }
+            SessionMenuState::Running
+            | SessionMenuState::Idle
+            | SessionMenuState::AwaitingInput
+            | SessionMenuState::Active
+            | SessionMenuState::Ended
+            | SessionMenuState::Loading => "This session cannot be opened.".to_string(),
         }))
     }
 }
@@ -183,18 +273,11 @@ fn row_from_live(
     tasks: &HashMap<String, &Task>,
     current: Option<&str>,
 ) -> SessionMenuRow {
-    let (state, action, detail) = if session.load_state == AgentLoadState::Failed {
-        (
-            SessionMenuState::Failed,
-            SessionMenuAction::None,
-            session.load_error.clone(),
-        )
-    } else if session.load_state == AgentLoadState::Loading {
-        (SessionMenuState::Loading, SessionMenuAction::None, None)
-    } else if session.running {
-        (SessionMenuState::Active, SessionMenuAction::Attach, None)
-    } else {
-        (SessionMenuState::Ended, SessionMenuAction::Attach, None)
+    let state = SessionMenuState::from_live(session);
+    let (action, detail) = match state {
+        SessionMenuState::Failed => (SessionMenuAction::None, session.load_error.clone()),
+        SessionMenuState::Loading => (SessionMenuAction::None, None),
+        _ => (SessionMenuAction::Attach, None),
     };
     SessionMenuRow {
         id: session.id.clone(),
@@ -208,7 +291,8 @@ fn row_from_live(
         state,
         action,
         detail,
-        awaiting_input: session.awaiting_input.is_some(),
+        awaiting_input: session.awaiting_input.is_some()
+            || matches!(session.activity, Some(AgentActivity::Waiting { .. })),
         current: current == Some(session.id.as_str()),
         group: SessionMenuGroup::Live,
         updated_at,
@@ -541,7 +625,8 @@ fn selectable_indices(rows: &[SessionMenuRow]) -> Vec<usize> {
 mod tests {
     use super::*;
     use favetto_wire::model::{
-        AgentBackend, AgentLoadState, AwaitingInputKind, AwaitingInputReason,
+        AgentActivity, AgentBackend, AgentLoadState, AwaitingInputKind, AwaitingInputReason,
+        InputRequest,
     };
     use favetto_wire::Timestamp;
     use uuid::Uuid;
@@ -745,6 +830,112 @@ mod tests {
         assert_eq!(rows[0].action, SessionMenuAction::Attach);
         assert_eq!(rows[1].state_label(), "ended");
         assert_eq!(rows[1].action, SessionMenuAction::Attach);
+    }
+
+    #[test]
+    fn live_turn_activity_distinguishes_running_idle_and_ended() {
+        let mut thinking = session("thinking", true, None);
+        thinking.activity = Some(AgentActivity::Thinking);
+        let mut responding = session("responding", true, None);
+        responding.activity = Some(AgentActivity::Responding);
+        let mut tool = session("tool", true, None);
+        tool.activity = Some(AgentActivity::Tool {
+            name: "bash".to_string(),
+            description: None,
+        });
+        let mut idle = session("idle", true, None);
+        idle.activity = Some(AgentActivity::Idle);
+        let mut exited = session("exited", true, None);
+        exited.activity = Some(AgentActivity::Exited { code: Some(0) });
+        let stopped = session("stopped", false, None);
+
+        let rows = merge_rows(
+            &[thinking, responding, tool, idle, exited, stopped],
+            &[],
+            &[],
+            None,
+        );
+        for row in &rows[..3] {
+            assert_eq!(row.state, SessionMenuState::Running);
+            assert_eq!(row.state_label(), "running");
+            assert!(row.status_animates());
+            assert_eq!(row.action, SessionMenuAction::Attach);
+        }
+        assert_eq!(rows[3].state, SessionMenuState::Idle);
+        assert_eq!(rows[3].state_label(), "idle");
+        assert!(!rows[3].status_animates());
+        assert_eq!(rows[4].state, SessionMenuState::Ended);
+        assert_eq!(rows[4].state_label(), "ended");
+        assert_eq!(rows[5].state, SessionMenuState::Ended);
+    }
+
+    #[test]
+    fn waiting_activity_is_awaiting_input_without_an_awaiting_reason() {
+        let mut waiting = session("waiting", true, None);
+        waiting.activity = Some(AgentActivity::Waiting {
+            request: InputRequest {
+                id: "perm".to_string(),
+                kind: AwaitingInputKind::Permission,
+                message: "Allow?".to_string(),
+                options: Vec::new(),
+                allow_always: false,
+                form: None,
+            },
+        });
+        let rows = merge_rows(&[waiting], &[], &[], None);
+        assert_eq!(rows[0].state, SessionMenuState::AwaitingInput);
+        assert_eq!(rows[0].state_label(), "awaiting input");
+        assert!(rows[0].awaiting_input);
+        assert!(!rows[0].status_animates());
+    }
+
+    #[test]
+    fn missing_activity_falls_back_to_process_liveness() {
+        let live = merge_rows(&[session("live", true, None)], &[], &[], None);
+        assert_eq!(live[0].state, SessionMenuState::Running);
+        assert_eq!(live[0].state_label(), "running");
+
+        let stopped = merge_rows(&[session("stopped", false, None)], &[], &[], None);
+        assert_eq!(stopped[0].state, SessionMenuState::Ended);
+        assert_eq!(stopped[0].state_label(), "ended");
+    }
+
+    #[test]
+    fn a_history_only_active_row_is_active_not_running() {
+        let history = vec![history(
+            "active",
+            AgentSessionState::Active,
+            true,
+            None,
+            None,
+        )];
+        let rows = merge_rows(&[], &history, &[], None);
+        assert_eq!(rows[0].state, SessionMenuState::Active);
+        assert_eq!(rows[0].state_label(), "active");
+        assert_eq!(rows[0].action, SessionMenuAction::Attach);
+    }
+
+    #[test]
+    fn every_state_has_a_distinct_glyph_and_the_current_marker_is_separate() {
+        let states = [
+            SessionMenuState::Running,
+            SessionMenuState::Idle,
+            SessionMenuState::AwaitingInput,
+            SessionMenuState::Active,
+            SessionMenuState::Loading,
+            SessionMenuState::Ended,
+            SessionMenuState::Failed,
+            SessionMenuState::Unsupported,
+        ];
+        let icons: Vec<_> = states.iter().map(|state| state.icon()).collect();
+        let unique: std::collections::HashSet<_> = icons.iter().collect();
+        assert_eq!(unique.len(), icons.len(), "each state has its own glyph");
+        assert!(icons.iter().all(|icon| !icon.is_empty()));
+
+        let rows = merge_rows(&[session("current", true, None)], &[], &[], Some("current"));
+        assert_eq!(rows[0].state_label(), "current");
+        assert_eq!(rows[0].current_marker(), Some("▸"));
+        assert!(!icons.contains(&"▸"), "current has its own marker");
     }
 
     #[test]
