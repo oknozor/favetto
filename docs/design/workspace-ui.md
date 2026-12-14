@@ -265,18 +265,23 @@ pub enum RevealFileRequest {
 
 - A path is always repo-relative, `/`-separated and never absolute. The repo
   name is mandatory, so a reference cannot silently apply to another checkout.
-- `OpenFile` is "activate this file in the default surface". `RevealFile` is
-  "show this file in the Files panel" and never opens a viewer.
+- `OpenFile` is "activate this file in the default surface": the read-only
+  file viewer (#671) handles it and opens the repo-qualified path. `RevealFile`
+  is "show this file in the Files panel" and never opens a viewer.
 - Routing order: an open document viewer handles `OpenFile`; otherwise the
-  Files panel selects the path, and the existing copy toast confirms the
-  repo-relative path. `RevealFile` always prefers the Files panel.
+  Files panel selects the path and confirms the repo-relative path. `RevealFile`
+  always prefers the Files panel.
+- Activating a file in the Files tree (Enter/Space, double-click or click
+  activation) opens the same viewer; `c` / **Copy path** is the explicit
+  copy-path action and directory activation is unchanged.
 - The terminal may emit a `FileRef` later without knowing which surface opens
   it; hyperlinks are out of scope for #637.
 - The handler must not join the path to a client root or read the file. The
-  daemon validates paths against a revision or a file snapshot.
+  daemon validates paths against a revision or a bounded read (`repos.read_file`)
+  for the viewer.
 
-The default handler is intentionally useful before an editor exists: selecting
-and copying the path is a complete v1 action, not a placeholder that fails.
+The copy fallback remains only for callers with no viewer surface available;
+the file viewer itself is strictly read-only and never mutates the checkout.
 
 ---
 
@@ -295,6 +300,7 @@ pub struct DocumentLine {
     pub number: Option<u32>,
     pub text: String,
     pub decoration: LineDecoration,
+    pub spans: Vec<SyntaxSpan>, // byte ranges into `text`, purely visual
 }
 
 pub enum LineDecoration {
@@ -321,8 +327,20 @@ pub struct DocumentState {
   lines, so status is never color-only.
 - Calm empty, loading, error and truncated states.
 - The model is editor-ready (lines and selection are separate), but this
-  program adds no mutation, save, undo, cursor placement, syntax highlighting,
-  LSP or tree-sitter.
+  program adds no mutation, save, undo, cursor placement, LSP or editor.
+- The read-only file viewer (#671) extends each row with cached `SyntaxSpan`
+  byte ranges and shapes visible rows as theme-coloured runs. Tree-sitter
+  parsing runs off the UI frame in the GPUI process once per repo/path/content
+  revision; the cache is keyed by content hash and invalidated on reload,
+  file-path change or repo switch. Selection and copy still use the exact raw
+  source text; syntax styling never changes offsets, line numbers, horizontal
+  scrolling or truncation. Unknown, binary and unparseable files stay plain
+  monospace, and Changes keeps its current plain diff appearance.
+- The viewer's own header and state surface expose explicit loading, empty,
+  binary, invalid-UTF-8, truncated, error/Retry/Copy-error, unavailable,
+  missing, permission-denied and stale states, plus **Copy path**, **Copy
+  file** / **Copy selection**, **Reload** and **Close**. It has no editable
+  buffer: paste and editing shortcuts are no-ops.
 - The terminal does **not** use this view. It needs `alacritty_terminal`'s VTE
   grid, cursor, scrollback and ANSI palette.
 - Reuse the existing selection/text-measurement primitives where they fit;
@@ -401,8 +419,34 @@ Rules:
 - Paths returned to the client are repo-relative and `/`-separated; absolute
   daemon paths are display-only and are never joined by the client.
 
-The Files RPC and the diff RPC add their payloads on top of these helpers; this
-foundation slice adds no feature method.
+The Files RPC, the bounded file-read RPC and the diff RPC add their payloads on
+top of these helpers; this foundation slice adds no feature method.
+
+### Bounded file reads (`repos.read_file`)
+
+`crates/favetto/src/repo_read.rs` also owns `read_repo_file`, called by
+`repos.read_file` on the blocking pool under a per-request timeout. The client
+sends a registered repo name plus a repo-relative `/`-separated path; the daemon
+never accepts an absolute/client filesystem path or a cwd.
+
+- Resolve through `read_repo`: unknown names and a missing active repo are
+  `InvalidParams`, while an unavailable checkout returns a typed `unavailable`
+  status instead of an internal error.
+- Validate every path component: reject empty, absolute, `.`, `..`, `.git`,
+  backslash and NUL components; walk components with `symlink_metadata` so
+  symlinks are never followed; reject directories and special files; confirm
+  the resolved path stays inside the checkout and read only regular files.
+- Bound reads by bytes (`FILE_READ_MAX_BYTES`) and lines
+  (`FILE_READ_MAX_LINES`) and report `truncated: true` with the readable prefix
+  instead of streaming an unbounded file. A byte-cap boundary that splits a
+  UTF-8 character is trimmed to the valid prefix, not reported as invalid UTF-8.
+- Classify binary (NUL byte), invalid UTF-8, missing, permission-denied,
+  not-a-file, symlink and invalid-path results with the typed `RepoFileStatus`
+  enum and display `reason`; content is empty for non-`ok` statuses.
+- Reads open files read-only and never write to the checkout. Tests cover
+  traversal, absolute/`.git` paths, symlinks, special files, missing paths,
+  binary/NUL, invalid UTF-8, byte/line truncation, unavailable checkouts and
+  the blocking-pool timeout.
 
 ---
 
@@ -421,6 +465,10 @@ New repo-scoped methods live beside `REPOS_*` in
 6. Add the GPUI typed call in `gpui/src/transport.rs`.
 7. Regenerate `docs/reference/remote-api.md` and
    `docs/public/favetto-schema.json`; never edit them by hand.
+
+The Files viewer adds `repos.read_file` (`ReposReadFileParams` /
+`ReposReadFileResult`) beside `repos.files`; `repos.files` still returns paths
+only, and all file contents flow through the bounded read method above.
 
 Shared shapes:
 
@@ -445,8 +493,8 @@ Precedence, most specific last:
 1. `Root` and the active route (`Tasks`, `Agent`, `Catalog`, `Workflows`,
    `Schedules`, `Settings`, `Changes`).
 2. Typed-text suppression: `Search`, `TextField`, `Multiline`.
-3. Panel contexts attached to the focused element: `Files`, `Changes`,
-   `Terminal`, `Sessions`.
+3. Panel contexts attached to the focused element: `Files`, `FileViewer`,
+   `Changes`, `Terminal`, `Sessions`.
 4. Modals and sheets: `Palette`, `Shortcuts`, `RepoPicker`, `Confirm`,
    `Launch`, `Oneshot`, `Sheet`, `Elicitation`.
 
@@ -466,8 +514,9 @@ Rules:
 - Panel toggles are unavailable while a modal overlay owns the keyboard,
   matching the existing `QuickLaunchTask` guards (`gpui/src/actions.rs:269-275`).
 - Closing a Files/Changes/terminal panel returns focus to the route content or
-  the top-bar control that opened it. Closing the terminal or hiding the panel
-  does not kill a shell.
+  the top-bar control that opened it. Closing the read-only file viewer returns
+  focus to the Files tree when the panel is open, otherwise to the shell.
+  Closing the terminal or hiding the panel does not kill a shell.
 - `Tab`/`Shift+Tab` are shell input in the terminal, not focus traversal.
   Leaving the terminal is by click, another shortcut or hiding the panel.
 
@@ -588,8 +637,11 @@ Gates:
 
 ## 14. Non-goals and decisions
 
-- The document view is read-only. No editing, saving, undo, LSP, tree-sitter or
-  full IDE.
+- The document view is read-only. No editing, saving, undo, cursor placement,
+  IME composition, LSP, diagnostics, folding, minimap, multiple editor tabs or
+  full IDE. The file viewer adds whole-file Tree-sitter syntax highlighting
+  (#671) but tree-sitter injections beyond basic highlighting, file watching
+  and binary/image previews remain out of scope.
 - #635 remains a navigator: no preview, `@path` insertion, mutations, git
   status, diagnostics, drag-and-drop, multi-select or watcher.
 - #637 remains a local client terminal: no daemon/remote terminal, no ACP

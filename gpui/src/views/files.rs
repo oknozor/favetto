@@ -156,7 +156,7 @@ impl FilesView {
 
     fn copy_path(&mut self, cx: &mut Context<Self>) {
         self.state.update(cx, |state, cx| {
-            state.activate_repo_files_selection(cx);
+            state.copy_repo_files_selection_path(cx);
         });
         self.notify_state(cx);
     }
@@ -597,7 +597,7 @@ impl FilesView {
                                     if is_dir {
                                         this.toggle_row(&path, cx);
                                     } else if double {
-                                        this.copy_path(cx);
+                                        this.activate(cx);
                                     }
                                 });
                             })

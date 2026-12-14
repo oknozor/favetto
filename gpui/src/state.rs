@@ -38,6 +38,7 @@ use crate::daemon_config::{DaemonConfigState, DaemonConfigStatus};
 use crate::detail::{DetailTab, PendingElicitation, PendingRequest, TaskDetail};
 use crate::diff::{DiffSide, DiffState};
 use crate::file_ref::{OpenFileRequest, RepoPath, RevealFileRequest};
+use crate::file_view::{AcceptOutcome, FileViewState};
 use crate::files::{RepoFiles, RepoFilesSnapshot};
 use crate::inbox::{self, InboxKey, InboxRows};
 use crate::launch::{self, LaunchFailure};
@@ -353,6 +354,8 @@ pub struct ClientState {
     files_filter_active: bool,
     /// The Files filter text (session-scoped).
     files_filter: TextInput,
+    /// The read-only Files file viewer state (one file at a time).
+    file_view: FileViewState,
     /// The docked left width the shell reserved for Files on the last frame.
     workspace_left_dock: f32,
     /// The Ctrl+P quick-launch picker, independent of the Catalog surface.
@@ -461,6 +464,7 @@ impl ClientState {
             files_panel_width: FilesPanelWidth::default(),
             files_filter_active: false,
             files_filter: TextInput::default(),
+            file_view: FileViewState::default(),
             workspace_left_dock: 0.0,
             quick_tasks: QuickTaskPicker::default(),
             shell_focus: None,
@@ -1969,7 +1973,10 @@ impl ClientState {
                 match result {
                     Ok(result) if result.repo == repo => {
                         let snapshot = RepoFilesSnapshot::from_result(result);
+                        let repo_name = snapshot.repo.clone();
+                        let files = snapshot.files.clone();
                         if self.repo_files_load.accept(request_id, snapshot.clone()) {
+                            self.file_view.reconcile_files_snapshot(&repo_name, &files);
                             self.repo_files.apply(snapshot);
                         }
                     }
@@ -1983,6 +1990,29 @@ impl ClientState {
                         self.repo_files_load.fail(
                             request_id,
                             format!("Could not load repository files: {error}."),
+                        );
+                    }
+                }
+            }
+            Update::RepoFileLoaded { request, result } => {
+                // `repos.read_file` is repo-scoped by name, and the viewer's
+                // request identity plus `invalidate_repo` on a switch drop
+                // stale replies; a named OpenFile request can still resolve
+                // its own repo while another repo is active.
+                match result {
+                    Ok(result) => match self.file_view.accept(&request, *result) {
+                        AcceptOutcome::Applied(Some(job)) => self.start_file_highlight(job, cx),
+                        AcceptOutcome::Applied(None) | AcceptOutcome::Rejected => {}
+                    },
+                    Err(error) => {
+                        if error.is_unauthorized() {
+                            self.connection = ConnectionState::Unauthorized {
+                                token_path: self.config.token_source.label(),
+                            };
+                        }
+                        self.file_view.fail(
+                            &request,
+                            format!("Could not load {}: {error}.", request.path),
                         );
                     }
                 }
@@ -3506,13 +3536,120 @@ impl ClientState {
         repo_checkout(&self.repos, self.active_repo.as_deref())
     }
 
-    /// Perform the default `OpenFile` action.
-    ///
-    /// There is no document viewer yet, so the complete v1 action is to copy
-    /// the repo-relative path with the standard toast. Once the viewer lands it
-    /// can take precedence here without changing the action vocabulary.
+    /// Perform the `OpenFile` action: open the repo-qualified file in the
+    /// read-only viewer. The repo name is preserved so a stale request can
+    /// never read another checkout's file.
     pub fn open_file(&mut self, request: OpenFileRequest, cx: &mut Context<Self>) {
-        self.copy_repo_path(request.repo_path(), cx);
+        let path = request.repo_path();
+        self.open_file_viewer(&path.repo, &path.path, cx);
+    }
+
+    /// Open (or replace) the read-only viewer for one repo-relative file.
+    pub fn open_file_viewer(&mut self, repo: &str, path: &str, cx: &mut Context<Self>) {
+        // The viewer owns the keyboard; a half-typed Files filter must not
+        // capture paste or typed characters as an invisible editable buffer.
+        self.files_filter_active = false;
+        let request = self.file_view.begin_open(repo, path);
+        match &self.runtime {
+            Some(runtime) => runtime.load_repo_file(request),
+            None => {
+                self.file_view.fail(
+                    &request,
+                    "The transport is not running, so the file could not be loaded.",
+                );
+            }
+        }
+        cx.notify();
+    }
+
+    /// Reload the currently open file in the viewer.
+    pub fn reload_file_viewer(&mut self, cx: &mut Context<Self>) {
+        let Some(request) = self.file_view.begin_reload() else {
+            return;
+        };
+        match &self.runtime {
+            Some(runtime) => runtime.load_repo_file(request),
+            None => {
+                self.file_view.fail(
+                    &request,
+                    "The transport is not running, so the file could not be loaded.",
+                );
+            }
+        }
+        cx.notify();
+    }
+
+    /// Retry a failed viewer read (same target, fresh request id).
+    pub fn retry_file_viewer(&mut self, cx: &mut Context<Self>) {
+        self.reload_file_viewer(cx);
+    }
+
+    /// Close the viewer and invalidate its in-flight request.
+    pub fn close_file_viewer(&mut self, cx: &mut Context<Self>) {
+        self.file_view.close();
+        cx.notify();
+    }
+
+    /// Copy the viewer's repo-relative path (even while loading/error).
+    pub fn copy_file_viewer_path(&mut self, cx: &mut Context<Self>) {
+        if let Some(path) = self.file_view.target().map(|target| target.path.clone()) {
+            self.copy_to_clipboard(path, cx);
+        }
+    }
+
+    /// Copy the currently loaded file text (bounded to what was loaded, never
+    /// inventing text lost to truncation).
+    pub fn copy_file_viewer_file(&mut self, cx: &mut Context<Self>) {
+        if let Some(content) = self.file_view.content().map(str::to_string) {
+            self.copy_to_clipboard(content, cx);
+        }
+    }
+
+    /// Copy the active read-only selection inside the document viewer.
+    pub fn copy_file_viewer_selection(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.copy_selection(cx) {
+            true
+        } else {
+            self.show_toast(
+                ToastKind::Info,
+                "Select some text in the file first.".to_string(),
+                cx,
+            );
+            false
+        }
+    }
+
+    /// Spawn the Tree-sitter highlight off the UI frame; the result is accepted
+    /// only while the same repo/path/content revision is still current.
+    fn start_file_highlight(
+        &mut self,
+        job: crate::file_view::HighlightJob,
+        cx: &mut Context<Self>,
+    ) {
+        let key = job.key.clone();
+        let language = job.language;
+        let content = job.content.clone();
+        let parse = cx
+            .background_executor()
+            .spawn(async move { crate::syntax::highlight_lines(language, &content) });
+        cx.spawn(async move |weak, cx| {
+            let spans = parse.await;
+            let _ = weak.update(cx, |this: &mut Self, cx| {
+                this.file_view.complete_highlight(&key, spans);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// The read-only file viewer model.
+    pub fn file_view(&self) -> &FileViewState {
+        &self.file_view
+    }
+
+    /// Whether the file viewer surface is open.
+    pub fn file_viewer_open(&self) -> bool {
+        self.file_view.is_open()
     }
 
     /// Perform the default `RevealFile` action.
@@ -4384,6 +4521,7 @@ impl ClientState {
     /// active repo the model is cleared and the panel renders its explicit
     /// select-a-repository state.
     pub fn refresh_repo_files(&mut self) {
+        self.file_view.invalidate_pending_on_refresh();
         let Some(repo) = self.active_repo.clone() else {
             self.repo_files.reset();
             self.repo_files_load.clear();
@@ -4509,8 +4647,28 @@ impl ClientState {
         };
     }
 
-    /// Copy the highlighted file path (the panel's v1 activation).
+    /// Activate the highlighted Files row: open files in the read-only viewer
+    /// and leave directories unchanged.
     pub fn activate_repo_files_selection(&mut self, cx: &mut Context<Self>) {
+        if self.repo_files.selected_is_dir() {
+            return;
+        }
+        let Some(path) = self.repo_files.selection_path().map(str::to_string) else {
+            return;
+        };
+        let Some(repo) = self
+            .repo_files
+            .repo()
+            .map(str::to_string)
+            .or_else(|| self.active_repo.clone())
+        else {
+            return;
+        };
+        self.open_file_viewer(&repo, &path, cx);
+    }
+
+    /// Copy the highlighted Files row's repo-relative path (`c` / Copy path).
+    pub fn copy_repo_files_selection_path(&mut self, cx: &mut Context<Self>) {
         if let Some(path) = self.repo_files.selection_path().map(str::to_string) {
             if !self.repo_files.selected_is_dir() {
                 self.copy_to_clipboard(path, cx);
@@ -4565,6 +4723,7 @@ impl ClientState {
             // and fetch the new one while the panel stays open.
             self.repo_files.reset();
             self.repo_files_load.clear();
+            self.file_view.invalidate_repo(self.active_repo.as_deref());
             if self.files_panel_open && self.runtime.is_some() {
                 self.refresh_repo_files();
             }
@@ -5264,6 +5423,11 @@ impl ClientState {
         }
         if self.detail_prompt_active() {
             return Some(TextTarget::DetailPrompt);
+        }
+        if self.file_viewer_open() {
+            // The read-only viewer owns the keyboard; no hidden route field
+            // (search, filter, diff filter) may receive typing or paste.
+            return None;
         }
         let route_target = match self.active_route {
             Route::Inbox => {
@@ -7193,6 +7357,7 @@ impl ClientState {
             files_panel_width: FilesPanelWidth::default(),
             files_filter_active: false,
             files_filter: TextInput::default(),
+            file_view: FileViewState::default(),
             workspace_left_dock: 0.0,
             quick_tasks: QuickTaskPicker::default(),
             shell_focus: None,
@@ -7225,6 +7390,33 @@ impl ClientState {
     pub(crate) fn fail_repo_files_for_test(&mut self, message: &str) {
         let request_id = self.repo_files_load.begin();
         self.repo_files_load.fail(request_id, message.to_string());
+    }
+    /// Install one `repos.read_file` result without a runtime; optionally
+    /// complete the background highlight synchronously for view tests.
+    pub(crate) fn apply_file_result_for_test(
+        &mut self,
+        repo: &str,
+        path: &str,
+        result: favetto_wire::rpc::ReposReadFileResult,
+        highlight: bool,
+    ) -> Option<crate::file_view::HighlightJob> {
+        let request = self.file_view.begin_open(repo, path);
+        match self.file_view.accept(&request, result) {
+            AcceptOutcome::Applied(Some(job)) => {
+                if highlight {
+                    let spans = crate::file_view::highlight_job_lines(&job);
+                    self.file_view.complete_highlight(&job.key, spans);
+                }
+                Some(job)
+            }
+            _ => None,
+        }
+    }
+
+    /// Install a failed viewer read without a runtime.
+    pub(crate) fn apply_file_error_for_test(&mut self, repo: &str, path: &str, message: &str) {
+        let request = self.file_view.begin_open(repo, path);
+        self.file_view.fail(&request, message.to_string());
     }
 }
 
@@ -7682,7 +7874,45 @@ mod tests {
     }
 
     #[gpui::test]
-    fn open_and_reveal_copy_the_repo_relative_path(cx: &mut gpui::TestAppContext) {
+    fn the_file_viewer_highlights_loaded_content_off_the_ui_frame(cx: &mut gpui::TestAppContext) {
+        let state = cx.update(|cx| cx.new(|_| ClientState::test_instance()));
+        let job = state.update(cx, |state, cx| {
+            let request = state.file_view.begin_open("favetto", "src/lib.rs");
+            let result = favetto_wire::rpc::ReposReadFileResult {
+                repo: "favetto".to_string(),
+                path: "src/lib.rs".to_string(),
+                available: true,
+                status: favetto_wire::rpc::RepoFileStatus::Ok,
+                reason: None,
+                content: "fn main() {}\n".to_string(),
+                truncated: false,
+                bytes: 13,
+            };
+            let job = match state.file_view.accept(&request, result) {
+                AcceptOutcome::Applied(Some(job)) => job,
+                other => panic!("expected highlight job, got {other:?}"),
+            };
+            state.start_file_highlight(job.clone(), cx);
+            job
+        });
+        cx.run_until_parked();
+        state.read_with(cx, |state, _cx| {
+            assert!(matches!(
+                state.file_view().view(),
+                crate::file_view::FileView::Ready { .. }
+            ));
+            let document = state.file_view().document().expect("highlighted document");
+            assert!(document.lines[0]
+                .spans
+                .iter()
+                .any(|span| span.class == crate::syntax::SyntaxClass::Keyword));
+            assert_eq!(document.text(), "fn main() {}\n");
+        });
+        assert_eq!(job.language, crate::syntax::FileLanguage::Rust);
+    }
+
+    #[gpui::test]
+    fn open_opens_the_viewer_while_reveal_only_copies_the_repo_path(cx: &mut gpui::TestAppContext) {
         let state = cx.update(|cx| cx.new(|_| ClientState::test_instance()));
 
         state.update(cx, |state, cx| {
@@ -7696,9 +7926,18 @@ mod tests {
                 cx,
             );
         });
+        assert!(state.read_with(cx, |state, _cx| state.file_viewer_open()));
+        assert_eq!(
+            state.read_with(cx, |state, _cx| { state.file_view().target().cloned() }),
+            Some(crate::file_view::FileTarget::new(
+                "favetto",
+                "gpui/src/state.rs"
+            ))
+        );
         assert_eq!(
             cx.update(|cx| cx.read_from_clipboard().and_then(|item| item.text())),
-            Some("gpui/src/state.rs".to_string())
+            None,
+            "OpenFile opens the viewer instead of copying the path"
         );
 
         state.update(cx, |state, cx| {

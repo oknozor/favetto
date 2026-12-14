@@ -300,6 +300,8 @@ typed_calls! {
     repos_activate => ReposActivateCall,
     /// `repos.files`.
     repos_files => ReposFilesCall,
+    /// `repos.read_file`.
+    repos_read_file => ReposReadFileCall,
     /// `repos.diff_targets`.
     repos_diff_targets => ReposDiffTargetsCall,
     /// `repos.diff`.
@@ -446,6 +448,27 @@ mod tests {
             Frame::Request(request) => {
                 assert_eq!(request.method, method::REPOS_ACTIVATE);
                 assert!(request.params["name"].is_null());
+            }
+            other => panic!("expected a request frame, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn repo_read_file_request_uses_the_registry_name_and_relative_path() {
+        let read = encode_request::<ReposReadFileCall>(
+            43,
+            &ReposReadFileParams {
+                repo: Some("favetto".to_string()),
+                path: "gpui/src/state.rs".to_string(),
+            },
+        )
+        .expect("encode read file");
+        let frame: Frame = rmp_serde::from_slice(&read).expect("decode frame");
+        match frame {
+            Frame::Request(request) => {
+                assert_eq!(request.method, method::REPOS_READ_FILE);
+                assert_eq!(request.params["repo"], "favetto");
+                assert_eq!(request.params["path"], "gpui/src/state.rs");
             }
             other => panic!("expected a request frame, got {other:?}"),
         }

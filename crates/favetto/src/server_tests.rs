@@ -3724,6 +3724,117 @@ async fn repos_files_is_repo_scoped_and_reports_unavailable_checkouts() {
 }
 
 #[tokio::test]
+async fn repos_read_file_is_repo_scoped_bounded_and_typed() {
+    let dir = temp_dir("repos-read-file");
+    let tasks_dir = dir.join("tasks");
+    std::fs::create_dir_all(&tasks_dir).unwrap();
+    let repo = make_repo(&dir, "readable");
+    let git = std::process::Command::new("git")
+        .arg("-C")
+        .arg(&repo)
+        .args(["init", "-q"])
+        .status()
+        .unwrap();
+    assert!(git.success());
+    std::fs::create_dir_all(repo.join("src")).unwrap();
+    std::fs::write(repo.join("src/main.rs"), "fn main() {}\n").unwrap();
+    std::fs::write(repo.join("binary.bin"), b"a\0b").unwrap();
+    std::fs::write(repo.join("invalid.txt"), b"ok\xff").unwrap();
+    let many = (0..crate::repo_read::FILE_READ_MAX_LINES + 2)
+        .map(|index| format!("line {index}\n"))
+        .collect::<String>();
+    std::fs::write(repo.join("many.txt"), many).unwrap();
+
+    let state = test_state(&dir, &tasks_dir).await;
+    call_ok(
+        &state,
+        method::REPOS_ADD,
+        serde_json::json!({ "path": repo.to_string_lossy() }),
+    )
+    .await;
+
+    // Named repo resolution without an active repo.
+    let ok = call_ok(
+        &state,
+        method::REPOS_READ_FILE,
+        serde_json::json!({ "repo": "readable", "path": "src/main.rs" }),
+    )
+    .await;
+    assert_eq!(ok["repo"], "readable");
+    assert_eq!(ok["path"], "src/main.rs");
+    assert_eq!(ok["status"], "ok");
+    assert_eq!(ok["available"], true);
+    assert_eq!(ok["content"], "fn main() {}\n");
+    assert_eq!(ok["truncated"], false);
+
+    let binary = call_ok(
+        &state,
+        method::REPOS_READ_FILE,
+        serde_json::json!({ "repo": "readable", "path": "binary.bin" }),
+    )
+    .await;
+    assert_eq!(binary["status"], "binary");
+    assert_eq!(binary["available"], true);
+    assert_eq!(binary["content"], "");
+
+    let invalid = call_ok(
+        &state,
+        method::REPOS_READ_FILE,
+        serde_json::json!({ "repo": "readable", "path": "invalid.txt" }),
+    )
+    .await;
+    assert_eq!(invalid["status"], "invalid_utf8");
+    assert_eq!(invalid["content"], "");
+
+    let truncated = call_ok(
+        &state,
+        method::REPOS_READ_FILE,
+        serde_json::json!({ "repo": "readable", "path": "many.txt" }),
+    )
+    .await;
+    assert_eq!(truncated["status"], "ok");
+    assert_eq!(truncated["truncated"], true);
+
+    for path in [
+        "../outside",
+        "/etc/passwd",
+        ".git/config",
+        "src",
+        "missing.txt",
+    ] {
+        let result = call_ok(
+            &state,
+            method::REPOS_READ_FILE,
+            serde_json::json!({ "repo": "readable", "path": path }),
+        )
+        .await;
+        assert_eq!(result["available"], false, "{path}: {result}");
+        assert_eq!(result["content"], "", "{path}");
+    }
+    let traversal = call_ok(
+        &state,
+        method::REPOS_READ_FILE,
+        serde_json::json!({ "repo": "readable", "path": "../outside" }),
+    )
+    .await;
+    assert_eq!(traversal["status"], "invalid_path");
+
+    // Unknown repo names remain typed invalid params.
+    let unknown = dispatch(
+        &state,
+        Request {
+            id: 9,
+            method: method::REPOS_READ_FILE.to_string(),
+            params: serde_json::json!({ "repo": "nope", "path": "README.md" }),
+        },
+    )
+    .await;
+    assert_eq!(unknown.error.unwrap().code, error_code::INVALID_PARAMS);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
 async fn repos_diff_targets_diff_and_file_dispatch() {
     let dir = temp_dir("repos-diff");
     let tasks_dir = dir.join("tasks");

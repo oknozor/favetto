@@ -16,14 +16,17 @@ use std::rc::Rc;
 use gpui::{
     canvas, div, fill, point, prelude::*, px, size, App, Bounds, ContentMask, Context,
     DispatchPhase, Div, Entity, FocusHandle, Hsla, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, PaintQuad, Pixels, Render, ScrollWheelEvent, SharedString, TextAlign, TextStyle,
-    WrappedLine,
+    MouseUpEvent, PaintQuad, Pixels, Render, ScrollWheelEvent, SharedString, TextAlign, TextRun,
+    TextStyle, WrappedLine,
 };
 
 use crate::components;
-use crate::document::{Document, DocumentPoint, DocumentState, LineDecoration, Selection};
+use crate::document::{
+    Document, DocumentLine, DocumentPoint, DocumentState, LineDecoration, Selection,
+};
 use crate::selection::{TextSelection, SELECTION_SCOPE_STRIDE};
 use crate::state::ClientState;
+use crate::syntax::SyntaxClass;
 use crate::theme::Theme;
 
 /// The monospace font size used by the document rows.
@@ -618,7 +621,7 @@ fn ensure_row(
             Hsla::from(theme.colors.muted),
         )
     });
-    let text = shape_row(window, &line.text, font_size, Hsla::from(theme.colors.text));
+    let text = shape_document_row(window, line, font_size, theme);
     let row = CachedRow {
         revision,
         glyph,
@@ -627,6 +630,70 @@ fn ensure_row(
     };
     cache.rows.insert(index, row.clone());
     row
+}
+
+fn shape_document_row(
+    window: &mut gpui::Window,
+    line: &DocumentLine,
+    font_size: Pixels,
+    theme: &Theme,
+) -> Option<WrappedLine> {
+    if line.text.is_empty() {
+        return None;
+    }
+    if line.spans.is_empty() {
+        return shape_row(window, &line.text, font_size, Hsla::from(theme.colors.text));
+    }
+    let base = TextStyle {
+        font_family: "monospace".into(),
+        font_size: font_size.into(),
+        color: Hsla::from(theme.colors.text),
+        ..TextStyle::default()
+    };
+    let mut runs: Vec<TextRun> = Vec::new();
+    let mut cursor = 0usize;
+    for span in &line.spans {
+        let start = span.start.max(cursor);
+        let end = span.end.min(line.text.len());
+        if start >= end || start < cursor {
+            continue;
+        }
+        if start > cursor {
+            runs.push(base.to_run(start - cursor));
+        }
+        let mut style = base.clone();
+        style.color = Hsla::from(syntax_color(theme, span.class));
+        runs.push(style.to_run(end - start));
+        cursor = end;
+    }
+    if cursor < line.text.len() {
+        runs.push(base.to_run(line.text.len() - cursor));
+    }
+    if runs.is_empty() {
+        return None;
+    }
+    let text: SharedString = line.text.clone().into();
+    window
+        .text_system()
+        .shape_text(text, font_size, &runs, None, None)
+        .ok()?
+        .into_iter()
+        .next()
+}
+
+/// Map a semantic token class to the active theme's syntax palette.
+pub fn syntax_color(theme: &Theme, class: SyntaxClass) -> gpui::Rgba {
+    match class {
+        SyntaxClass::Plain => theme.colors.text,
+        SyntaxClass::Keyword => theme.syntax.keyword,
+        SyntaxClass::String => theme.syntax.string,
+        SyntaxClass::Number => theme.syntax.number,
+        SyntaxClass::Comment => theme.syntax.comment,
+        SyntaxClass::TypeName => theme.syntax.type_name,
+        SyntaxClass::Function => theme.syntax.function,
+        SyntaxClass::Key => theme.syntax.key,
+        SyntaxClass::Punctuation => theme.syntax.punctuation,
+    }
 }
 
 fn shape_row(

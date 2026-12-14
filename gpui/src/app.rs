@@ -23,22 +23,23 @@ use crate::actions::{
     DiffPrevFile, DiffRefresh, DiffScrollDown, DiffScrollPageDown, DiffScrollPageUp, DiffScrollUp,
     DiffTargetCancel, DiffTargetConfirm, DiffTargetDown, DiffTargetUp, ElicitationCancel,
     ElicitationConfirm, ElicitationDecline, ElicitationEdit, ElicitationLeft, ElicitationNext,
-    ElicitationPrev, ElicitationRight, ElicitationToggle, FocusNext, FocusPrev, GoAgent, GoCatalog,
-    GoChanges, GoInbox, GoSchedules, GoSettings, GoTasks, GoWorkflows, ListDown, ListEnd, ListHome,
-    ListOpen, ListPageDown, ListPageUp, ListUp, OpenFile, PaletteConfirm, PaletteDown, PaletteUp,
-    QuickLaunchTask, QuickTaskConfirm, QuickTaskDown, QuickTaskUp, Refresh, RepoPickerConfirm,
-    RepoPickerDown, RepoPickerUp, RevealFile, ScheduleDelete, ScheduleEdit, ScheduleFieldNext,
-    ScheduleFieldPrev, ScheduleNew, ScheduleSubmit, ScheduleToggleEnabled, SettingsActivate,
-    SettingsFieldNext, SettingsFieldPrev, SettingsSave, SettingsSectionNext, SettingsSectionPrev,
-    SettingsTest, SwitchRepository, TaskCancel, TaskConfirmAccept, TaskConfirmReject,
-    TaskDismissLaunch, TaskFilterNext, TaskFilterPrev, TaskRetry, TaskSearch, TerminalChooseRepo,
-    TerminalCloseTab, TerminalNewTab, TerminalNextTab, TerminalPrevTab, TextBackspace, TextCopy,
-    TextCut, TextDelete, TextDeleteWordBackward, TextDeleteWordForward, TextMoveDown, TextMoveEnd,
-    TextMoveHome, TextMoveLeft, TextMoveRight, TextMoveUp, TextMoveWordLeft, TextMoveWordRight,
-    TextNewline, TextPaste, TextSelectAll, TextSelectDown, TextSelectEnd, TextSelectHome,
-    TextSelectLeft, TextSelectRight, TextSelectUp, TextSelectWordLeft, TextSelectWordRight,
-    ToggleFilesPanel, TogglePalette, ToggleShortcuts, ToggleTerminal, WorkflowCancelRoot,
-    WorkflowOpenInInbox, WorkflowRetryInstance, WorkflowRootNext, WorkflowRootPrev,
+    ElicitationPrev, ElicitationRight, ElicitationToggle, FileViewerClose, FocusNext, FocusPrev,
+    GoAgent, GoCatalog, GoChanges, GoInbox, GoSchedules, GoSettings, GoTasks, GoWorkflows,
+    ListDown, ListEnd, ListHome, ListOpen, ListPageDown, ListPageUp, ListUp, OpenFile,
+    PaletteConfirm, PaletteDown, PaletteUp, QuickLaunchTask, QuickTaskConfirm, QuickTaskDown,
+    QuickTaskUp, Refresh, RepoPickerConfirm, RepoPickerDown, RepoPickerUp, RevealFile,
+    ScheduleDelete, ScheduleEdit, ScheduleFieldNext, ScheduleFieldPrev, ScheduleNew,
+    ScheduleSubmit, ScheduleToggleEnabled, SettingsActivate, SettingsFieldNext, SettingsFieldPrev,
+    SettingsSave, SettingsSectionNext, SettingsSectionPrev, SettingsTest, SwitchRepository,
+    TaskCancel, TaskConfirmAccept, TaskConfirmReject, TaskDismissLaunch, TaskFilterNext,
+    TaskFilterPrev, TaskRetry, TaskSearch, TerminalChooseRepo, TerminalCloseTab, TerminalNewTab,
+    TerminalNextTab, TerminalPrevTab, TextBackspace, TextCopy, TextCut, TextDelete,
+    TextDeleteWordBackward, TextDeleteWordForward, TextMoveDown, TextMoveEnd, TextMoveHome,
+    TextMoveLeft, TextMoveRight, TextMoveUp, TextMoveWordLeft, TextMoveWordRight, TextNewline,
+    TextPaste, TextSelectAll, TextSelectDown, TextSelectEnd, TextSelectHome, TextSelectLeft,
+    TextSelectRight, TextSelectUp, TextSelectWordLeft, TextSelectWordRight, ToggleFilesPanel,
+    TogglePalette, ToggleShortcuts, ToggleTerminal, WorkflowCancelRoot, WorkflowOpenInInbox,
+    WorkflowRetryInstance, WorkflowRootNext, WorkflowRootPrev,
 };
 use crate::catalog::{CatalogStatus, OneShotFocus};
 use crate::components;
@@ -56,8 +57,8 @@ use crate::theme::{
     Theme, DETAIL_MIN_WIDTH, FILES_PANEL_MIN_WIDTH, RESIZE_HANDLE, SIDEBAR_WIDTH, STATUS_BAR_HEIGHT,
 };
 use crate::views::{
-    AgentView, CatalogView, DetailView, DiffView, FilesView, InboxView, SchedulesView,
-    SettingsView, TerminalView, WorkflowsView,
+    AgentView, CatalogView, DetailView, DiffView, FileViewerView, FilesView, InboxView,
+    SchedulesView, SettingsView, TerminalView, WorkflowsView,
 };
 use crate::workflow::WorkflowCancelConfirm;
 use crate::workspace::{DockSide, PanelSizing, WorkspaceGeometry};
@@ -212,6 +213,8 @@ pub struct RootView {
     repo_picker_return_focus: Option<FocusOwner>,
     terminal_was_open: bool,
     files: Entity<FilesView>,
+    file_viewer: Entity<FileViewerView>,
+    file_viewer_was_open: bool,
     palette: CommandPalette,
     shortcuts_open: bool,
     root_focus: FocusHandle,
@@ -289,6 +292,7 @@ impl RootView {
         cx.observe(&terminal, |_this, _terminal, cx| cx.notify())
             .detach();
         let files = cx.new(|cx| FilesView::new(state.clone(), cx));
+        let file_viewer = cx.new(|cx| FileViewerView::new(state.clone(), cx));
 
         let root_focus = cx.focus_handle();
         let palette_focus = cx.focus_handle().tab_index(100).tab_stop(true);
@@ -330,6 +334,8 @@ impl RootView {
             repo_picker_return_focus: None,
             terminal_was_open: false,
             files,
+            file_viewer,
+            file_viewer_was_open: false,
             palette: CommandPalette::default(),
             shortcuts_open: false,
             root_focus,
@@ -531,6 +537,28 @@ impl RootView {
         } else {
             self.open_files_panel(window, cx);
         }
+    }
+
+    /// Close the read-only file viewer and restore focus to the Files tree or
+    /// the shell control that opened it.
+    fn close_file_viewer(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let was_open = self.state.read(cx).file_viewer_open();
+        if was_open {
+            self.state.update(cx, |state, cx| {
+                state.close_file_viewer(cx);
+                cx.notify();
+            });
+        }
+        self.file_viewer_was_open = false;
+        if was_open {
+            if self.state.read(cx).files_panel_open() {
+                self.files.read(cx).focus_tree(window);
+            } else {
+                window.focus(&self.root_focus);
+            }
+            cx.notify();
+        }
+        was_open
     }
 
     fn select_next_terminal_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -3476,6 +3504,17 @@ impl Render for RootView {
         let theme = self.state.read(cx).theme(window.appearance());
         let mode = container_query(window.viewport_size().width);
         let route = self.state.read(cx).active_route();
+        let file_viewer_open = self.state.read(cx).file_viewer_open();
+        if file_viewer_open && !self.file_viewer_was_open {
+            self.file_viewer.read(cx).focus(window);
+        } else if !file_viewer_open && self.file_viewer_was_open {
+            if self.state.read(cx).files_panel_open() {
+                self.files.read(cx).focus_tree(window);
+            } else {
+                window.focus(&self.root_focus);
+            }
+        }
+        self.file_viewer_was_open = file_viewer_open;
         let detail_open = self.state.read(cx).is_detail_open() && route.shows_detail();
         let detail_reserved = mode == LayoutMode::Wide
             && route.shows_detail()
@@ -3566,6 +3605,7 @@ impl Render for RootView {
         let top_bar = self.top_bar(theme, cx);
         let status_bar = self.status_bar(theme, cx);
         let content = self.active_content(cx);
+        let file_viewer = self.file_viewer.clone();
         let detail = self.detail.clone();
         let terminal = self.terminal.clone();
         let terminal_open = self.terminal.read(cx).is_open();
@@ -3603,60 +3643,97 @@ impl Render for RootView {
                 .child(files.clone())
         });
 
-        let route_content = match (mode, detail_open) {
-            (LayoutMode::Narrow, true) => div()
-                .flex()
-                .flex_1()
-                .min_h_0()
-                .min_w_0()
-                .child(div().flex_1().min_w_0().child(detail)),
-            (LayoutMode::Narrow, false) => div()
-                .flex()
-                .flex_1()
-                .min_h_0()
-                .min_w_0()
-                .child(div().flex_1().min_w_0().child(content)),
-            (LayoutMode::Wide, _) => div()
-                .flex()
-                .flex_1()
-                .min_h_0()
-                .min_w_0()
-                .when(files_docked, |body| {
-                    body.child(
-                        div()
-                            .debug_selector(|| "files-dock".to_string())
-                            .relative()
-                            .w(px(files_dock_width))
-                            .h_full()
-                            .flex_shrink_0()
-                            .border_r_1()
-                            .border_color(theme.colors.border)
-                            .child(files),
-                    )
-                })
-                .child(
-                    div()
-                        .debug_selector(|| "workspace-route".to_string())
-                        .flex_1()
-                        .min_w_0()
-                        .child(content),
-                )
-                .when(
-                    route.shows_detail() && (route.always_reserves_detail_column() || detail_open),
-                    |row| {
-                        row.child(
+        let route_content = if file_viewer_open {
+            match mode {
+                LayoutMode::Narrow => div()
+                    .flex()
+                    .flex_1()
+                    .min_h_0()
+                    .min_w_0()
+                    .child(div().flex_1().min_w_0().child(file_viewer)),
+                LayoutMode::Wide => div()
+                    .flex()
+                    .flex_1()
+                    .min_h_0()
+                    .min_w_0()
+                    .when(files_docked, |body| {
+                        body.child(
                             div()
-                                .debug_selector(|| "detail-column".to_string())
+                                .debug_selector(|| "files-dock".to_string())
                                 .relative()
-                                .w(px(detail_width))
+                                .w(px(files_dock_width))
+                                .h_full()
                                 .flex_shrink_0()
-                                .border_l_1()
+                                .border_r_1()
                                 .border_color(theme.colors.border)
-                                .child(detail)
-                                .child(self.detail_resize_handle(cx)),
+                                .child(files),
                         )
-                    },
-                ),
+                    })
+                    .child(
+                        div()
+                            .debug_selector(|| "workspace-route".to_string())
+                            .flex_1()
+                            .min_w_0()
+                            .child(file_viewer),
+                    ),
+            }
+        } else {
+            match (mode, detail_open) {
+                (LayoutMode::Narrow, true) => div()
+                    .flex()
+                    .flex_1()
+                    .min_h_0()
+                    .min_w_0()
+                    .child(div().flex_1().min_w_0().child(detail)),
+                (LayoutMode::Narrow, false) => div()
+                    .flex()
+                    .flex_1()
+                    .min_h_0()
+                    .min_w_0()
+                    .child(div().flex_1().min_w_0().child(content)),
+                (LayoutMode::Wide, _) => div()
+                    .flex()
+                    .flex_1()
+                    .min_h_0()
+                    .min_w_0()
+                    .when(files_docked, |body| {
+                        body.child(
+                            div()
+                                .debug_selector(|| "files-dock".to_string())
+                                .relative()
+                                .w(px(files_dock_width))
+                                .h_full()
+                                .flex_shrink_0()
+                                .border_r_1()
+                                .border_color(theme.colors.border)
+                                .child(files),
+                        )
+                    })
+                    .child(
+                        div()
+                            .debug_selector(|| "workspace-route".to_string())
+                            .flex_1()
+                            .min_w_0()
+                            .child(content),
+                    )
+                    .when(
+                        route.shows_detail()
+                            && (route.always_reserves_detail_column() || detail_open),
+                        |row| {
+                            row.child(
+                                div()
+                                    .debug_selector(|| "detail-column".to_string())
+                                    .relative()
+                                    .w(px(detail_width))
+                                    .flex_shrink_0()
+                                    .border_l_1()
+                                    .border_color(theme.colors.border)
+                                    .child(detail)
+                                    .child(self.detail_resize_handle(cx)),
+                            )
+                        },
+                    ),
+            }
         }
         .debug_selector(|| "route-content".to_string());
 
@@ -3794,6 +3871,12 @@ impl Render for RootView {
                 key_context.push_str(" Search");
             }
         }
+        if file_viewer_open {
+            // The viewer replaces the route surface, so route-scoped keys
+            // (Inbox `r`/`c`, Changes keys, …) must not leak into its
+            // read-only header/document while it is open.
+            key_context = String::from("Root FileViewer");
+        }
         if repo_picker_open {
             // The modal owns the keyboard; `Search` keeps typed text from
             // triggering the global single-key shortcuts.
@@ -3907,6 +3990,11 @@ impl Render for RootView {
                     cx.stop_propagation();
                     return;
                 }
+                if this.state.read(cx).file_viewer_open() {
+                    this.close_file_viewer(window, cx);
+                    cx.stop_propagation();
+                    return;
+                }
                 if files_open && !this.files_panel_docked(window, cx) {
                     let fallback = FocusOwner::Handle(this.files_button_focus.clone());
                     this.close_files_panel(window, cx, fallback);
@@ -4010,6 +4098,9 @@ impl Render for RootView {
             .on_action(cx.listener(|this, _: &ToggleFilesPanel, window, cx| {
                 this.toggle_files_panel(window, cx);
             }))
+            .on_action(cx.listener(|this, _: &FileViewerClose, window, cx| {
+                this.close_file_viewer(window, cx);
+            }))
             .on_action(cx.listener(|this, _: &SwitchRepository, window, cx| {
                 this.open_repo_picker(window, cx);
             }))
@@ -4038,13 +4129,19 @@ impl Render for RootView {
                 this.on_jump(action, window, cx);
             }))
             // The file-reference vocabulary is shared by Files, Changes and
-            // (later) terminal hyperlinks. Until a viewer or Files panel
-            // exists, the default action copies the repo-relative path.
-            .on_action(cx.listener(|this, action: &OpenFile, _window, cx| {
+            // (later) terminal hyperlinks. `OpenFile` opens the read-only
+            // viewer with the repo-qualified path; `RevealFile` only selects it
+            // in the Files tree.
+            .on_action(cx.listener(|this, action: &OpenFile, window, cx| {
                 this.state.update(cx, |state, cx| {
                     state.open_file(action.request.clone(), cx);
                     cx.notify();
                 });
+                if this.state.read(cx).file_viewer_open() {
+                    this.file_viewer.read(cx).focus(window);
+                    this.file_viewer_was_open = true;
+                }
+                cx.notify();
             }))
             .on_action(cx.listener(|this, action: &RevealFile, _window, cx| {
                 this.state.update(cx, |state, cx| {

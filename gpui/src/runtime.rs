@@ -38,10 +38,11 @@ use favetto_wire::rpc::{
     ProvidersListParams, ProvidersListResult, ReposActivateParams, ReposDiffFileParams,
     ReposDiffFileResult, ReposDiffParams, ReposDiffResult, ReposDiffTargetsParams,
     ReposDiffTargetsResult, ReposFilesParams, ReposFilesResult, ReposListResult,
-    ScheduleDeleteParams, ScheduleUpsertParams, SchedulesDeleteResult, SessionIdParams,
-    SkillsListParams, SkillsListResult, StartAgentParams, StartOneshotParams, StartOneshotResult,
-    TaskIdParams, TasksDeleteResult, TasksEventsParams, TasksListParams, TasksSessionResult,
-    TasksStartParams, WorkflowCancelResultBody, WorkflowInspectParams, WorkflowRetryParams,
+    ReposReadFileParams, ReposReadFileResult, ScheduleDeleteParams, ScheduleUpsertParams,
+    SchedulesDeleteResult, SessionIdParams, SkillsListParams, SkillsListResult, StartAgentParams,
+    StartOneshotParams, StartOneshotResult, TaskIdParams, TasksDeleteResult, TasksEventsParams,
+    TasksListParams, TasksSessionResult, TasksStartParams, WorkflowCancelResultBody,
+    WorkflowInspectParams, WorkflowRetryParams,
 };
 use favetto_wire::workflow::WorkflowInspect;
 use uuid::Uuid;
@@ -49,6 +50,7 @@ use uuid::Uuid;
 use crate::config::ClientConfig;
 use crate::detail::{DetailEventsCall, DetailEventsResult};
 use crate::diff::{DiffFileRequest, DiffSummaryRequest, DiffTargetsRequest, CONTEXT_LINES};
+use crate::file_view::FileRequest;
 use crate::sse::{self, Push, SseEvent, SseStatus};
 use crate::state::ConnectionState;
 use crate::tasks::TaskAction;
@@ -187,6 +189,8 @@ pub enum Command {
     RefreshRepos,
     /// Fetch the discoverable files for one registered repo (`repos.files`).
     LoadRepoFiles { repo: String, request_id: u64 },
+    /// Read one bounded, read-only file preview (`repos.read_file`).
+    LoadRepoFile { request: FileRequest },
     /// Activate one repo (`repos.activate`), or clear it for the global view.
     ActivateRepo { name: Option<String> },
     /// Discover the active repo's local diff targets (`repos.diff_targets`).
@@ -443,6 +447,11 @@ pub enum Update {
         repo: String,
         request_id: u64,
         result: Result<ReposFilesResult, ClientError>,
+    },
+    /// `repos.read_file` completed for one repo-qualified file request.
+    RepoFileLoaded {
+        request: FileRequest,
+        result: Result<Box<ReposReadFileResult>, ClientError>,
     },
     /// A draft-connection ping completed.
     ConnectionTestFinished {
@@ -794,6 +803,11 @@ impl Runtime {
         self.send(Command::LoadRepoFiles { repo, request_id });
     }
 
+    /// Read one repo-relative file preview.
+    pub fn load_repo_file(&self, request: FileRequest) {
+        self.send(Command::LoadRepoFile { request });
+    }
+
     /// Activate one repo, or clear the active repo for the global view.
     pub fn activate_repo(&self, name: Option<String>) {
         self.send(Command::ActivateRepo { name });
@@ -1094,6 +1108,9 @@ async fn worker(config: ClientConfig, commands: Receiver<Command>, updates: Send
             }
             Command::LoadRepoFiles { repo, request_id } => {
                 let _ = files_trigger.try_send((repo, request_id));
+            }
+            Command::LoadRepoFile { request } => {
+                spawn_repo_read_file(client.clone(), updates.clone(), request);
             }
             Command::ActivateRepo { name } => {
                 spawn_repo_activate(client.clone(), updates.clone(), name);
@@ -1945,6 +1962,29 @@ fn spawn_repo_files_loader(
                 result,
             });
         }
+    });
+}
+
+/// Spawn one bounded `repos.read_file` round trip. The daemon enforces its own
+/// timeout and path/byte/line bounds; the client adds a transport timeout so a
+/// silent connection cannot leave the viewer loading forever.
+fn spawn_repo_read_file(client: Arc<RpcClient>, updates: Sender<Update>, request: FileRequest) {
+    tokio::spawn(async move {
+        let result = match tokio::time::timeout(
+            Duration::from_secs(20),
+            client.repos_read_file(ReposReadFileParams {
+                repo: Some(request.repo.clone()),
+                path: request.path.clone(),
+            }),
+        )
+        .await
+        {
+            Ok(result) => result.map(Box::new),
+            Err(_) => Err(ClientError::Network(
+                "the file read timed out after 20 s".to_string(),
+            )),
+        };
+        let _ = updates.try_send(Update::RepoFileLoaded { request, result });
     });
 }
 

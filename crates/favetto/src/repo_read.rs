@@ -16,9 +16,11 @@
 
 #![allow(dead_code)] // Foundation consumed by `repos.files` (#646) and the diff backend (#647).
 
+use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
-use favetto_core::rpc::{RepoAvailability, RpcError};
+use favetto_core::rpc::{RepoAvailability, RepoFileStatus, ReposReadFileResult, RpcError};
 
 use crate::state::State;
 
@@ -94,6 +96,309 @@ pub async fn discover_repo_files_async(
     tokio::task::spawn_blocking(move || discover_repo_files(&repo, limit))
         .await
         .map_err(|error| RpcError::Internal(format!("repo file discovery failed: {error}")))
+}
+
+/// Maximum bytes read from one file preview. Larger files return their
+/// readable prefix with `truncated: true`.
+pub const FILE_READ_MAX_BYTES: usize = 512 * 1024;
+
+/// Maximum lines kept in one file preview. Larger files return the first
+/// `FILE_READ_MAX_LINES` lines with `truncated: true`.
+pub const FILE_READ_MAX_LINES: usize = 10_000;
+
+/// Per-request timeout for a bounded file read on the blocking pool.
+pub const FILE_READ_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Read one repo-relative regular file as a bounded, read-only UTF-8 preview.
+///
+/// The path is validated component by component against the checkout: empty,
+/// absolute, traversal, `.git` and backslash components are rejected, no
+/// symlink is followed, and only regular working-tree files are readable.
+/// Binary files (any NUL byte), invalid UTF-8 and oversized files are reported
+/// as explicit typed statuses instead of panicking or returning mojibake. The
+/// function never writes to the checkout.
+pub fn read_repo_file(repo: &RepoRead, path: &str) -> ReposReadFileResult {
+    let base =
+        |status: RepoFileStatus, available: bool, reason: Option<String>| ReposReadFileResult {
+            repo: repo.name.clone(),
+            path: path.to_string(),
+            available,
+            status,
+            reason,
+            content: String::new(),
+            truncated: false,
+            bytes: 0,
+        };
+
+    if !repo.availability.available {
+        return base(
+            RepoFileStatus::Unavailable,
+            false,
+            repo.availability
+                .reason
+                .clone()
+                .or_else(|| Some("checkout is unavailable".to_string())),
+        );
+    }
+
+    let relative = match validate_repo_relative_path(path) {
+        Ok(relative) => relative,
+        Err(reason) => return base(RepoFileStatus::InvalidPath, false, Some(reason)),
+    };
+
+    let mut current = repo.cwd.clone();
+    let mut components = relative.iter().peekable();
+    while let Some(component) = components.next() {
+        current.push(component);
+        let is_last = components.peek().is_none();
+        let metadata = match std::fs::symlink_metadata(&current) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return base(
+                    RepoFileStatus::Missing,
+                    false,
+                    Some("file does not exist".to_string()),
+                );
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
+                return base(
+                    RepoFileStatus::PermissionDenied,
+                    false,
+                    Some("permission denied while reading the path".to_string()),
+                );
+            }
+            Err(error) => {
+                return base(
+                    RepoFileStatus::Unavailable,
+                    false,
+                    Some(format!("could not inspect the path: {error}")),
+                );
+            }
+        };
+        if metadata.file_type().is_symlink() {
+            return base(
+                RepoFileStatus::Symlink,
+                false,
+                Some("symbolic links are not readable".to_string()),
+            );
+        }
+        if !is_last {
+            if !metadata.is_dir() {
+                return base(
+                    RepoFileStatus::NotAFile,
+                    false,
+                    Some("a path component is not a directory".to_string()),
+                );
+            }
+        } else if !metadata.is_file() {
+            let reason = if metadata.is_dir() {
+                "path is a directory, not a file"
+            } else {
+                "only regular files can be read"
+            };
+            return base(RepoFileStatus::NotAFile, false, Some(reason.to_string()));
+        }
+    }
+
+    // Defence in depth: the component walk already rejects symlinks and `..`,
+    // and this confirms the resolved file stays inside the checkout root.
+    match (
+        std::fs::canonicalize(&repo.cwd),
+        std::fs::canonicalize(&current),
+    ) {
+        (Ok(root), Ok(resolved)) if resolved.starts_with(&root) => {}
+        (Ok(_), Ok(_)) => {
+            return base(
+                RepoFileStatus::InvalidPath,
+                false,
+                Some("path resolves outside the repository checkout".to_string()),
+            );
+        }
+        (Err(_), _) | (_, Err(_)) => {
+            return base(
+                RepoFileStatus::Unavailable,
+                false,
+                Some("the file could not be resolved in the checkout".to_string()),
+            );
+        }
+    }
+
+    let file = match std::fs::File::open(&current) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return base(
+                RepoFileStatus::Missing,
+                false,
+                Some("file does not exist".to_string()),
+            );
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
+            return base(
+                RepoFileStatus::PermissionDenied,
+                false,
+                Some("permission denied while reading the file".to_string()),
+            );
+        }
+        Err(error) => {
+            return base(
+                RepoFileStatus::Unavailable,
+                false,
+                Some(format!("could not open the file: {error}")),
+            );
+        }
+    };
+
+    let mut bytes = Vec::new();
+    let read_limit = FILE_READ_MAX_BYTES as u64 + 1;
+    if let Err(error) = file.take(read_limit).read_to_end(&mut bytes) {
+        let status = if error.kind() == std::io::ErrorKind::PermissionDenied {
+            RepoFileStatus::PermissionDenied
+        } else {
+            RepoFileStatus::Unavailable
+        };
+        return base(
+            status,
+            false,
+            Some(format!("could not read the file: {error}")),
+        );
+    }
+    let bytes_read = bytes.len() as u64;
+    let byte_truncated = bytes.len() > FILE_READ_MAX_BYTES;
+    if byte_truncated {
+        bytes.truncate(FILE_READ_MAX_BYTES);
+    }
+
+    if bytes.contains(&0) {
+        let mut result = base(
+            RepoFileStatus::Binary,
+            true,
+            Some("file appears to be binary (contains a NUL byte)".to_string()),
+        );
+        result.bytes = bytes_read;
+        return result;
+    }
+
+    let mut text = match std::str::from_utf8(&bytes) {
+        Ok(text) => text.to_string(),
+        Err(error) if byte_truncated && error.error_len().is_none() => {
+            // The byte cap split a multi-byte character at the very end of the
+            // loaded prefix; that boundary is not invalid UTF-8 in the file.
+            let valid = error.valid_up_to();
+            match std::str::from_utf8(&bytes[..valid]) {
+                Ok(text) => text.to_string(),
+                Err(_) => {
+                    let mut result = base(
+                        RepoFileStatus::InvalidUtf8,
+                        true,
+                        Some("file is not valid UTF-8".to_string()),
+                    );
+                    result.bytes = bytes_read;
+                    return result;
+                }
+            }
+        }
+        Err(_) => {
+            let mut result = base(
+                RepoFileStatus::InvalidUtf8,
+                true,
+                Some("file is not valid UTF-8".to_string()),
+            );
+            result.bytes = bytes_read;
+            return result;
+        }
+    };
+
+    let line_truncated = truncate_lines(&mut text, FILE_READ_MAX_LINES);
+    let truncated = byte_truncated || line_truncated;
+    let mut result = base(RepoFileStatus::Ok, true, None);
+    result.content = text;
+    result.truncated = truncated;
+    result.bytes = bytes_read;
+    result
+}
+
+/// Split a repo-relative path into validated components.
+///
+/// Rejects empty/absolute paths, `.`/`..`, `.git` anywhere, backslashes and NUL.
+fn validate_repo_relative_path(path: &str) -> Result<Vec<&str>, String> {
+    if path.is_empty() {
+        return Err("path must not be empty".to_string());
+    }
+    if path.starts_with('/') || Path::new(path).is_absolute() {
+        return Err("path must be repo-relative, not absolute".to_string());
+    }
+    if path.contains('\\') {
+        return Err("path must use '/' separators".to_string());
+    }
+    if path.contains('\0') {
+        return Err("path must not contain NUL bytes".to_string());
+    }
+    let mut components = Vec::new();
+    for component in path.split('/') {
+        if component.is_empty() {
+            return Err("path must not contain empty components".to_string());
+        }
+        if component == "." || component == ".." {
+            return Err("path must not contain '.' or '..' components".to_string());
+        }
+        if component.eq_ignore_ascii_case(".git") {
+            return Err("path must not read from .git".to_string());
+        }
+        components.push(component);
+    }
+    if components.is_empty() {
+        return Err("path must not be empty".to_string());
+    }
+    Ok(components)
+}
+
+/// Keep at most `max_lines` lines in `text`. Returns whether lines were cut.
+fn truncate_lines(text: &mut String, max_lines: usize) -> bool {
+    if max_lines == 0 {
+        text.clear();
+        return true;
+    }
+    let mut kept = String::new();
+    let mut truncated = false;
+    for (index, segment) in text.split_inclusive('\n').enumerate() {
+        if index == max_lines {
+            truncated = true;
+            break;
+        }
+        kept.push_str(segment);
+    }
+    if truncated {
+        if kept.ends_with('\n') {
+            kept.pop();
+        }
+        *text = kept;
+    }
+    truncated
+}
+
+/// Run [`read_repo_file`] on the blocking pool under the per-request timeout.
+pub async fn read_repo_file_async(
+    repo: RepoRead,
+    path: String,
+) -> Result<ReposReadFileResult, RpcError> {
+    blocking_with_timeout(FILE_READ_TIMEOUT, move || Ok(read_repo_file(&repo, &path))).await
+}
+
+async fn blocking_with_timeout<T, F>(timeout: Duration, work: F) -> Result<T, RpcError>
+where
+    T: Send + 'static,
+    F: FnOnce() -> Result<T, RpcError> + Send + 'static,
+{
+    match tokio::time::timeout(timeout, tokio::task::spawn_blocking(work)).await {
+        Ok(Ok(result)) => result,
+        Ok(Err(error)) => Err(RpcError::Internal(format!(
+            "file read task failed: {error}"
+        ))),
+        Err(_) => Err(RpcError::Internal(format!(
+            "file read timed out after {} seconds",
+            timeout.as_secs()
+        ))),
+    }
 }
 
 /// Validate a registered repo's checkout for browsing or diffing.
@@ -442,6 +747,170 @@ mod tests {
             .unwrap();
         assert!(files.contains(&"kept.txt".to_string()), "{files:?}");
         assert!(!truncated);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn read_file_returns_bounded_text_and_classifies_binary_and_utf8() {
+        let root = temp_dir("read-file");
+        let state = test_state(&root).await;
+        let repo = git_repo(&root, "work");
+        write(&repo.join("src/main.rs"), "fn main() {}\n");
+        write(&repo.join("empty.txt"), "");
+        std::fs::write(repo.join("binary.bin"), b"ab\0cd").unwrap();
+        std::fs::write(repo.join("invalid.txt"), b"ok\xff\xfe").unwrap();
+        register(&state, "work", &repo);
+        let read = read_repo(&state, Some("work")).unwrap();
+
+        let ok = read_repo_file(&read, "src/main.rs");
+        assert_eq!(ok.status, RepoFileStatus::Ok);
+        assert!(ok.available);
+        assert_eq!(ok.content, "fn main() {}\n");
+        assert!(!ok.truncated);
+        assert_eq!(ok.repo, "work");
+        assert_eq!(ok.path, "src/main.rs");
+
+        let empty = read_repo_file(&read, "empty.txt");
+        assert_eq!(empty.status, RepoFileStatus::Ok);
+        assert_eq!(empty.content, "");
+
+        let binary = read_repo_file(&read, "binary.bin");
+        assert_eq!(binary.status, RepoFileStatus::Binary);
+        assert!(binary.available);
+        assert!(binary.content.is_empty());
+        assert!(binary.reason.is_some());
+
+        let invalid = read_repo_file(&read, "invalid.txt");
+        assert_eq!(invalid.status, RepoFileStatus::InvalidUtf8);
+        assert!(invalid.available);
+        assert!(invalid.content.is_empty());
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn read_file_truncates_by_bytes_and_lines_without_invalid_utf8() {
+        let root = temp_dir("read-trunc");
+        let state = test_state(&root).await;
+        let repo = git_repo(&root, "work");
+        let big = "é".repeat((FILE_READ_MAX_BYTES / 2) + 10);
+        write(&repo.join("big.txt"), &big);
+        let long = (0..FILE_READ_MAX_LINES + 5)
+            .map(|index| format!("line {index}\n"))
+            .collect::<String>();
+        write(&repo.join("many.txt"), &long);
+        register(&state, "work", &repo);
+        let read = read_repo(&state, Some("work")).unwrap();
+
+        let bytes = read_repo_file(&read, "big.txt");
+        assert_eq!(bytes.status, RepoFileStatus::Ok);
+        assert!(bytes.truncated);
+        assert!(bytes.bytes as usize > FILE_READ_MAX_BYTES);
+        assert!(bytes.content.len() <= FILE_READ_MAX_BYTES);
+        assert!(bytes.content.chars().all(|character| character == 'é'));
+
+        let lines = read_repo_file(&read, "many.txt");
+        assert_eq!(lines.status, RepoFileStatus::Ok);
+        assert!(lines.truncated);
+        assert_eq!(lines.content.lines().count(), FILE_READ_MAX_LINES);
+        assert!(lines
+            .content
+            .ends_with(&format!("line {}", FILE_READ_MAX_LINES - 1)));
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn read_file_rejects_invalid_traversal_git_symlink_and_special_paths() {
+        let root = temp_dir("read-paths");
+        let state = test_state(&root).await;
+        let repo = git_repo(&root, "work");
+        write(&repo.join("dir/file.txt"), "inside\n");
+        write(&root.join("outside.txt"), "outside\n");
+        write(&repo.join(".git/secret"), "nope\n");
+        register(&state, "work", &repo);
+        let read = read_repo(&state, Some("work")).unwrap();
+
+        for path in [
+            "",
+            "/etc/passwd",
+            "../outside.txt",
+            "dir/../../outside.txt",
+            "dir/./file.txt",
+            ".git/secret",
+            "dir//file.txt",
+            "dir\\file.txt",
+            "missing.txt",
+            "dir",
+        ] {
+            let result = read_repo_file(&read, path);
+            assert!(!result.available, "path {path:?} must be unavailable");
+            assert!(
+                matches!(
+                    result.status,
+                    RepoFileStatus::InvalidPath
+                        | RepoFileStatus::Missing
+                        | RepoFileStatus::NotAFile
+                ),
+                "path {path:?} got {:?}",
+                result.status
+            );
+            assert!(result.content.is_empty());
+        }
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            symlink(root.join("outside.txt"), repo.join("link.txt")).unwrap();
+            symlink(root.join("outside.txt"), repo.join("dirlink")).unwrap();
+            let link = read_repo_file(&read, "link.txt");
+            assert_eq!(link.status, RepoFileStatus::Symlink);
+            assert!(!link.available);
+            let nested = read_repo_file(&read, "dirlink/outside.txt");
+            assert_eq!(nested.status, RepoFileStatus::Symlink);
+            assert!(!nested.available);
+            let fifo = repo.join("pipe");
+            let status = Command::new("mkfifo").arg(&fifo).status().unwrap();
+            if status.success() {
+                let special = read_repo_file(&read, "pipe");
+                assert_eq!(special.status, RepoFileStatus::NotAFile);
+                assert!(!special.available);
+            }
+        }
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn read_file_reports_unavailable_checkout_and_blocking_pool() {
+        let root = temp_dir("read-unavailable");
+        let state = test_state(&root).await;
+        let missing = root.join("gone");
+        register(&state, "gone", &missing);
+        let read = read_repo(&state, Some("gone")).unwrap();
+        let result = read_repo_file(&read, "README.md");
+        assert_eq!(result.status, RepoFileStatus::Unavailable);
+        assert!(!result.available);
+
+        let repo = git_repo(&root, "work");
+        write(&repo.join("a.txt"), "hello\n");
+        register(&state, "work", &repo);
+        let read = read_repo(&state, Some("work")).unwrap();
+        let result = read_repo_file_async(read, "a.txt".to_string())
+            .await
+            .unwrap();
+        assert_eq!(result.status, RepoFileStatus::Ok);
+        assert_eq!(result.content, "hello\n");
+
+        let timed_out = blocking_with_timeout(Duration::from_millis(1), || {
+            std::thread::sleep(Duration::from_millis(40));
+            Ok(())
+        })
+        .await;
+        assert!(
+            matches!(timed_out, Err(RpcError::Internal(message)) if message.contains("timed out"))
+        );
 
         let _ = std::fs::remove_dir_all(&root);
     }

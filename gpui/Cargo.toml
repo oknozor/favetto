@@ -49,6 +49,26 @@ unicode-segmentation = "1"
 # the hint and the schedule it saves cannot disagree.
 favetto-cron = { path = "../crates/favetto-cron" }
 
+# Tree-sitter whole-file syntax highlighting for the read-only Files viewer.
+# Parsing runs in the GPUI process off the UI frame; the grammar crates are
+# permissively licensed and come from crates.io (see deny.toml).
+tree-sitter = "=0.25.10"
+tree-sitter-highlight = "=0.25.10"
+tree-sitter-rust = "0.24.2"
+tree-sitter-toml-ng = "0.7.0"
+tree-sitter-md = "0.5.4"
+tree-sitter-json = "0.24.8"
+tree-sitter-typescript = "0.23.2"
+tree-sitter-javascript = "0.25.0"
+tree-sitter-python = "0.25.0"
+tree-sitter-go = "0.25.0"
+tree-sitter-c = "0.24.2"
+tree-sitter-cpp = "0.23.4"
+tree-sitter-java = "0.23.5"
+tree-sitter-bash = "0.25.1"
+tree-sitter-yaml = "0.7.2"
+tree-sitter-sequel = "0.3.13"
+
 # Workaround for the first `cargo check`/`build` of the gpui graph:
 # `gpui 0.2.2 -> gpui_http_client -> zed-async-tar -> xattr 0.2.3` uses
 # `libc::ENOATTR`, which libc removed for Linux in 0.2.189. The pin is the
