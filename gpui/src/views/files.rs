@@ -266,14 +266,9 @@ impl FilesView {
             theme,
         );
 
-        div()
-            .flex()
-            .items_center()
+        components::panel_header_band(theme)
             .gap(px(theme.spacing.s1))
-            .px(px(theme.spacing.s3))
-            .h(px(theme.controls.min))
-            .border_b_1()
-            .border_color(theme.colors.border)
+            .debug_selector(|| "files-header".to_string())
             .child(components::section_label(theme, &label))
             .child(div().flex_1())
             .child(
@@ -345,14 +340,9 @@ impl FilesView {
                 })
         });
 
-        div()
-            .flex()
-            .items_center()
+        components::panel_subheader_band(theme)
             .gap(px(theme.spacing.s2))
-            .px(px(theme.spacing.s3))
-            .py(px(theme.spacing.s1))
-            .border_b_1()
-            .border_color(theme.colors.border)
+            .debug_selector(|| "files-filter".to_string())
             .child(
                 div()
                     .id("files-filter")
@@ -905,14 +895,11 @@ impl Render for FilesView {
         let footer = {
             let files = self.state.read(cx).repo_files();
             let selected_path = files.selection_path().unwrap_or("—").to_string();
-            div()
-                .flex()
+            components::panel_footer_band(&theme)
                 .flex_col()
+                .items_start()
                 .gap(px(theme.spacing.s1))
-                .px(px(theme.spacing.s3))
                 .py(px(theme.spacing.s2))
-                .border_t_1()
-                .border_color(theme.colors.border)
                 .child(
                     div()
                         .truncate()
@@ -1031,6 +1018,10 @@ mod tests {
         assert!(cx.update(|_window, cx| view.read(cx).state.read(cx).files_panel_open()));
         assert!(cx.debug_bounds("files-panel").is_some());
         assert!(cx.debug_bounds("files-switch-repo").is_some());
+        let header = cx
+            .debug_bounds("files-header")
+            .expect("files header renders");
+        assert_eq!(header.size.height, px(crate::theme::PANEL_HEADER_HEIGHT));
     }
 
     #[gpui::test]
@@ -1055,5 +1046,13 @@ mod tests {
         assert!(
             cx.update(|_window, cx| view.read(cx).state.read(cx).repo_files().total_files()) == 2
         );
+        let header = cx
+            .debug_bounds("files-header")
+            .expect("files header renders");
+        let filter = cx
+            .debug_bounds("files-filter")
+            .expect("files filter renders");
+        assert_eq!(header.size.height, px(crate::theme::PANEL_HEADER_HEIGHT));
+        assert_eq!(filter.size.height, px(crate::theme::PANEL_SUBHEADER_HEIGHT));
     }
 }

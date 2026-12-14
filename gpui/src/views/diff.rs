@@ -273,35 +273,39 @@ impl DiffView {
             summary = summary.child(hint(theme, "refreshing…"));
         }
 
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(theme.spacing.s2))
-            .px(px(theme.spacing.s4))
-            .py(px(theme.spacing.s3))
-            .border_b_1()
-            .border_color(theme.colors.border)
+        let header_band = components::header_band(theme)
+            .justify_between()
+            .debug_selector(|| "diff-header".to_string())
             .child(
                 div()
                     .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(theme.spacing.s3))
+                    .flex_col()
+                    .gap(px(2.0))
+                    .min_w_0()
                     .child(summary)
-                    .child(refresh),
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(theme.spacing.s2))
+                            .text_size(px(theme.font.xs))
+                            .text_color(theme.colors.muted)
+                            .child(self.endpoint_summary(theme, snapshot.base.as_ref(), "base"))
+                            .child("→")
+                            .child(self.endpoint_summary(
+                                theme,
+                                snapshot.compare.as_ref(),
+                                "compare",
+                            )),
+                    ),
             )
-            .child(self.selectors(theme, snapshot, cx))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(theme.spacing.s2))
-                    .text_size(px(theme.font.xs))
-                    .text_color(theme.colors.muted)
-                    .child(self.endpoint_summary(theme, snapshot.base.as_ref(), "base"))
-                    .child("→")
-                    .child(self.endpoint_summary(theme, snapshot.compare.as_ref(), "compare")),
-            )
+            .child(refresh);
+
+        div().flex().flex_col().child(header_band).child(
+            components::subheader_band(theme)
+                .debug_selector(|| "diff-controls".to_string())
+                .child(self.selectors(theme, snapshot, cx)),
+        )
     }
 
     fn selectors(&self, theme: &Theme, snapshot: &DiffSnapshot, cx: &mut Context<Self>) -> Div {
@@ -503,10 +507,9 @@ impl DiffView {
                     div()
                         .h(px(NARROW_FILE_LIST_HEIGHT))
                         .flex_shrink_0()
-                        .border_b_1()
-                        .border_color(theme.colors.border)
                         .child(file_pane),
                 )
+                .child(components::separator(theme))
                 .child(body)
         } else {
             div()
@@ -551,14 +554,9 @@ impl DiffView {
     }
 
     fn file_pane(&self, theme: &Theme, snapshot: &DiffSnapshot, cx: &mut Context<Self>) -> Div {
-        let filter = div()
-            .flex()
-            .items_center()
+        let filter = components::panel_subheader_band(theme)
             .gap(px(theme.spacing.s2))
-            .px(px(theme.spacing.s3))
-            .py(px(theme.spacing.s2))
-            .border_b_1()
-            .border_color(theme.colors.border)
+            .debug_selector(|| "diff-file-filter".to_string())
             .child(
                 div()
                     .text_color(if snapshot.filter_active {
@@ -767,14 +765,9 @@ impl DiffView {
             theme,
         );
 
-        let mut header = div()
-            .flex()
-            .items_center()
+        let mut header = components::panel_subheader_band(theme)
             .gap(px(theme.spacing.s2))
-            .px(px(theme.spacing.s3))
-            .py(px(theme.spacing.s2))
-            .border_b_1()
-            .border_color(theme.colors.border)
+            .debug_selector(|| "diff-file-header".to_string())
             .child(file_status(theme, file))
             .child(
                 div()
@@ -1311,13 +1304,7 @@ impl DiffView {
             .shadow_lg()
             .debug_selector(|| "diff-target-picker".to_string())
             .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(theme.spacing.s1))
-                    .p(px(theme.spacing.s4))
-                    .border_b_1()
-                    .border_color(theme.colors.border)
+                components::overlay_header(theme)
                     .child(
                         div()
                             .text_size(px(theme.font.lg))
@@ -1331,14 +1318,8 @@ impl DiffView {
                     )),
             )
             .child(
-                div()
-                    .flex()
-                    .items_center()
+                components::panel_subheader_band(theme)
                     .gap(px(theme.spacing.s2))
-                    .px(px(theme.spacing.s3))
-                    .py(px(theme.spacing.s2))
-                    .border_b_1()
-                    .border_color(theme.colors.border)
                     .child(div().text_color(theme.colors.muted).child("⌕"))
                     .child(
                         div().flex_1().min_w_0().text_size(px(theme.font.sm)).child(
@@ -1354,13 +1335,8 @@ impl DiffView {
             )
             .child(rows)
             .child(
-                div()
-                    .flex()
-                    .items_center()
+                components::overlay_footer(theme)
                     .justify_between()
-                    .p(px(theme.spacing.s3))
-                    .border_t_1()
-                    .border_color(theme.colors.border)
                     .child(
                         div()
                             .flex()

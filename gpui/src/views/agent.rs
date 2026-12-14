@@ -312,21 +312,17 @@ impl AgentView {
             .map(|path| path.display().to_string())
             .unwrap_or_else(|| "select a repository".to_string());
 
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(theme.spacing.s2))
-            .px(px(theme.spacing.s3))
-            .py(px(theme.spacing.s3))
-            .border_b_1()
-            .border_color(theme.colors.border)
+        let header_band = components::header_band(theme)
+            .justify_between()
             .bg(theme.colors.surface)
+            .debug_selector(|| "agent-header".to_string())
             .child(
                 div()
                     .flex()
                     .items_center()
                     .gap(px(theme.spacing.s2))
                     .min_w_0()
+                    .flex_1()
                     .child(
                         div()
                             .flex()
@@ -387,6 +383,25 @@ impl AgentView {
             .child(
                 div()
                     .flex()
+                    .items_center()
+                    .gap(px(theme.spacing.s1))
+                    .flex_shrink_0()
+                    .when_some(interrupt, |row, interrupt| row.child(interrupt))
+                    .child(sessions)
+                    .when_some(close, |row, close| row.child(close))
+                    .child(new),
+            );
+
+        let meta_block = div()
+            .flex()
+            .flex_col()
+            .gap(px(theme.spacing.s1))
+            .px(px(theme.spacing.s4))
+            .py(px(theme.spacing.s2))
+            .bg(theme.colors.surface)
+            .child(
+                div()
+                    .flex()
                     .flex_wrap()
                     .items_center()
                     .gap_x(px(theme.spacing.s4))
@@ -397,19 +412,6 @@ impl AgentView {
                     .child(meta(theme, "agent", data.agent.unwrap_or("—")))
                     .child(meta(theme, "cwd", &cwd))
                     .when_some(usage, |row, usage| row.child(meta(theme, "usage", &usage))),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap(px(theme.spacing.s2))
-                    .min_w_0()
-                    .child(div().flex_1())
-                    .when_some(interrupt, |row, interrupt| row.child(interrupt))
-                    .child(sessions)
-                    .when_some(close, |row, close| row.child(close))
-                    .child(new),
             )
             .when_some(data.switch_error, |header, error| {
                 header.child(
@@ -440,7 +442,14 @@ impl AgentView {
                         .text_color(theme.colors.danger)
                         .child(error.to_string()),
                 )
-            })
+            });
+
+        div()
+            .flex()
+            .flex_col()
+            .bg(theme.colors.surface)
+            .child(header_band)
+            .child(meta_block)
     }
 
     /// The panel's literal title filter, using the same text-element path and
@@ -825,14 +834,9 @@ impl AgentView {
                     .shadow_lg()
             })
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(theme.spacing.s2))
-                    .px(px(theme.spacing.s3))
-                    .py(px(theme.spacing.s2))
-                    .border_b_1()
-                    .border_color(theme.colors.border)
+                components::panel_header_band(theme)
+                    .justify_between()
+                    .debug_selector(|| "agent-sessions-header".to_string())
                     .child(components::section_label(theme, "SESSIONS"))
                     .child(div().flex_1())
                     .child(
@@ -843,10 +847,8 @@ impl AgentView {
                     ),
             )
             .child(
-                div()
-                    .px(px(theme.spacing.s3))
-                    .pt(px(theme.spacing.s2))
-                    .pb(px(theme.spacing.s1))
+                components::panel_subheader_band(theme)
+                    .debug_selector(|| "agent-sessions-search".to_string())
                     .child(self.session_search_field(theme, query, search_active, cx)),
             )
             .child(list)
@@ -1251,6 +1253,8 @@ impl AgentView {
                         .flex()
                         .flex_col()
                         .gap(px(1.0))
+                        .border_b_1()
+                        .border_color(components::structural_rule_color(theme))
                         .px(px(theme.spacing.s2))
                         .pt(px(theme.spacing.s2))
                         .pb(px(theme.spacing.s1))
@@ -1266,11 +1270,8 @@ impl AgentView {
                 )
                 .children(rows)
                 .child(
-                    div()
-                        .border_t_1()
-                        .border_color(theme.colors.border)
+                    components::overlay_footer(theme)
                         .px(px(theme.spacing.s2))
-                        .py(px(theme.spacing.s1))
                         .text_size(px(theme.font.xs))
                         .text_color(theme.colors.muted)
                         .child("↑↓ move · ↵ apply · esc close"),

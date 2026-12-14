@@ -88,6 +88,24 @@ pub const ROW_HEIGHT: f32 = 32.0;
 /// a hairline-scale separator, deliberately outside the 4/8/12/16/24 scale.
 pub const MICRO_GAP: f32 = 2.0;
 
+/// Shared height of primary structural header bands (route headers, docked
+/// panel headers, detail headers and tab bars). The 1 px bottom rule is inside
+/// this height so adjacent columns meet at the same baseline in every density.
+pub const PANEL_HEADER_HEIGHT: f32 = 56.0;
+
+/// Shared height of secondary control/filter bands directly under a header
+/// (Inbox/Catalog controls, Files filter, Changes file filter).
+pub const PANEL_SUBHEADER_HEIGHT: f32 = 44.0;
+
+/// Shared height of narrow footer bars (Files, terminal, document) including
+/// their 1 px top rule. Overlay footers use the same padding rhythm and at
+/// least this height.
+pub const PANEL_FOOTER_HEIGHT: f32 = 40.0;
+
+/// Opacity of secondary content rules (Markdown horizontal rules, table and
+/// code-block borders). Structural separators use the full-strength border.
+pub const CONTENT_RULE_OPACITY: f32 = 0.35;
+
 /// The spacing scale in px (docs §3): 4/8/12/16/24.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Spacing {
@@ -486,6 +504,25 @@ mod tests {
         assert!(sizes[0] > sizes[1], "h1 must be larger than h2");
         assert!(sizes[0] > DARK.font.base, "h1 must exceed body text");
         assert!(sizes.windows(2).all(|pair| pair[0] >= pair[1]));
+    }
+
+    #[test]
+    fn separator_tokens_keep_structural_and_content_rules_distinct() {
+        use crate::components::{content_rule_color, structural_rule_color};
+
+        assert_eq!(structural_rule_color(&DARK), DARK.colors.border);
+        assert_eq!(
+            content_rule_color(&DARK),
+            gpui::Hsla::from(DARK.colors.border).opacity(CONTENT_RULE_OPACITY)
+        );
+        // Compact density never changes the shared header/footer geometry, so
+        // adjacent panels stay aligned when the user switches density.
+        let compact = Theme::for_settings(
+            WindowAppearance::Dark,
+            ThemeChoice::System,
+            Density::Compact,
+        );
+        assert_eq!(compact.colors.border, DARK.colors.border);
     }
 
     #[test]

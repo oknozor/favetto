@@ -97,16 +97,10 @@ impl WorkflowsView {
             theme,
         );
 
-        div()
-            .flex()
-            .items_center()
+        components::header_band(theme)
             .justify_between()
-            .gap(px(theme.spacing.s3))
-            .px(px(theme.spacing.s4))
-            .py(px(theme.spacing.s3))
-            .border_b_1()
-            .border_color(theme.colors.border)
             .bg(theme.colors.bg)
+            .debug_selector(|| "workflows-header".to_string())
             .child(
                 div()
                     .flex()
@@ -319,15 +313,9 @@ impl WorkflowsView {
             .border_color(theme.colors.border)
             .bg(theme.colors.surface)
             .child(
-                div()
-                    .flex()
-                    .items_center()
+                components::panel_header_band(theme)
                     .justify_between()
-                    .gap(px(theme.spacing.s2))
-                    .px(px(theme.spacing.s3))
-                    .py(px(theme.spacing.s2))
-                    .border_b_1()
-                    .border_color(theme.colors.border)
+                    .debug_selector(|| "workflow-roots-header".to_string())
                     .child(components::section_label(theme, "ROOTS"))
                     .child(hint(theme, &roots.len().to_string())),
             )
@@ -378,15 +366,9 @@ impl WorkflowsView {
             .border_color(theme.colors.border)
             .bg(theme.colors.surface)
             .child(
-                div()
-                    .flex()
-                    .items_center()
+                components::panel_header_band(theme)
                     .justify_between()
-                    .gap(px(theme.spacing.s2))
-                    .px(px(theme.spacing.s3))
-                    .py(px(theme.spacing.s2))
-                    .border_b_1()
-                    .border_color(theme.colors.border)
+                    .debug_selector(|| "workflow-roots-header".to_string())
                     .child(components::section_label(theme, "ROOTS"))
                     .child(hint(theme, "Loading…")),
             )
@@ -490,21 +472,15 @@ impl WorkflowsView {
             theme,
         );
 
-        div()
-            .flex()
-            .items_center()
+        components::panel_header_band(theme)
             .justify_between()
-            .gap(px(theme.spacing.s3))
-            .px(px(theme.spacing.s3))
-            .py(px(theme.spacing.s3))
-            .border_b_1()
-            .border_color(theme.colors.border)
             .bg(theme.colors.surface)
+            .debug_selector(|| "workflow-detail-header".to_string())
             .child(
                 div()
                     .flex()
                     .flex_col()
-                    .gap(px(theme.spacing.s2))
+                    .gap(px(theme.spacing.s1))
                     .min_w_0()
                     .child(
                         div()

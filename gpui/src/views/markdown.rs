@@ -174,7 +174,7 @@ fn render_block(
         Block::Rule => div()
             .w_full()
             .py(px(ctx.theme.spacing.s1))
-            .child(div().w_full().h(px(1.0)).bg(ctx.theme.colors.border)),
+            .child(components::content_rule(ctx.theme)),
         Block::Table { align, head, rows } => {
             render_table(ctx, align, head, rows, tone, depth, ids)
         }
@@ -342,6 +342,7 @@ fn render_code_block(ctx: &mut PaintContext<'_>, language: &str, code: &str, ids
     let id = *ids;
     *ids = (*ids).wrapping_add(1);
 
+    let content_rule = components::content_rule_color(&theme);
     let mut container = div()
         .flex()
         .flex_col()
@@ -349,7 +350,7 @@ fn render_code_block(ctx: &mut PaintContext<'_>, language: &str, code: &str, ids
         .overflow_hidden()
         .rounded(px(theme.radii.r4))
         .border_1()
-        .border_color(Hsla::from(theme.colors.border).opacity(0.45))
+        .border_color(content_rule)
         .bg(Hsla::from(theme.colors.border).opacity(0.12));
 
     let label = syntax::language_name(language);
@@ -372,7 +373,7 @@ fn render_code_block(ctx: &mut PaintContext<'_>, language: &str, code: &str, ids
             .px(px(theme.spacing.s2))
             .py(px(theme.spacing.s1))
             .border_b_1()
-            .border_color(Hsla::from(theme.colors.border).opacity(0.35))
+            .border_color(content_rule)
             .font_family("monospace")
             .text_size(px(theme.font.xs))
             .text_color(theme.colors.muted)
@@ -476,7 +477,7 @@ fn render_table(
     depth: usize,
     ids: &mut u64,
 ) -> Div {
-    let border = Hsla::from(ctx.theme.colors.border).opacity(0.45);
+    let border = components::content_rule_color(ctx.theme);
     let mut container = div()
         .flex()
         .flex_col()
@@ -492,9 +493,7 @@ fn render_table(
     for (index, row) in rows.iter().enumerate() {
         let mut rendered = render_table_row(ctx, row, align, tone, depth, ids, false);
         if index > 0 || !head.is_empty() {
-            rendered = rendered
-                .border_t_1()
-                .border_color(Hsla::from(ctx.theme.colors.border).opacity(0.35));
+            rendered = rendered.border_t_1().border_color(border);
         }
         container = container.child(rendered);
     }
@@ -544,7 +543,7 @@ fn render_table_row(
             .py(px(2.0))
             .when(index < last, |cell| {
                 cell.border_r_1()
-                    .border_color(Hsla::from(theme.colors.border).opacity(0.35))
+                    .border_color(components::content_rule_color(&theme))
             })
             .child(content);
         cell = match alignment {

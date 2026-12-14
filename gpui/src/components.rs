@@ -16,7 +16,10 @@ use gpui::{
 };
 
 use crate::state::ConnectionState;
-use crate::theme::{Theme, MICRO_GAP};
+use crate::theme::{
+    Theme, CONTENT_RULE_OPACITY, MICRO_GAP, PANEL_FOOTER_HEIGHT, PANEL_HEADER_HEIGHT,
+    PANEL_SUBHEADER_HEIGHT, STATUS_BAR_HEIGHT, TOP_BAR_HEIGHT,
+};
 
 /// One spinner revolution. The canvas redraws the half-disc continuously at
 /// display refresh, so the turn is smooth rather than a four-frame flip; the
@@ -278,6 +281,190 @@ pub fn section_label(theme: &Theme, label: &str) -> Div {
         .font_weight(gpui::FontWeight::SEMIBOLD)
         .text_color(theme.colors.muted)
         .child(label.to_string())
+}
+
+/// The color of every structural horizontal rule (shell bars, route headers,
+/// docked panel headers/footers, overlay headers/footers and list section
+/// headers): full-strength 1 px `theme.colors.border`.
+pub fn structural_rule_color(theme: &Theme) -> Rgba {
+    theme.colors.border
+}
+
+/// The color of secondary content-level rules (Markdown rules, table and code
+/// block borders). Deliberately subtler than structural separators.
+pub fn content_rule_color(theme: &Theme) -> Hsla {
+    Hsla::from(theme.colors.border).opacity(CONTENT_RULE_OPACITY)
+}
+
+/// A 1 px full-bleed structural horizontal rule.
+pub fn separator(theme: &Theme) -> Div {
+    div()
+        .flex_shrink_0()
+        .w_full()
+        .h(px(1.0))
+        .bg(structural_rule_color(theme))
+}
+
+/// A 1 px full-bleed secondary content rule (Markdown horizontal rule).
+pub fn content_rule(theme: &Theme) -> Div {
+    div()
+        .flex_shrink_0()
+        .w_full()
+        .h(px(1.0))
+        .bg(content_rule_color(theme))
+}
+
+/// The shell's top bar: fixed height, full-bleed bottom structural rule.
+pub fn top_bar(theme: &Theme) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(theme.spacing.s3))
+        .h(px(TOP_BAR_HEIGHT))
+        .px(px(theme.spacing.s4))
+        .border_b_1()
+        .border_color(structural_rule_color(theme))
+        .bg(theme.colors.bg)
+}
+
+/// The shell's status bar: fixed height, full-bleed top structural rule.
+pub fn status_bar(theme: &Theme) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(theme.spacing.s3))
+        .h(px(STATUS_BAR_HEIGHT))
+        .px(px(theme.spacing.s4))
+        .border_t_1()
+        .border_color(structural_rule_color(theme))
+        .text_color(theme.colors.muted)
+        .text_size(px(theme.font.xs))
+}
+
+/// Primary header band for a route or overlay sheet: shared fixed height,
+/// full-bleed 1 px bottom rule and route horizontal padding.
+pub fn header_band(theme: &Theme) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap(px(theme.spacing.s3))
+        .h(px(PANEL_HEADER_HEIGHT))
+        .flex_shrink_0()
+        .px(px(theme.spacing.s4))
+        .border_b_1()
+        .border_color(structural_rule_color(theme))
+}
+
+/// Primary header band for a docked panel: same height and rule as
+/// [`header_band`], with the narrower panel padding.
+pub fn panel_header_band(theme: &Theme) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap(px(theme.spacing.s2))
+        .h(px(PANEL_HEADER_HEIGHT))
+        .flex_shrink_0()
+        .px(px(theme.spacing.s3))
+        .border_b_1()
+        .border_color(structural_rule_color(theme))
+}
+
+/// Secondary control/filter band under a route header.
+pub fn subheader_band(theme: &Theme) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap(px(theme.spacing.s3))
+        .h(px(PANEL_SUBHEADER_HEIGHT))
+        .flex_shrink_0()
+        .px(px(theme.spacing.s4))
+        .border_b_1()
+        .border_color(structural_rule_color(theme))
+}
+
+/// Secondary control/filter band under a panel or overlay header.
+pub fn panel_subheader_band(theme: &Theme) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap(px(theme.spacing.s3))
+        .h(px(PANEL_SUBHEADER_HEIGHT))
+        .flex_shrink_0()
+        .px(px(theme.spacing.s3))
+        .border_b_1()
+        .border_color(structural_rule_color(theme))
+}
+
+/// A list section header band with a full-bleed structural bottom rule.
+pub fn section_header_band(theme: &Theme) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap(px(theme.spacing.s2))
+        .px(px(theme.spacing.s4))
+        .py(px(theme.spacing.s2))
+        .border_b_1()
+        .border_color(structural_rule_color(theme))
+}
+
+/// Footer band for a docked panel or document: shared minimum height,
+/// padding rhythm and 1 px top rule.
+pub fn panel_footer_band(theme: &Theme) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap(px(theme.spacing.s2))
+        .min_h(px(PANEL_FOOTER_HEIGHT))
+        .flex_shrink_0()
+        .px(px(theme.spacing.s3))
+        .py(px(theme.spacing.s1))
+        .border_t_1()
+        .border_color(structural_rule_color(theme))
+}
+
+/// Header block for an overlay sheet (Catalog launch/one-shot, Changes target
+/// picker, schedule editor, confirm dialogs): full-bleed 1 px bottom rule.
+pub fn overlay_header(theme: &Theme) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(theme.spacing.s1))
+        .min_h(px(PANEL_HEADER_HEIGHT))
+        .flex_shrink_0()
+        .px(px(theme.spacing.s4))
+        .py(px(theme.spacing.s2))
+        .border_b_1()
+        .border_color(structural_rule_color(theme))
+}
+
+/// Search-input header for overlay pickers (palette, quick task, repository
+/// switcher): the 1 px divider lives on this band, never on the input itself.
+pub fn overlay_search_header(theme: &Theme) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .h(px(PANEL_HEADER_HEIGHT))
+        .flex_shrink_0()
+        .px(px(theme.spacing.s3))
+        .border_b_1()
+        .border_color(structural_rule_color(theme))
+}
+
+/// Footer block for overlay sheets and pickers: shared padding rhythm,
+/// minimum height and full-bleed 1 px top rule.
+pub fn overlay_footer(theme: &Theme) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap(px(theme.spacing.s3))
+        .min_h(px(PANEL_FOOTER_HEIGHT))
+        .flex_shrink_0()
+        .px(px(theme.spacing.s3))
+        .py(px(theme.spacing.s2))
+        .border_t_1()
+        .border_color(structural_rule_color(theme))
 }
 
 /// The connection pill in the top bar. Status is never color-only: the symbol
@@ -899,6 +1086,7 @@ fn finite(value: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui::{TestAppContext, VisualTestContext};
 
     #[test]
     fn spinner_rotation_is_continuous_and_wraps() {
@@ -1030,5 +1218,131 @@ mod tests {
         assert_eq!(inverted.offset, 0.0);
         let nan = metrics(f32::NAN, f32::NAN, f32::NAN).normalized();
         assert_eq!(nan, metrics(0.0, 0.0, 0.0));
+    }
+
+    struct RuleProbe {
+        density: crate::config::Density,
+    }
+
+    impl Render for RuleProbe {
+        fn render(
+            &mut self,
+            _window: &mut Window,
+            _cx: &mut gpui::Context<Self>,
+        ) -> impl IntoElement {
+            let theme = Theme::for_settings(
+                gpui::WindowAppearance::Dark,
+                crate::config::ThemeChoice::Dark,
+                self.density,
+            );
+            div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .child(
+                    div()
+                        .flex()
+                        .w_full()
+                        .child(div().flex().flex_col().w(px(240.0)).child(
+                            panel_header_band(theme).debug_selector(|| "left-header".to_string()),
+                        ))
+                        .child(div().flex().flex_col().flex_1().child(
+                            header_band(theme).debug_selector(|| "right-header".to_string()),
+                        )),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .w_full()
+                        .child(
+                            div().flex().flex_col().w(px(240.0)).child(
+                                panel_subheader_band(theme)
+                                    .debug_selector(|| "left-subheader".to_string()),
+                            ),
+                        )
+                        .child(div().flex().flex_col().flex_1().child(
+                            subheader_band(theme).debug_selector(|| "right-subheader".to_string()),
+                        )),
+                )
+                .child(separator(theme).debug_selector(|| "separator".to_string()))
+                .child(content_rule(theme).debug_selector(|| "content-rule".to_string()))
+                .child(
+                    overlay_header(theme)
+                        .debug_selector(|| "overlay-header".to_string())
+                        .child("Title"),
+                )
+                .child(overlay_footer(theme).debug_selector(|| "overlay-footer".to_string()))
+        }
+    }
+
+    fn open_rule_probe(
+        cx: &mut TestAppContext,
+        density: crate::config::Density,
+    ) -> &mut VisualTestContext {
+        let probe = cx.update(|cx| cx.new(|_| RuleProbe { density }));
+        let window = cx.update(|cx| {
+            cx.open_window(
+                gpui::WindowOptions {
+                    window_bounds: Some(gpui::WindowBounds::Windowed(gpui::Bounds::new(
+                        point(px(0.0), px(0.0)),
+                        gpui::size(px(600.0), px(400.0)),
+                    ))),
+                    ..Default::default()
+                },
+                |_window, _cx| probe,
+            )
+            .expect("opening the test window")
+        });
+        let cx = VisualTestContext::from_window(*window, cx).into_mut();
+        cx.run_until_parked();
+        cx
+    }
+
+    #[gpui::test]
+    fn headers_and_separators_share_one_baseline_in_both_densities(cx: &mut TestAppContext) {
+        for density in [
+            crate::config::Density::Comfortable,
+            crate::config::Density::Compact,
+        ] {
+            let cx = open_rule_probe(cx, density);
+            let left = cx.debug_bounds("left-header").expect("left header renders");
+            let right = cx
+                .debug_bounds("right-header")
+                .expect("right header renders");
+            assert_eq!(left.origin.y, right.origin.y);
+            assert_eq!(left.size.height, px(PANEL_HEADER_HEIGHT));
+            assert_eq!(right.size.height, px(PANEL_HEADER_HEIGHT));
+            assert_eq!(
+                left.origin.y + left.size.height,
+                right.origin.y + right.size.height
+            );
+
+            let left_sub = cx
+                .debug_bounds("left-subheader")
+                .expect("left subheader renders");
+            let right_sub = cx
+                .debug_bounds("right-subheader")
+                .expect("right subheader renders");
+            assert_eq!(left_sub.origin.y, right_sub.origin.y);
+            assert_eq!(left_sub.size.height, px(PANEL_SUBHEADER_HEIGHT));
+            assert_eq!(right_sub.size.height, px(PANEL_SUBHEADER_HEIGHT));
+
+            let separator = cx.debug_bounds("separator").expect("separator renders");
+            assert_eq!(separator.size.height, px(1.0));
+            assert_eq!(separator.size.width, px(600.0));
+            let content_rule = cx
+                .debug_bounds("content-rule")
+                .expect("content rule renders");
+            assert_eq!(content_rule.size.height, px(1.0));
+
+            let overlay_header = cx
+                .debug_bounds("overlay-header")
+                .expect("overlay header renders");
+            assert!(overlay_header.size.height >= px(PANEL_HEADER_HEIGHT));
+            let overlay_footer = cx
+                .debug_bounds("overlay-footer")
+                .expect("overlay footer renders");
+            assert!(overlay_footer.size.height >= px(PANEL_FOOTER_HEIGHT));
+        }
     }
 }

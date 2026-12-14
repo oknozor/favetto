@@ -17,6 +17,27 @@ daemon's vocabulary (`Inbox → Changes → Agent → Catalog → Workflows →
 Schedules → Settings`) so users can move between the TUI and this app without
 relearning anything (docs/design/gpui-client.md §2).
 
+## Visual conventions
+
+Horizontal separators use one shared convention in `src/theme.rs` and
+`src/components.rs`:
+
+- Structural rules (top/status bars, route headers, docked panel headers,
+  overlay headers/footers and list section headers) are 1 px full-bleed
+  `theme.colors.border`.
+- Primary headers use `PANEL_HEADER_HEIGHT` via `header_band` (routes/overlays)
+  or `panel_header_band` (docked panels), so side-by-side columns line up at
+  the same baseline. Secondary control/filter rows use
+  `PANEL_SUBHEADER_HEIGHT` via `subheader_band` / `panel_subheader_band`;
+  footers use `overlay_footer` / `panel_footer_band`.
+- Overlay search pickers draw their divider on `overlay_search_header` and
+  keep the input's focused accent ring inset, so focus never turns the header
+  rule into a 2 px accent border.
+- The terminal keeps its structural top border separate from the focused
+  inset ring, and the terminal tab strip/footer use the shared band primitives.
+- Markdown rules and table/code borders intentionally use the subtler
+  `content_rule` / `content_rule_color` token (`CONTENT_RULE_OPACITY`).
+
 ## Prerequisites
 
 - **Rust toolchain**: `rustc 1.94` or newer (package `rust-version`).
