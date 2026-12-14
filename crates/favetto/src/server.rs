@@ -1514,6 +1514,22 @@ async fn dispatch_method(state: &Arc<State>, req: &Request) -> Result<serde_json
             Err(e) => Err(RpcError::Internal(e.to_string())),
         },
 
+        method::REPOS_FILES => {
+            let p: ReposFilesParams = parse_params(&req.method, &req.params)?;
+            let repo = crate::repo_read::read_repo(state, p.repo.as_deref())?;
+            let (files, truncated) =
+                crate::repo_read::discover_repo_files_async(&repo, crate::context::FILE_LIMIT)
+                    .await?;
+            to_value(ReposFilesResult {
+                repo: repo.name,
+                cwd: repo.cwd.to_string_lossy().into_owned(),
+                available: repo.availability.available,
+                reason: repo.availability.reason,
+                files,
+                truncated,
+            })
+        }
+
         method::REPOS_DIFF_TARGETS => {
             let p: ReposDiffTargetsParams = parse_params(&req.method, &req.params)?;
             let repo = crate::repo_read::read_repo(state, p.repo.as_deref())?;

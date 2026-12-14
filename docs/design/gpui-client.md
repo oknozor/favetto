@@ -18,34 +18,41 @@ than inventing a new one, so users can move between the TUI and the desktop app
 without relearning the product.
 
 ```
-┌────────────────────────────────────────────────────────────────────┐
-│  favetto          repo: favetto        ● connected     ⌘K  ⚙       │
-├──────────┬───────────────────────────────────────┬─────────────────┤
-│ Inbox  ! │  Needs you (2)                        │  Task detail     │
-│ Agent    │  ┌─────────────────────────────────┐  │  name / status   │
-│ Catalog  │  │ opencode · repo:favetto/plan    │  │  agent  attempt  │
-│ Workflows│  │ awaiting permission  ▶          │  │  ── tabs ──      │
-│ Schedules│  └─────────────────────────────────┘  │  Output          │
-│ Settings │  Run history (search + filters)       │  Runs            │
-│          │  …                                    │  [Cancel] [Delete]│
-│          │  …                                    │                   │
-└──────────┴───────────────────────────────────────┴─────────────────┘
+┌────────────────────────────────────────────────────────────────────────────┐
+│  favetto      repo: favetto     ⇧⌘E Files     ● connected     ⌘K  ⚙        │
+├──────────┬───────────┬─────────────────────────────────┬───────────────────┤
+│ Inbox  ! │ FILES     │  Needs you (2)                  │  Task detail      │
+│ Agent    │ favetto   │  ┌───────────────────────────┐  │  name / status    │
+│ Catalog  │  ▾ src    │  │ opencode · repo:favetto   │  │  agent  attempt   │
+│ Workflows│    main.rs│  │ awaiting permission  ▶    │  │  ── tabs ──       │
+│ Schedules│    state.rs│  └───────────────────────────┘  │  Output           │
+│ Settings │  README   │  Run history (search + filters) │  Runs             │
+│          │           │  …                              │  [Cancel] [Delete]│
+└──────────┴───────────┴─────────────────────────────────┴───────────────────┘
 ```
 
 - **Navigation order** (Inbox → Changes → Agent → Catalog → Workflows →
   Schedules → Settings) follows the **Serial Position Effect**: the working
   surfaces users need most (what needs me now and what ran, what did I change,
   what am I talking to) come first; configuration is last.
-- **Three regions** — navigation, working list, detail — use the **Law of
-  Common Region** and **Law of Proximity** to keep related controls inside one
-  visual boundary. The detail column always belongs to the Inbox run list;
-  Workflows gains it only while a graph node's detail is open, and Agent,
-  Catalog, Schedules and Settings use the full width. On narrow windows the
-  detail becomes a pushed page instead of a third column (GPUI
-  `container_query`); on wide windows the detail/list boundary is a resizable
-  divider, and the Catalog's source pane has the same left-edge divider. Both
-  are session-scoped: a pane can grow until its divider stops an 8 px grab gap
-  short of the navigation rail, and the list beside it collapses to that gap.
+- **Four regions** — navigation, the Files navigator, the working list and the
+  detail column — use the **Law of Common Region** and **Law of Proximity** to
+  keep related controls inside one visual boundary. The Files panel is a global
+  left dock: it survives route changes, never moves right and never becomes a
+  tab. The detail column always belongs to the Inbox run list; Workflows gains
+  it only while a graph node's detail is open, and Agent, Catalog, Schedules and
+  Settings use the full width. On narrow windows the detail becomes a pushed
+  page and the Files panel becomes an overlay drawer (GPUI `container_query`);
+  on wide windows the detail/list boundary is a resizable divider, and the
+  Catalog's source pane has the same left-edge divider. Both are session-scoped:
+  a pane can grow until its divider stops an 8 px grab gap short of the
+  navigation rail, and the list beside it collapses to that gap.
+- **One geometry owner** (`gpui/src/workspace.rs`): every dock and drawer
+  negotiates through the same content rectangle. A dock narrows the working
+  area; a drawer floats over it. Files docks at 280 px (240 px minimum) only
+  while the working area, the Detail column, the Catalog preview and the Agent
+  conversation keep their minimums; otherwise it becomes a drawer. Two left
+  panels never overflow the window.
 - **One primary action per view** (**Hick's Law**, **Choice Overload**). Inbox
   rows: *open*. Task detail: *answer permission* when blocked, otherwise
   *cancel* while live and *retry/delete* once terminal. Everything else lives
@@ -67,6 +74,7 @@ without relearning the product.
 | Surface | Job | Primary action |
 |---|---|---|
 | **Inbox** | "What needs me now, and every run" — urgency queue plus searchable history | Open detail; cancel/retry |
+| **Files** | A left-docked navigator for the active checkout's discoverable files | Browse; copy a repo-relative path |
 | **Agent** | A free-standing ACP conversation | Start, steer, interrupt, close |
 | **Task detail** | Understand and steer one run | Answer permission, cancel, retry, delete |
 | **Catalog** | Find and launch a definition | Start with variables |
@@ -114,12 +122,13 @@ Each row names the element, the change, and the expected effect.
 | **Fitts's Law** | Rows ≥ 32 px high, primary buttons ≥ 40 px, destructive actions separated by ≥ 8 px; keyboard equivalents for every command. | Slightly airier lists. |
 | **Doherty Threshold** | Every RPC gets an immediate local state change (optimistic cancel/retry) and a spinner within 100 ms; the connection banner appears after a single failed heartbeat. | Optimistic state must be reconciled on error. |
 | **Peak-End Rule** | Task detail ends with a clear outcome block (succeeded/failed/cancelled + duration + usage); errors carry a copyable message and a retry action. | More vertical space in the detail pane. |
-| **Law of Common Region** | Sidebar, list and detail are three bounded surfaces with 1 px separators and consistent 12/16 px insets. | Less "edge-to-edge" density. |
+| **Law of Common Region** | Sidebar, Files, working list and detail are bounded surfaces with 1 px separators and consistent 12/16 px insets. | Less "edge-to-edge" density. |
 | **Law of Proximity** | Status, agent and repo form one metadata cluster; actions are separated by a spacer. | Requires consistent spacing tokens. |
 | **Miller's Law / Chunking** | Inbox pins a short "Needs you" queue above the full run history, with a lens to isolate it; task detail uses two tabs (Output, Runs) because the live feed and the durable run log are the same view; settings split into Connection / Daemon config / Agents / Appearance / About. | Some content is one click away. |
 | **Von Restorff** | Awaiting-input rows use an accent stripe + icon; destructive buttons are the only danger-colored control on screen. | Accent must remain accessible in both themes. |
 | **Goal-Gradient** | Workflows show `done / total` and a progress bar; the task header shows `attempt n of m` when retries are configured. | Progress must not be faked when totals are unknown. |
-| **Working Memory** | The detail header stays pinned with name, status, agent, repo and elapsed time; the palette remembers the last query per session. | Slightly taller header. |
+| **Working Memory** | The detail header stays pinned with name, status, agent, repo and elapsed time; the Files tree keeps its expansion, selection and filter for the session; the palette remembers the last query per session. | Slightly taller header. |
+| **Jakob's Law / Common Region (Files)** | The Files panel follows Zed's Project Panel: directories first with natural order, 32 px rows, `→`/`←` expand/collapse, `/` filters, and a persistent 1 px divider with an 8 px grab handle. | A familiar tree costs a little vertical chrome. |
 | **Postel's Law** | Connection settings accept `host:port`, `http(s)://…`, or a full `/rpc` URL; tokens are trimmed; errors say what to fix. | More normalization code. |
 | **Tesler's Law** | The client absorbs SSE reconnection, event ordering and resume cursors; the user only sees "reconnecting…" and a retry count. | Hidden complexity; must be tested. |
 | **Aesthetic-Usability** | A small, consistent token set (spacing, radii, type scale, two themes) applied everywhere. | Visual polish must not substitute for state coverage. |
@@ -177,10 +186,15 @@ gpui/
   src/transport.rs      # MessagePack RPC over POST /rpc
   src/sse.rs            # incremental SSE parser + reconnect/backoff
   src/runtime.rs        # tokio thread ⇄ GPUI channel bridge
-  src/state.rs          # ClientState entity: tasks, sessions, catalog, events
+  src/state.rs          # ClientState entity: tasks, sessions, catalog, files, events
   src/theme.rs          # tokens + light/dark
-  src/views/{inbox,task_detail,catalog,workflows,schedules,settings}.rs
-  src/components/{…}    # rows, badges, buttons, banners, empty states
+  src/workspace.rs      # one dock/drawer geometry owner
+  src/repos.rs          # repo registry + checkout resolver
+  src/file_ref.rs       # repo-qualified OpenFile/RevealFile vocabulary
+  src/files.rs          # pure Files tree: sorting, filter, expansion, selection
+  src/load.rs           # Loadable<T> with stale-reply protection
+  src/views/{inbox,task_detail,catalog,workflows,schedules,settings,files}.rs
+  src/components/{…}    # rows, badges, buttons, banners, empty states, shared tree glyphs
 ```
 
 - **Transport**: reuse the `favetto-wire` types. `POST /rpc` carries one
@@ -224,7 +238,11 @@ same checkout) and `permission = "allow"` (unattended edits). Firing
 ### Cross-cutting constraints for every step
 
 1. Use the daemon API only; never read SQLite or the filesystem for product
-   data (the token/config files are the exception).
+   data (the token/config files are the exception). The Files panel follows
+   this: `repos.files` resolves a registered repository name on the daemon and
+   returns repo-relative paths; the client never joins the display-only `cwd`
+   or reads the checkout itself. Opening a file copies its repo-relative path
+   until a document viewer exists.
 2. Keep the existing TUI and daemon crates untouched except for the documented
    `gpui/` additions and the root `exclude` list.
 3. Run `cargo fmt --check`, `cargo clippy -- -D warnings` and `cargo test` in

@@ -239,6 +239,8 @@ pub mod method {
     pub const REPOS_ACTIVATE: &str = "repos.activate";
     /// Re-scan the base directory and reconcile the repository registry.
     pub const REPOS_REFRESH: &str = "repos.refresh";
+    /// List the discoverable files in a registered repository's checkout.
+    pub const REPOS_FILES: &str = "repos.files";
     /// List the refs and worktrees a repo-scoped diff can compare.
     pub const REPOS_DIFF_TARGETS: &str = "repos.diff_targets";
     /// Compare two repo-scoped diff targets (a two-dot tree diff).
@@ -533,6 +535,13 @@ pub const CLIENT_METHODS: &[(&str, &str)] = &[
         "Re-scan the base directory and reconcile the repository registry.",
     ),
     (
+        method::REPOS_FILES,
+        "List the discoverable files in a registered repository's checkout. \
+         Discovery runs on the daemon against the registered checkout, respects \
+         `.gitignore`, and returns a bounded repo-relative snapshot with a \
+         `truncated` flag. The client never supplies a path.",
+    ),
+    (
         method::REPOS_DIFF_TARGETS,
         "List local branches, remote-tracking branches, tags and worktrees that a \
          repo-scoped diff can compare, with short SHAs and availability. Read-only.",
@@ -773,6 +782,7 @@ mod tests {
             method::REPOS_REMOVE,
             method::REPOS_ACTIVATE,
             method::REPOS_REFRESH,
+            method::REPOS_FILES,
             method::REPOS_DIFF_TARGETS,
             method::REPOS_DIFF,
             method::REPOS_DIFF_FILE,

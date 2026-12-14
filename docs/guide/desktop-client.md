@@ -119,6 +119,7 @@ startup seeds.
 | `Ctrl+PgDn` / `Ctrl+PgUp` | Next / previous terminal tab |
 | `Ctrl+⇧W` | Close the focused terminal tab |
 | `Ctrl+⇧C` / `Ctrl+⇧V` | Copy / paste in the terminal |
+| `⇧⌘E` / `Ctrl+Shift+E` | Show or hide the Files panel |
 | `g i` (or legacy `g t`), `g d`, `g a`, `g c`, `g w`, `g s` | Jump to Inbox, Changes, Agent, Catalog, Workflows, Schedules |
 | `⌘,` / `Ctrl+,` | Settings |
 | `Ctrl+Tab` / `Ctrl+Shift+Tab` | Next / previous Settings section |
@@ -275,6 +276,40 @@ confirmation that names the run. It is only shown for `succeeded`, `failed` and
 `awaiting_input` run. Deleting removes that run's usage history, cleans up its
 worktree and branch when one is tracked, and never deletes the agent provider's
 own transcript.
+
+### Files panel
+
+The **Files** panel (`⇧⌘E`/`Ctrl+Shift+E`, the top-bar **Files** button or the
+**Toggle filesystem panel** palette command) is a left-docked navigator for the
+active repository's checkout. It survives route changes and opens on the far
+left of the working area, immediately right of the navigation rail. It docks at
+280 px (240 px minimum) with a 1 px divider and an 8 px grab handle; below the
+narrow breakpoint, or whenever docking would squeeze the route, the Detail
+column, the Catalog preview or the Agent conversation below its minimum, it
+floats as a drawer dismissed with `Esc` or the toggle.
+
+The daemon scans the registered checkout through `repos.files`; the client
+never reads the checkout itself and never sends a path. Discovery is
+gitignore-aware, skips `.git/`, `target/` and `node_modules/`, does not follow
+symlinks and caps the snapshot at 20,000 paths; a capped snapshot says so in the
+panel footer instead of pretending to be complete. Directories are derived from
+the returned paths, sort before files at every level in case-insensitive
+natural order, and the root starts expanded while deeper directories start
+collapsed.
+
+Keys: `↑`/`↓`, `Home`/`End` and `PgUp`/`PgDn` move the row; `→` expands a
+directory or enters its first child; `←` collapses it or returns to its parent;
+`⌘→`/`⌘←` expand or collapse every directory; `Enter`/`Space` toggles a
+directory or copies a file's repo-relative path with the standard **Copied to
+clipboard.** toast; `c` also copies the path; `r` refreshes; `/` focuses the
+inline path filter, and `Esc` clears a non-empty filter before dismissing only a
+drawer. Clicks select a row, click a directory to toggle it, and double-click a
+file to activate it. The filter is a case-insensitive literal substring of the
+full path, auto-expands matching ancestors and restores the prior expansion when
+cleared. Expansion, selection and the filter survive closing and reopening the
+panel for the session; switching repositories starts a fresh tree. The
+no-active-repo, empty, unavailable-checkout, error, zero-match and truncated
+states are explicit, and failure offers **Retry** and **Copy error**.
 
 ## Development
 

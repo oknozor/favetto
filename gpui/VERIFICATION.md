@@ -177,3 +177,21 @@ These are framework or current-scope limits, not regressions from this pass:
    `n`/`i`/`x` still work while the panel is visible but unfocused. A task
    launched from the panel must leave the selected feed unchanged
    (`src/session_menu.rs`, `src/agent.rs`, `src/state.rs`, `src/views/agent.rs`).
+6. **Exercise the Files panel locally and against a remote daemon.** With an
+   active repository, press `⇧⌘E`, the top-bar **Files** button and the palette
+   command; the panel must open on the far left and survive route changes.
+   Verify the tree lists gitignore-respecting files, directories sort first,
+   `file2` precedes `file10`, and the root starts expanded while deeper
+   directories start collapsed. Exercise `↑`/`↓`, Home/End, PgUp/PgDn, `→`/`←`,
+   `⌘→`/`⌘←`, Enter/Space and `c`; activating a file must copy its
+   repo-relative path and show the standard toast. Type a filter (`/`) that
+   matches a nested path, confirm predecessors auto-expand and the match count
+   updates, then clear it and confirm the prior expansion returns. Switch the
+   top-bar repository and confirm the tree refreshes with no stale expansion;
+   choose `repo: global`, open a registered repo with a missing checkout, and
+   confirm the no-repo and unavailable states name the repo and offer the right
+   action. Resize the divider and shrink the window below the breakpoint and
+   beside an open Inbox detail, a Catalog preview and the Agent Sessions panel;
+   the Files panel must become a drawer rather than squeeze those surfaces. A
+   daemon error must expose **Retry** and **Copy error**
+   (`src/files.rs`, `src/views/files.rs`, `src/state.rs`, `src/app.rs`).

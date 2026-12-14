@@ -1143,6 +1143,40 @@ pub struct RepoAvailability {
     pub reason: Option<String>,
 }
 
+/// `repos.files` params: the registered repo name, or absent for the daemon
+/// active repo.
+///
+/// The client always sends the name it is rendering, so a switch mid-flight
+/// cannot return another checkout's files. A path is never accepted.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct ReposFilesParams {
+    #[serde(default, deserialize_with = "lenient")]
+    pub repo: Option<String>,
+}
+
+/// `repos.files` result: a bounded, gitignore-aware file snapshot.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct ReposFilesResult {
+    /// The registered repo the snapshot belongs to.
+    pub repo: String,
+    /// The daemon-host checkout root, for display only. The client never joins
+    /// or reads this path.
+    pub cwd: String,
+    /// Whether the checkout is a readable git working tree.
+    pub available: bool,
+    /// Why the checkout is unavailable, for display.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// Repo-relative paths using `/` separators, sorted and deduplicated.
+    #[serde(default)]
+    pub files: Vec<String>,
+    /// Whether the snapshot hit the discovery cap.
+    #[serde(default)]
+    pub truncated: bool,
+}
+
 /// `repos.diff_targets` params: the registered repo name, or absent for the
 /// daemon active repo.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1694,6 +1728,8 @@ rpc_calls! {
     ReposActivateCall => method::REPOS_ACTIVATE, ReposActivateParams, ReposActivateResult;
     /// Typed call for `repos.refresh`.
     ReposRefreshCall => method::REPOS_REFRESH, EmptyParams, ReposRefreshResult;
+    /// Typed call for `repos.files`.
+    ReposFilesCall => method::REPOS_FILES, ReposFilesParams, ReposFilesResult;
     /// Typed call for `repos.diff_targets`.
     ReposDiffTargetsCall => method::REPOS_DIFF_TARGETS, ReposDiffTargetsParams, ReposDiffTargetsResult;
     /// Typed call for `repos.diff`.
@@ -2026,6 +2062,11 @@ pub const CLIENT_CALLS: &[RpcCallSpec] = &[
         method: method::REPOS_REFRESH,
         params_schema: schema_of::<EmptyParams>,
         result_schema: schema_of::<ReposRefreshResult>,
+    },
+    RpcCallSpec {
+        method: method::REPOS_FILES,
+        params_schema: schema_of::<ReposFilesParams>,
+        result_schema: schema_of::<ReposFilesResult>,
     },
     RpcCallSpec {
         method: method::REPOS_DIFF_TARGETS,

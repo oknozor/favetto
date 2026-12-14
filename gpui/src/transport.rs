@@ -298,6 +298,8 @@ typed_calls! {
     repos_list => ReposListCall,
     /// `repos.activate`.
     repos_activate => ReposActivateCall,
+    /// `repos.files`.
+    repos_files => ReposFilesCall,
     /// `repos.diff_targets`.
     repos_diff_targets => ReposDiffTargetsCall,
     /// `repos.diff`.

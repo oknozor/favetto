@@ -793,9 +793,10 @@ impl CatalogView {
                         return;
                     };
                     let pointer_x = f32::from(event.event.position.x);
-                    let content_width = WorkspaceGeometry::new(window.viewport_size().into())
+                    let base = WorkspaceGeometry::new(window.viewport_size().into())
                         .content_rect()
                         .width;
+                    let content_width = this.state.read(cx).workspace_content_width(base);
                     let next = this
                         .preview_width
                         .dragged_content(start.requested_width(pointer_x), content_width);
@@ -1973,10 +1974,12 @@ impl Render for CatalogView {
         }
 
         // Re-fit on every render, like the detail column: the default follows
-        // the viewport until the divider is dragged, then only clamps.
-        let content_width = WorkspaceGeometry::new(window.viewport_size().into())
+        // the viewport until the divider is dragged, then only clamps. A docked
+        // Files panel reduces the Catalog's content region first.
+        let base_width = WorkspaceGeometry::new(window.viewport_size().into())
             .content_rect()
             .width;
+        let content_width = self.state.read(cx).workspace_content_width(base_width);
         self.preview_width = self.preview_width.fit_content(content_width);
 
         let mut root = div()

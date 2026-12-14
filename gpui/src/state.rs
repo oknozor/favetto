@@ -38,8 +38,11 @@ use crate::daemon_config::{DaemonConfigState, DaemonConfigStatus};
 use crate::detail::{DetailTab, PendingElicitation, PendingRequest, TaskDetail};
 use crate::diff::{DiffSide, DiffState};
 use crate::file_ref::{OpenFileRequest, RepoPath, RevealFileRequest};
+use crate::files::{RepoFiles, RepoFilesSnapshot};
 use crate::inbox::{self, InboxKey, InboxRows};
 use crate::launch::{self, LaunchFailure};
+use crate::layout::FilesPanelWidth;
+use crate::load::Loadable;
 use crate::quick_tasks::{QuickTaskPicker, QuickTaskRow};
 use crate::repos::{self, repo_checkout, RepoCheckout, RepoPicker};
 use crate::routes::Route;
@@ -336,6 +339,20 @@ pub struct ClientState {
     /// The Changes surface: target list, selected endpoints, file list and the
     /// lazily loaded unified hunks.
     diff: DiffState,
+    /// The Files panel's pure tree, snapshot, expansion and selection.
+    repo_files: RepoFiles,
+    /// The `repos.files` request state, with stale-reply protection.
+    repo_files_load: Loadable<RepoFilesSnapshot>,
+    /// Whether the left-docked Files panel is open (session-scoped).
+    files_panel_open: bool,
+    /// The Files panel's stored width (session-scoped).
+    files_panel_width: FilesPanelWidth,
+    /// Whether typed characters go to the Files filter.
+    files_filter_active: bool,
+    /// The Files filter text (session-scoped).
+    files_filter: TextInput,
+    /// The docked left width the shell reserved for Files on the last frame.
+    workspace_left_dock: f32,
     /// The Ctrl+P quick-launch picker, independent of the Catalog surface.
     quick_tasks: QuickTaskPicker,
     /// The focus handle the shell keeps while a route-level text field is
@@ -435,6 +452,13 @@ impl ClientState {
             repos_loaded: false,
             repo_picker: RepoPicker::default(),
             diff: DiffState::default(),
+            repo_files: RepoFiles::default(),
+            repo_files_load: Loadable::default(),
+            files_panel_open: false,
+            files_panel_width: FilesPanelWidth::default(),
+            files_filter_active: false,
+            files_filter: TextInput::default(),
+            workspace_left_dock: 0.0,
             quick_tasks: QuickTaskPicker::default(),
             shell_focus: None,
             text_edit: TextEditState::default(),
@@ -464,6 +488,11 @@ impl ClientState {
                     self.refresh_catalog();
                     self.refresh_schedules();
                     self.refresh_repos();
+                    // The Files panel refreshes on reconnect only while it is
+                    // open; opening it later fetches on demand.
+                    if self.files_panel_open {
+                        self.refresh_repo_files();
+                    }
                     self.refresh_daemon_config();
                     if self.active_route == Route::Changes {
                         self.refresh_diff();
@@ -1924,6 +1953,37 @@ impl ClientState {
                     );
                 }
             },
+            Update::RepoFilesLoaded {
+                repo,
+                request_id,
+                result,
+            } => {
+                // A switch mid-flight must never paint another checkout's
+                // files. The request id additionally drops an older refresh.
+                if self.active_repo.as_deref() != Some(repo.as_str()) {
+                    return;
+                }
+                match result {
+                    Ok(result) if result.repo == repo => {
+                        let snapshot = RepoFilesSnapshot::from_result(result);
+                        if self.repo_files_load.accept(request_id, snapshot.clone()) {
+                            self.repo_files.apply(snapshot);
+                        }
+                    }
+                    Ok(_) => {}
+                    Err(error) => {
+                        if error.is_unauthorized() {
+                            self.connection = ConnectionState::Unauthorized {
+                                token_path: self.config.token_source.label(),
+                            };
+                        }
+                        self.repo_files_load.fail(
+                            request_id,
+                            format!("Could not load repository files: {error}."),
+                        );
+                    }
+                }
+            }
             Update::ConnectionTestFinished {
                 endpoint,
                 result,
@@ -3414,10 +3474,25 @@ impl ClientState {
 
     /// Perform the default `RevealFile` action.
     ///
-    /// Reveal prefers the Files panel; until that panel exists it selects
-    /// nothing and copies the repo-relative path, never opening a viewer.
+    /// Reveal prefers the Files panel: it opens the panel, expands the path's
+    /// ancestors and selects the row. A path outside the active checkout still
+    /// copies the repo-relative path instead of silently doing nothing. It
+    /// never opens a viewer or reads the file.
     pub fn reveal_file(&mut self, request: RevealFileRequest, cx: &mut Context<Self>) {
-        self.copy_repo_path(request.repo_path(), cx);
+        let path = request.repo_path();
+        if self.active_repo.as_deref() == Some(path.repo.as_str()) {
+            self.files_panel_open = true;
+            if self.repo_files.reveal_path(&path.path) {
+                self.copy_repo_path(path, cx);
+            } else {
+                // The snapshot may be stale or not loaded yet; fetch it and
+                // still confirm the path the caller asked for.
+                self.refresh_repo_files();
+                self.copy_repo_path(path, cx);
+            }
+        } else {
+            self.copy_repo_path(path, cx);
+        }
     }
 
     fn copy_repo_path(&mut self, path: RepoPath, cx: &mut Context<Self>) {
@@ -4254,6 +4329,154 @@ impl ClientState {
         }
     }
 
+    /// Ask the runtime for the active repo's `repos.files` snapshot.
+    ///
+    /// A new request id invalidates an in-flight reply; an existing tree stays
+    /// visible (`Loadable::Refreshing`) so a refresh does not flicker. With no
+    /// active repo the model is cleared and the panel renders its explicit
+    /// select-a-repository state.
+    pub fn refresh_repo_files(&mut self) {
+        let Some(repo) = self.active_repo.clone() else {
+            self.repo_files.reset();
+            self.repo_files_load.clear();
+            return;
+        };
+        let request_id = self.repo_files_load.begin();
+        match &self.runtime {
+            Some(runtime) => runtime.load_repo_files(repo, request_id),
+            None => {
+                self.repo_files_load
+                    .fail(request_id, "the transport is not running");
+            }
+        }
+    }
+
+    /// Retry the failed `repos.files` read.
+    pub fn retry_repo_files(&mut self) {
+        self.refresh_repo_files();
+    }
+
+    /// Open or close the Files panel. Opening it fetches when no snapshot for
+    /// the active repo is loaded yet.
+    pub fn toggle_files_panel(&mut self) {
+        let open = !self.files_panel_open;
+        self.open_files_panel(open);
+    }
+
+    /// Open or close the Files panel explicitly.
+    pub fn open_files_panel(&mut self, open: bool) {
+        self.files_panel_open = open;
+        if open {
+            let current = self.repo_files.repo().map(str::to_string);
+            if current.as_deref() != self.active_repo.as_deref() {
+                self.refresh_repo_files();
+            }
+        } else {
+            self.files_filter_active = false;
+        }
+    }
+
+    /// Whether the Files panel is open.
+    pub fn files_panel_open(&self) -> bool {
+        self.files_panel_open
+    }
+
+    /// The Files panel's stored width.
+    pub fn files_panel_width(&self) -> FilesPanelWidth {
+        self.files_panel_width
+    }
+
+    /// Store a fitted or dragged Files panel width.
+    pub fn set_files_panel_width(&mut self, width: FilesPanelWidth) {
+        self.files_panel_width = width;
+    }
+
+    /// The Files tree model.
+    pub fn repo_files(&self) -> &RepoFiles {
+        &self.repo_files
+    }
+
+    /// The mutable Files tree model (navigation and expansion).
+    pub fn repo_files_mut(&mut self) -> &mut RepoFiles {
+        &mut self.repo_files
+    }
+
+    /// The `repos.files` request state.
+    pub fn repo_files_load(&self) -> &Loadable<RepoFilesSnapshot> {
+        &self.repo_files_load
+    }
+
+    /// Whether typed characters go to the Files filter.
+    pub fn files_filter_active(&self) -> bool {
+        self.files_filter_active
+    }
+
+    /// Focus the Files filter (`/`).
+    pub fn activate_files_filter(&mut self) {
+        if self.files_panel_open {
+            self.files_filter_active = true;
+        }
+    }
+
+    /// Leave the Files filter without clearing its text.
+    pub fn deactivate_files_filter(&mut self) {
+        self.files_filter_active = false;
+    }
+
+    /// Clear the Files filter text and the derived query.
+    pub fn clear_files_filter(&mut self) {
+        self.files_filter.set_value(String::new());
+        self.repo_files.set_query(String::new());
+    }
+
+    /// The Files filter buffer.
+    pub fn files_filter_input(&self) -> &TextInput {
+        &self.files_filter
+    }
+
+    /// Whether the filter holds a query.
+    pub fn files_filter_has_text(&self) -> bool {
+        !self.files_filter.is_empty()
+    }
+
+    /// The width the shell currently reserves for a docked Files panel.
+    ///
+    /// Route views subtract this from their own content width so a docked Files
+    /// column never squeezes the Agent conversation or the Catalog preview.
+    pub fn workspace_left_dock(&self) -> f32 {
+        self.workspace_left_dock
+    }
+
+    /// The content width left after a docked Files panel.
+    pub fn workspace_content_width(&self, base_width: f32) -> f32 {
+        (base_width - self.workspace_left_dock).max(0.0)
+    }
+
+    /// Record the actual docked width computed by the shell.
+    pub fn set_workspace_left_dock(&mut self, width: f32) {
+        self.workspace_left_dock = if width.is_finite() {
+            width.max(0.0)
+        } else {
+            0.0
+        };
+    }
+
+    /// Copy the highlighted file path (the panel's v1 activation).
+    pub fn activate_repo_files_selection(&mut self, cx: &mut Context<Self>) {
+        if let Some(path) = self.repo_files.selection_path().map(str::to_string) {
+            if !self.repo_files.selected_is_dir() {
+                self.copy_to_clipboard(path, cx);
+            }
+        }
+    }
+
+    /// Copy the current `repos.files` error for support.
+    pub fn copy_repo_files_error(&mut self, cx: &mut Context<Self>) {
+        if let Some(message) = self.repo_files_load.error().map(str::to_string) {
+            self.copy_to_clipboard(message, cx);
+        }
+    }
+
     /// Store a fresh registry and active repo (`repos.list` / `repos.activate`).
     ///
     /// The active repo scopes Inbox and Catalog, so a change invalidates
@@ -4289,6 +4512,13 @@ impl ClientState {
             self.diff.set_repo(self.active_repo.clone());
             if self.active_route == Route::Changes {
                 self.refresh_diff();
+            }
+            // Files are scoped to one checkout: drop the old tree immediately
+            // and fetch the new one while the panel stays open.
+            self.repo_files.reset();
+            self.repo_files_load.clear();
+            if self.files_panel_open && self.runtime.is_some() {
+                self.refresh_repo_files();
             }
         }
     }
@@ -4984,7 +5214,7 @@ impl ClientState {
         if self.detail_prompt_active() {
             return Some(TextTarget::DetailPrompt);
         }
-        match self.active_route {
+        let route_target = match self.active_route {
             Route::Inbox => {
                 if self.tasks_search_active && self.task_confirm.is_none() {
                     Some(TextTarget::TasksSearch)
@@ -5033,6 +5263,13 @@ impl ClientState {
                 && self.standalone.session_menu.is_search_active())
             .then_some(TextTarget::AgentSessionSearch),
             Route::Workflows => None,
+        };
+        if route_target.is_some() {
+            route_target
+        } else if self.files_filter_active && self.files_panel_open {
+            Some(TextTarget::FilesFilter)
+        } else {
+            None
         }
     }
 
@@ -5056,6 +5293,7 @@ impl ClientState {
             TextTarget::Palette => None,
             TextTarget::RepoPicker => Some(self.repo_picker.input()),
             TextTarget::QuickTaskPicker => Some(self.quick_tasks.input()),
+            TextTarget::FilesFilter => Some(&self.files_filter),
             TextTarget::TasksSearch => Some(&self.tasks_query),
             TextTarget::AgentSessionSearch => Some(self.standalone.session_menu.search_input()),
             TextTarget::CatalogSearch => Some(self.catalog.search_input()),
@@ -5092,6 +5330,7 @@ impl ClientState {
             TextTarget::Palette => None,
             TextTarget::RepoPicker => Some(self.repo_picker.input_mut()),
             TextTarget::QuickTaskPicker => Some(self.quick_tasks.input_mut()),
+            TextTarget::FilesFilter => Some(&mut self.files_filter),
             TextTarget::TasksSearch => Some(&mut self.tasks_query),
             TextTarget::AgentSessionSearch => Some(self.standalone.session_menu.search_input_mut()),
             TextTarget::CatalogSearch => Some(self.catalog.search_input_mut()),
@@ -5129,6 +5368,7 @@ impl ClientState {
         self.clear_read_only_selection();
         match target {
             TextTarget::Palette | TextTarget::RepoPicker | TextTarget::QuickTaskPicker => {}
+            TextTarget::FilesFilter => self.activate_files_filter(),
             TextTarget::TasksSearch => self.activate_tasks_search(),
             TextTarget::AgentSessionSearch => self.focus_agent_session_search(),
             TextTarget::CatalogSearch => self.activate_catalog_search(),
@@ -5177,6 +5417,10 @@ impl ClientState {
             TextTarget::QuickTaskPicker => {
                 self.quick_tasks
                     .after_edit(self.catalog.entries(), self.active_repo.as_deref());
+            }
+            TextTarget::FilesFilter => {
+                let query = self.files_filter.value().to_string();
+                self.repo_files.set_query(query);
             }
             TextTarget::TasksSearch => self.inbox_selected = None,
             TextTarget::AgentSessionSearch => {
@@ -6838,6 +7082,13 @@ impl ClientState {
             repos_loaded: false,
             repo_picker: RepoPicker::default(),
             diff: DiffState::default(),
+            repo_files: RepoFiles::default(),
+            repo_files_load: Loadable::default(),
+            files_panel_open: false,
+            files_panel_width: FilesPanelWidth::default(),
+            files_filter_active: false,
+            files_filter: TextInput::default(),
+            workspace_left_dock: 0.0,
             quick_tasks: QuickTaskPicker::default(),
             shell_focus: None,
             text_edit: TextEditState::default(),
@@ -6846,6 +7097,29 @@ impl ClientState {
             drain: None,
             runtime: None,
         }
+    }
+
+    /// Install a loaded `repos.files` snapshot without a runtime.
+    pub(crate) fn set_repo_files_for_test(&mut self, snapshot: RepoFilesSnapshot) {
+        self.repos = vec![favetto_wire::model::RepoInfo {
+            name: snapshot.repo.clone(),
+            path: snapshot.cwd.clone(),
+            available: true,
+            active: true,
+            source: favetto_wire::model::RepoSource::Manual,
+        }];
+        self.active_repo = Some(snapshot.repo.clone());
+        self.repos_loaded = true;
+        self.files_panel_open = true;
+        let request_id = self.repo_files_load.begin();
+        self.repo_files_load.accept(request_id, snapshot.clone());
+        self.repo_files.apply(snapshot);
+    }
+
+    /// Install a failed `repos.files` request without a runtime.
+    pub(crate) fn fail_repo_files_for_test(&mut self, message: &str) {
+        let request_id = self.repo_files_load.begin();
+        self.repo_files_load.fail(request_id, message.to_string());
     }
 }
 
@@ -6983,6 +7257,85 @@ mod tests {
         assert!(body.contains("usage stats"), "{body}");
         assert!(body.contains("worktree"), "{body}");
         assert!(body.contains("transcript is not deleted"), "{body}");
+    }
+
+    #[test]
+    fn the_files_panel_keeps_its_tree_across_close_and_resets_on_a_repo_switch() {
+        let mut state = test_state();
+        state.set_repo_files_for_test(RepoFilesSnapshot::new(
+            "favetto",
+            "/code/favetto",
+            vec!["src/lib.rs".into(), "README.md".into()],
+            false,
+        ));
+        assert!(state.files_panel_open());
+        state.repo_files_mut().toggle_dir("src");
+        assert_eq!(
+            state.repo_files().rows().len(),
+            3,
+            "the expanded directory and both files are visible"
+        );
+
+        state.open_files_panel(false);
+        assert!(!state.files_panel_open());
+        state.open_files_panel(true);
+        assert!(
+            state
+                .repo_files()
+                .rows()
+                .iter()
+                .any(|row| row.path == "src/lib.rs"),
+            "closing the panel does not reset the session tree"
+        );
+
+        state.set_repo_files_for_test(RepoFilesSnapshot::new(
+            "web",
+            "/srv/web",
+            vec!["app/main.ts".into(), "package.json".into()],
+            false,
+        ));
+        assert_eq!(state.repo_files().repo(), Some("web"));
+        assert_eq!(
+            state.repo_files().rows().len(),
+            2,
+            "a switch starts with every directory collapsed again"
+        );
+    }
+
+    #[test]
+    fn the_files_filter_stays_inside_the_panel_and_tracks_edits() {
+        let mut state = test_state();
+        state.set_repo_files_for_test(RepoFilesSnapshot::new(
+            "favetto",
+            "/code/favetto",
+            vec!["src/lib.rs".into(), "README.md".into()],
+            false,
+        ));
+        assert!(!state.files_filter_active());
+        state.activate_files_filter();
+        assert!(state.files_filter_active());
+        assert_eq!(state.active_text_target(), Some(TextTarget::FilesFilter));
+
+        state
+            .text_input_mut(TextTarget::FilesFilter)
+            .expect("filter buffer")
+            .insert("lib");
+        state.after_text_edit(TextTarget::FilesFilter);
+        assert_eq!(state.repo_files().query(), "lib");
+        assert_eq!(
+            state
+                .repo_files()
+                .rows()
+                .last()
+                .map(|row| row.path.as_str()),
+            Some("src/lib.rs")
+        );
+
+        state.clear_files_filter();
+        assert_eq!(state.repo_files().query(), "");
+        state.deactivate_files_filter();
+        assert!(!state.files_filter_active());
+        assert_eq!(state.active_text_target(), None);
     }
 
     fn test_state() -> ClientState {

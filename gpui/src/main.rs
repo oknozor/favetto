@@ -22,6 +22,7 @@ mod diff;
 mod document;
 mod elicitation;
 mod file_ref;
+mod files;
 mod inbox;
 mod launch;
 mod layout;
