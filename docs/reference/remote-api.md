@@ -81,6 +81,7 @@ A `Request` carries `id`, `method`, and `params`; the matching `Response` carrie
 | `repos.activate` | Set (or clear) the daemon-wide active repository. |
 | `repos.refresh` | Re-scan the base directory and reconcile the repository registry. |
 | `repos.files` | List the discoverable files in a registered repository's checkout. Discovery runs on the daemon against the registered checkout, respects `.gitignore`, and returns a bounded repo-relative snapshot with a `truncated` flag. The client never supplies a path. |
+| `repos.read_file` | Read a bounded, read-only preview of one repo-relative file from a registered repository's checkout. Paths are validated against the checkout (no absolute/traversal/.git/symlink/special-file reads), I/O runs on the blocking pool under a timeout, and binary, invalid UTF-8 and truncated results are explicit typed states. |
 | `repos.diff_targets` | List local branches, remote-tracking branches, tags and worktrees that a repo-scoped diff can compare, with short SHAs and availability. Read-only. |
 | `repos.diff` | Compare two discovered ref or worktree targets directly (two-dot) and return bounded file summaries, aggregate additions/deletions and an opaque revision. A worktree reflects HEAD plus staged, unstaged and untracked non-ignored files. |
 | `repos.diff_file` | Return unified hunks for one path in a diff revision, re-resolving the targets and rejecting stale revisions or paths outside the revision. |
@@ -1268,6 +1269,30 @@ List the discoverable files in a registered repository's checkout. Discovery run
 | `reason` | string (optional) | — | no | Why the checkout is unavailable, for display. |
 | `files` | string[] | `[]` | no | Repo-relative paths using `/` separators, sorted and deduplicated. |
 | `truncated` | boolean | `false` | no | Whether the snapshot hit the discovery cap. |
+
+### `repos.read_file`
+
+Read a bounded, read-only preview of one repo-relative file from a registered repository's checkout. Paths are validated against the checkout (no absolute/traversal/.git/symlink/special-file reads), I/O runs on the blocking pool under a timeout, and binary, invalid UTF-8 and truncated results are explicit typed states.
+
+**Request**
+
+| Field | Type | Default | Required | Description |
+|-------|------|---------|----------|-------------|
+| `repo` | string (optional) | null | no |  |
+| `path` | string | — | yes | Repo-relative, `/`-separated file path. |
+
+**Response**
+
+| Field | Type | Default | Required | Description |
+|-------|------|---------|----------|-------------|
+| `repo` | string | — | yes | The registered repo the file belongs to. |
+| `path` | string | — | yes | The requested repo-relative path. |
+| `available` | boolean | — | yes | Whether the checkout and path resolved to a readable regular file. Binary and non-UTF-8 files are `available: true` with an explicit `status`; missing/invalid/symlink/unavailable paths are `false`. |
+| `status` | RepoFileStatus | `ok` | no | How the read resolved. |
+| `reason` | string (optional) | — | no | Why the path could not be read or classified, for display. |
+| `content` | string | `` | no | UTF-8 file text, empty unless `status` is `ok`. |
+| `truncated` | boolean | `false` | no | The file exceeded the byte or line preview bound; `content` holds the readable prefix only. |
+| `bytes` | integer | `0` | no | Number of bytes read from the file before classification/truncation. |
 
 ### `repos.diff_targets`
 

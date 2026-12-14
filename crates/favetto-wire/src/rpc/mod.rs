@@ -241,6 +241,8 @@ pub mod method {
     pub const REPOS_REFRESH: &str = "repos.refresh";
     /// List the discoverable files in a registered repository's checkout.
     pub const REPOS_FILES: &str = "repos.files";
+    /// Read a bounded, read-only preview of one file in a registered repository.
+    pub const REPOS_READ_FILE: &str = "repos.read_file";
     /// List the refs and worktrees a repo-scoped diff can compare.
     pub const REPOS_DIFF_TARGETS: &str = "repos.diff_targets";
     /// Compare two repo-scoped diff targets (a two-dot tree diff).
@@ -542,6 +544,14 @@ pub const CLIENT_METHODS: &[(&str, &str)] = &[
          `truncated` flag. The client never supplies a path.",
     ),
     (
+        method::REPOS_READ_FILE,
+        "Read a bounded, read-only preview of one repo-relative file from a \
+         registered repository's checkout. Paths are validated against the \
+         checkout (no absolute/traversal/.git/symlink/special-file reads), I/O \
+         runs on the blocking pool under a timeout, and binary, invalid UTF-8 \
+         and truncated results are explicit typed states.",
+    ),
+    (
         method::REPOS_DIFF_TARGETS,
         "List local branches, remote-tracking branches, tags and worktrees that a \
          repo-scoped diff can compare, with short SHAs and availability. Read-only.",
@@ -783,6 +793,7 @@ mod tests {
             method::REPOS_ACTIVATE,
             method::REPOS_REFRESH,
             method::REPOS_FILES,
+            method::REPOS_READ_FILE,
             method::REPOS_DIFF_TARGETS,
             method::REPOS_DIFF,
             method::REPOS_DIFF_FILE,

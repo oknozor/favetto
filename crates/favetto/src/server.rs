@@ -1530,6 +1530,14 @@ async fn dispatch_method(state: &Arc<State>, req: &Request) -> Result<serde_json
             })
         }
 
+        method::REPOS_READ_FILE => {
+            let p: ReposReadFileParams = parse_params(&req.method, &req.params)?;
+            let repo = crate::repo_read::read_repo(state, p.repo.as_deref())?;
+            crate::repo_read::read_repo_file_async(repo, p.path)
+                .await
+                .and_then(to_value)
+        }
+
         method::REPOS_DIFF_TARGETS => {
             let p: ReposDiffTargetsParams = parse_params(&req.method, &req.params)?;
             let repo = crate::repo_read::read_repo(state, p.repo.as_deref())?;

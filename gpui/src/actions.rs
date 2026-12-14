@@ -80,6 +80,16 @@ actions!(
         FilesRefresh,
         /// Focus the Files panel filter (/).
         FilesSearch,
+        /// Close the read-only file viewer and restore focus.
+        FileViewerClose,
+        /// Reload the file currently open in the viewer (r).
+        FileViewerReload,
+        /// Copy the viewer's repo-relative path (c).
+        FileViewerCopyPath,
+        /// Copy the loaded file text into the clipboard.
+        FileViewerCopyFile,
+        /// Copy the active selection inside the viewer document.
+        FileViewerCopySelection,
         /// Jump to the Inbox.
         GoInbox,
         /// Legacy `g t` alias for the merged Inbox surface.
@@ -659,6 +669,19 @@ pub fn bindings() -> Vec<KeyBinding> {
             "/",
             FilesSearch,
             Some("Files && !Palette && !Shortcuts && !Search && !Confirm && !TextField"),
+        ),
+        // The read-only file viewer owns these keys while its header/document
+        // is focused. `!TextField` keeps an unrelated editable field intact,
+        // and the viewer never exposes an editable buffer.
+        KeyBinding::new(
+            "r",
+            FileViewerReload,
+            Some("FileViewer && !Palette && !Shortcuts && !Search && !Confirm && !TextField"),
+        ),
+        KeyBinding::new(
+            "c",
+            FileViewerCopyPath,
+            Some("FileViewer && !Palette && !Shortcuts && !Search && !Confirm && !TextField"),
         ),
         KeyBinding::new("up", PaletteUp, Some("Palette")),
         KeyBinding::new("down", PaletteDown, Some("Palette")),

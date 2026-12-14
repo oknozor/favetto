@@ -108,17 +108,38 @@ generic file icon. Resolution is deterministic from the repo-relative path
 alone — no file bytes, no client filesystem access and no RPC change. The repository root is expanded, deeper directories start
 collapsed: `↑`/`↓`, Home/End and PgUp/PgDn move, `→` expands or enters a child,
 `←` collapses or returns to the parent, `⌘→`/`⌘←` expand/collapse all, and
-Enter/Space toggles a directory or copies a file's repo-relative path (with the
-standard **Copied to clipboard.** toast). `/` focuses an inline filter over the
-full path; matching ancestors auto-expand, the match count is shown, a
-zero-match query offers **Clear search**, and clearing restores the previous
-expansion. `c` copies the highlighted path, `r` refreshes, and `Esc` clears the
-filter before dismissing only a drawer. Expansion, selection and the filter
-survive closing/reopening for the session; a repo switch starts a fresh tree.
-The empty, no-active-repo, unavailable-checkout, error (Retry/Copy error),
-zero-match and truncated states are explicit. The panel is a navigator only: it
-never reads the client filesystem, accepts no path, previews nothing and mutates
-nothing.
+Enter/Space toggles a directory or opens a file in the read-only viewer.
+`/` focuses an inline filter over the full path; matching ancestors
+auto-expand, the match count is shown, a zero-match query offers **Clear
+search**, and clearing restores the previous expansion. `c` copies the
+highlighted repo-relative path (with the standard **Copied to clipboard.**
+toast), `r` refreshes, and `Esc` clears the filter before dismissing only a
+drawer. Clicks select a row, click a directory to toggle it, and double-click a
+file to open it. Expansion, selection and the filter survive closing/reopening
+for the session; a repo switch starts a fresh tree. The empty, no-active-repo,
+unavailable-checkout, error (Retry/Copy error), zero-match and truncated states
+are explicit. The panel never reads the client filesystem, accepts no path and
+mutates nothing.
+
+The **file viewer** opens from a Files activation or the shared `OpenFile`
+action and loads contents through the repo-scoped, bounded, read-only
+`repos.read_file` RPC (never a client path). On wide windows it is a reading
+pane beside the Files tree; on narrow windows it is a pushed page closed with
+`Esc`, which restores focus to the Files tree (or the shell). The header shows
+the repo-qualified path, detected language, a **Read-only** indicator, **Copy
+path**, **Copy file**, **Copy selection**, **Reload** and **Close**; `r` reloads
+and `c` copies the path. Tree-sitter highlights Rust, TOML, Markdown, JSON,
+TypeScript/JavaScript, Python, Go, C/C++, Java, shell, YAML and SQL using
+`theme.syntax` (multi-line comments and strings included); unknown, binary and
+unparseable files stay plain monospace. Parsing runs off the UI frame once per
+repo/path/content revision and is cached by content hash; repaint, scroll,
+selection and resize never re-parse, while Reload, a path change or a repo
+switch invalidates. Loading, empty, binary, invalid-UTF-8, truncated,
+unavailable/missing/permission-denied, stale and error-with-Retry/Copy-error
+states are explicit, and stale replies from an older repo, path or request id
+are dropped. Selection, **Copy file** (only the loaded text, never truncated
+bytes) and **Copy path** use the shared clipboard toast. The surface has no
+editable buffer: paste and editing shortcuts are no-ops.
 
 The **terminal panel** is a local interactive shell in the bottom dock. Press
 `Ctrl+backtick` (or `Ctrl+²` on AZERTY) to show or hide it, or click the
@@ -502,6 +523,16 @@ field blank keeps the shared token file.
 - `src/views/files.rs` — the left-docked navigator: header/footer, filter field,
   32 px virtualized rows with SVG file icons, resize handle and the explicit
   loading, no-repo, unavailable, empty, zero-match and truncated states.
+- `src/file_view.rs` — the pure file viewer model: request identity/stale-reply
+  rejection, explicit loading/empty/binary/invalid-UTF-8/truncated/unavailable/
+  stale/error states, stale detection after Files refreshes and the bounded
+  repo/path/content-hash syntax cache. Unit-tested without a window.
+- `src/syntax.rs` — path-based language detection, Tree-sitter grammar
+  configuration, capture-to-semantic-class mapping and multi-line byte ranges
+  split into per-line spans. Unit-tested without a window.
+- `src/views/file_viewer.rs` — the read-only viewer surface: repo-qualified
+  header, language/Read-only indicators, copy/reload/close controls, explicit
+  state panels and the shared `DocumentView` with styled runs.
 - `src/load.rs` — `Loadable<T>` with monotonic request ids, stale-reply
   rejection and refresh-without-flicker for repo-scoped reads.
 - `src/conversation.rs` — the task-neutral conversation model: feed cursor,

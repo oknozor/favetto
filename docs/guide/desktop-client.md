@@ -327,18 +327,19 @@ collapsed.
 Keys: `↑`/`↓`, `Home`/`End` and `PgUp`/`PgDn` move the row; `→` expands a
 directory or enters its first child; `←` collapses it or returns to its parent;
 `⌘→`/`⌘←` expand or collapse every directory; `Enter`/`Space` toggles a
-directory or copies a file's repo-relative path with the standard **Copied to
-clipboard.** toast; `c` also copies the path; `r` refreshes; `/` focuses the
-inline path filter, and `Esc` clears a non-empty filter before dismissing only a
-drawer. Clicks select a row, click a directory to toggle it, and double-click a
-file to activate it. The filter is a case-insensitive literal substring of the
-full path, auto-expands matching ancestors and restores the prior expansion when
-cleared. Expansion, selection and the filter survive closing and reopening the
-panel for the session; switching repositories starts a fresh tree. The
-no-active-repo, empty, unavailable-checkout, error, zero-match and truncated
-states are explicit, and failure offers **Retry** and **Copy error**. Closing
-the panel returns focus to the route content or the top-bar control that opened
-it; closing it while the terminal is focused leaves the terminal focused.
+directory or opens a file in the read-only viewer; `c` copies the highlighted
+repo-relative path with the standard **Copied to clipboard.** toast; `r`
+refreshes; `/` focuses the inline path filter, and `Esc` clears a non-empty
+filter before dismissing only a drawer. Clicks select a row, click a directory
+to toggle it, and double-click a file to open it. The filter is a
+case-insensitive literal substring of the full path, auto-expands matching
+ancestors and restores the prior expansion when cleared. Expansion, selection
+and the filter survive closing and reopening the panel for the session;
+switching repositories starts a fresh tree. The no-active-repo, empty,
+unavailable-checkout, error, zero-match and truncated states are explicit, and
+failure offers **Retry** and **Copy error**. Closing the panel returns focus to
+the route content or the top-bar control that opened it; closing it while the
+terminal is focused leaves the terminal focused.
 
 ## Development
 

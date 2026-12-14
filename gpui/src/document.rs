@@ -14,6 +14,8 @@ use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::ops::Range;
 
+use crate::syntax::SyntaxSpan;
+
 /// A diagnostic attached to a line by a future diagnostics surface.
 ///
 /// The document view paints the severity glyph and color but never runs a
@@ -117,6 +119,10 @@ pub struct DocumentLine {
     pub text: String,
     /// The decoration a diff or diagnostics surface attached.
     pub decoration: LineDecoration,
+    /// Per-line syntax spans (byte offsets into `text`), painted by the shared
+    /// document view from `theme.syntax`. Purely visual; selection and copy
+    /// still use the unmodified raw `text`.
+    pub spans: Vec<SyntaxSpan>,
 }
 
 impl DocumentLine {
@@ -126,6 +132,7 @@ impl DocumentLine {
             number,
             text: text.into(),
             decoration,
+            spans: Vec::new(),
         }
     }
 
@@ -148,7 +155,14 @@ impl DocumentLine {
         self.number.hash(&mut hasher);
         self.text.hash(&mut hasher);
         self.decoration.hash(&mut hasher);
+        self.spans.hash(&mut hasher);
         hasher.finish()
+    }
+
+    /// Attach syntax spans (chainable).
+    pub fn with_spans(mut self, spans: Vec<SyntaxSpan>) -> Self {
+        self.spans = spans;
+        self
     }
 
     /// Clamp a byte column to this line and snap it to a character boundary.
@@ -172,14 +186,29 @@ impl Document {
     /// `\r\n` line endings are normalized to `\n`; a trailing newline does not
     /// add an extra empty row beyond the split's final line.
     pub fn from_text(text: &str) -> Self {
+        Self::from_text_with_spans(text, Vec::new())
+    }
+
+    /// Number every line and attach precomputed per-line syntax spans.
+    ///
+    /// `line_spans` may be shorter than the row count (missing rows are plain);
+    /// spans are clamped to their row's byte length so malformed input can
+    /// never make the painter slice out of bounds.
+    pub fn from_text_with_spans(text: &str, line_spans: Vec<Vec<SyntaxSpan>>) -> Self {
+        let mut spans = line_spans.into_iter();
         let lines = text
             .split('\n')
             .enumerate()
             .map(|(index, line)| {
-                DocumentLine::numbered(
-                    index as u32 + 1,
-                    line.strip_suffix('\r').unwrap_or(line).to_string(),
-                )
+                let text = line.strip_suffix('\r').unwrap_or(line).to_string();
+                let mut row_spans = spans.next().unwrap_or_default();
+                row_spans.retain(|span| {
+                    span.start < span.end
+                        && span.end <= text.len()
+                        && text.is_char_boundary(span.start)
+                        && text.is_char_boundary(span.end)
+                });
+                DocumentLine::numbered(index as u32 + 1, text).with_spans(row_spans)
             })
             .collect();
         Self {
@@ -724,5 +753,39 @@ mod tests {
         assert_eq!(document.max_scroll_y(100.0, 20.0), 0.0);
         assert_eq!(document.max_scroll_y(20.0, 20.0), 40.0);
         assert_eq!(Document::default().max_scroll_y(100.0, 20.0), 0.0);
+    }
+
+    #[test]
+    fn syntax_spans_are_kept_and_part_of_the_row_revision() {
+        let spans = vec![vec![SyntaxSpan {
+            start: 0,
+            end: 2,
+            class: crate::syntax::SyntaxClass::Keyword,
+        }]];
+        let document = Document::from_text_with_spans("fn main() {}", spans.clone());
+        assert_eq!(document.lines[0].spans, spans[0]);
+        assert_eq!(document.text(), "fn main() {}");
+        let mut changed = document.lines[0].clone();
+        assert_eq!(document.lines[0].revision(), changed.revision());
+        changed.spans[0].class = crate::syntax::SyntaxClass::String;
+        assert_ne!(document.lines[0].revision(), changed.revision());
+
+        // Out-of-bounds or mid-character spans are dropped, never panicking.
+        let bad = Document::from_text_with_spans(
+            "é",
+            vec![vec![
+                SyntaxSpan {
+                    start: 0,
+                    end: 99,
+                    class: crate::syntax::SyntaxClass::String,
+                },
+                SyntaxSpan {
+                    start: 1,
+                    end: 2,
+                    class: crate::syntax::SyntaxClass::String,
+                },
+            ]],
+        );
+        assert!(bad.lines[0].spans.is_empty());
     }
 }

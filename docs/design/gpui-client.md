@@ -78,7 +78,7 @@ without relearning the product.
 | Surface | Job | Primary action |
 |---|---|---|
 | **Inbox** | "What needs me now, and every run" — urgency queue plus searchable history | Open detail; cancel/retry |
-| **Files** | A left-docked navigator for the active checkout's discoverable files | Browse; copy a repo-relative path |
+| **Files** | A left-docked navigator for the active checkout's discoverable files, with a read-only Tree-sitter viewer | Browse; open a file read-only; copy a repo-relative path |
 | **Changes** | A read-only, repo-scoped diff review surface over refs and worktrees | Compare targets; copy path/patch |
 | **Terminal** | A bottom-docked local shell with per-tab PTY/VTE state | Run commands in the active checkout |
 | **Agent** | A free-standing ACP conversation | Start, steer, interrupt, close |
@@ -210,8 +210,10 @@ gpui/
   src/repos.rs          # repo registry + checkout resolver
   src/file_ref.rs       # repo-qualified OpenFile/RevealFile vocabulary
   src/files.rs          # pure Files tree: sorting, filter, expansion, selection
+  src/file_view.rs      # pure file viewer state: stale replies, states, syntax cache
+  src/syntax.rs         # language detection + Tree-sitter spans for the viewer
   src/load.rs           # Loadable<T> with stale-reply protection
-  src/views/{inbox,task_detail,catalog,workflows,schedules,settings,files}.rs
+  src/views/{inbox,task_detail,catalog,workflows,schedules,settings,files,file_viewer,document,diff}.rs
   src/components/{…}    # rows, badges, buttons, banners, empty states, shared tree glyphs
 ```
 
@@ -259,8 +261,11 @@ same checkout) and `permission = "allow"` (unattended edits). Firing
    data (the token/config files are the exception). The Files panel follows
    this: `repos.files` resolves a registered repository name on the daemon and
    returns repo-relative paths; the client never joins the display-only `cwd`
-   or reads the checkout itself. Opening a file copies its repo-relative path
-   until a document viewer exists.
+   or reads the checkout itself. Opening a file (`OpenFile` or Files activation)
+   reads it through the repo-scoped, bounded read-only `repos.read_file` RPC and
+   paints it in the read-only Tree-sitter viewer; `c` / **Copy path** remains
+   the explicit copy-path shortcut. Tree-sitter parsing runs in the GPUI process
+   off the UI frame and is cached by repo/path/content hash.
 2. Keep the existing TUI and daemon crates untouched except for the documented
    `gpui/` additions and the root `exclude` list.
 3. Run `cargo fmt --check`, `cargo clippy -- -D warnings` and `cargo test` in

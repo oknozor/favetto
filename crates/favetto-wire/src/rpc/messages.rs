@@ -1177,6 +1177,77 @@ pub struct ReposFilesResult {
     pub truncated: bool,
 }
 
+/// How a bounded repo-scoped file read resolved.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum RepoFileStatus {
+    /// The path is a regular file and `content` carries its UTF-8 text.
+    #[default]
+    Ok,
+    /// The file contains a NUL byte; `content` is empty.
+    Binary,
+    /// The file contains bytes that are not valid UTF-8; `content` is empty.
+    InvalidUtf8,
+    /// The registered checkout itself is unavailable.
+    Unavailable,
+    /// The path does not exist (it may have been deleted or renamed).
+    Missing,
+    /// The path is a directory or another non-regular file.
+    NotAFile,
+    /// The path is absolute, empty, contains traversal or `.git`, or escapes
+    /// the checkout.
+    InvalidPath,
+    /// A component of the path is a symbolic link, which is never followed.
+    Symlink,
+    /// The daemon denied permission to read the file or a parent directory.
+    PermissionDenied,
+}
+
+/// `repos.read_file` params: a registered repo name plus a repo-relative path.
+///
+/// The client always sends the repo name it is rendering and a `/`-separated
+/// repo-relative path. A daemon-host absolute path or a path outside the
+/// checkout is rejected. Reading never writes to the checkout.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct ReposReadFileParams {
+    #[serde(default, deserialize_with = "lenient")]
+    pub repo: Option<String>,
+    /// Repo-relative, `/`-separated file path.
+    pub path: String,
+}
+
+/// `repos.read_file` result: a bounded read-only file preview.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct ReposReadFileResult {
+    /// The registered repo the file belongs to.
+    pub repo: String,
+    /// The requested repo-relative path.
+    pub path: String,
+    /// Whether the checkout and path resolved to a readable regular file.
+    /// Binary and non-UTF-8 files are `available: true` with an explicit
+    /// `status`; missing/invalid/symlink/unavailable paths are `false`.
+    pub available: bool,
+    /// How the read resolved.
+    #[serde(default)]
+    pub status: RepoFileStatus,
+    /// Why the path could not be read or classified, for display.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// UTF-8 file text, empty unless `status` is `ok`.
+    #[serde(default)]
+    pub content: String,
+    /// The file exceeded the byte or line preview bound; `content` holds the
+    /// readable prefix only.
+    #[serde(default)]
+    pub truncated: bool,
+    /// Number of bytes read from the file before classification/truncation.
+    #[serde(default)]
+    pub bytes: u64,
+}
+
 /// `repos.diff_targets` params: the registered repo name, or absent for the
 /// daemon active repo.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1730,6 +1801,8 @@ rpc_calls! {
     ReposRefreshCall => method::REPOS_REFRESH, EmptyParams, ReposRefreshResult;
     /// Typed call for `repos.files`.
     ReposFilesCall => method::REPOS_FILES, ReposFilesParams, ReposFilesResult;
+    /// Typed call for `repos.read_file`.
+    ReposReadFileCall => method::REPOS_READ_FILE, ReposReadFileParams, ReposReadFileResult;
     /// Typed call for `repos.diff_targets`.
     ReposDiffTargetsCall => method::REPOS_DIFF_TARGETS, ReposDiffTargetsParams, ReposDiffTargetsResult;
     /// Typed call for `repos.diff`.
@@ -2067,6 +2140,11 @@ pub const CLIENT_CALLS: &[RpcCallSpec] = &[
         method: method::REPOS_FILES,
         params_schema: schema_of::<ReposFilesParams>,
         result_schema: schema_of::<ReposFilesResult>,
+    },
+    RpcCallSpec {
+        method: method::REPOS_READ_FILE,
+        params_schema: schema_of::<ReposReadFileParams>,
+        result_schema: schema_of::<ReposReadFileResult>,
     },
     RpcCallSpec {
         method: method::REPOS_DIFF_TARGETS,
@@ -2517,6 +2595,45 @@ mod tests {
         let params: ConfigValidateParams =
             serde_json::from_value(serde_json::json!({ "raw": 42 })).unwrap();
         assert!(params.raw.is_none());
+    }
+
+    #[test]
+    fn repo_read_file_statuses_and_params_round_trip() {
+        for status in [
+            RepoFileStatus::Ok,
+            RepoFileStatus::Binary,
+            RepoFileStatus::InvalidUtf8,
+            RepoFileStatus::Unavailable,
+            RepoFileStatus::Missing,
+            RepoFileStatus::NotAFile,
+            RepoFileStatus::InvalidPath,
+            RepoFileStatus::Symlink,
+            RepoFileStatus::PermissionDenied,
+        ] {
+            let result = ReposReadFileResult {
+                repo: "favetto".to_string(),
+                path: "src/main.rs".to_string(),
+                available: matches!(
+                    status,
+                    RepoFileStatus::Ok | RepoFileStatus::Binary | RepoFileStatus::InvalidUtf8
+                ),
+                status,
+                reason: None,
+                content: String::new(),
+                truncated: false,
+                bytes: 0,
+            };
+            let json = serde_json::to_value(&result).unwrap();
+            let back: ReposReadFileResult = serde_json::from_value(json).unwrap();
+            assert_eq!(back, result);
+        }
+        let params: ReposReadFileParams = serde_json::from_value(serde_json::json!({
+            "repo": "favetto",
+            "path": "README.md",
+        }))
+        .unwrap();
+        assert_eq!(params.repo.as_deref(), Some("favetto"));
+        assert_eq!(params.path, "README.md");
     }
 
     #[test]
