@@ -1117,6 +1117,32 @@ pub type ReposActivateResult = ReposListResult;
 /// `repos.refresh` result: the updated repo list after a base-directory scan.
 pub type ReposRefreshResult = ReposListResult;
 
+/// Shared repository selector for repo-scoped read methods.
+///
+/// Only a registered repository name is accepted; an absent name means the
+/// daemon active repo. A client never sends a path, cwd, command or ref.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct RepoScope {
+    #[serde(default, deserialize_with = "lenient")]
+    pub repo: Option<String>,
+}
+
+/// Whether a registered repo has a checkout the daemon can read.
+///
+/// This is independent of [`RepoInfo::available`], which only reports whether
+/// the repo's `.favetto/tasks/` catalog directory exists. A repo with no catalog
+/// can still be a perfectly readable checkout for Files and Changes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct RepoAvailability {
+    /// Whether the checkout directory is a readable git working tree.
+    pub available: bool,
+    /// Why the checkout is unavailable, for display; `None` when available.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
 // ---------------------------------------------------------------------------
 // mcp
 // ---------------------------------------------------------------------------
