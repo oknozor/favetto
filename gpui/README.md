@@ -125,9 +125,13 @@ The **file viewer** opens from a Files activation or the shared `OpenFile`
 action and loads contents through the repo-scoped, bounded, read-only
 `repos.read_file` RPC (never a client path). On wide windows it is a reading
 pane beside the Files tree; on narrow windows it is a pushed page closed with
-`Esc`, which restores focus to the Files tree (or the shell). The header shows
-the repo-qualified path, detected language, a **Read-only** indicator, **Copy
-path**, **Copy file**, **Copy selection**, **Reload** and **Close**; `r` reloads
+`Esc`, which restores focus to the Files tree (or the shell). Navigating to any
+route from the sidebar, top-bar Settings, command palette or `g`-jump also
+closes the viewer, cancels its in-flight read and returns focus to the shell
+destination; this includes clicking the route that was already active. The
+header shows the repo-qualified path, detected language, a **Read-only**
+indicator, **Copy path**, **Copy file**, **Copy selection**, **Reload** and
+**Close**; `r` reloads
 and `c` copies the path. Tree-sitter highlights Rust, TOML, Markdown, JSON,
 TypeScript/JavaScript, Python, Go, C/C++, Java, shell, YAML and SQL using
 `theme.syntax` (multi-line comments and strings included); unknown, binary and

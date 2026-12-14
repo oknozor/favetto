@@ -274,6 +274,10 @@ pub enum RevealFileRequest {
 - Activating a file in the Files tree (Enter/Space, double-click or click
   activation) opens the same viewer; `c` / **Copy path** is the explicit
   copy-path action and directory activation is unchanged.
+- Navigating to any route (sidebar, top-bar Settings, palette, `g`-jump or an
+  internal state transition) closes the read-only viewer and invalidates its
+  in-flight read, so the destination renders instead of the viewer and a late
+  reply cannot reopen it. This includes re-selecting the active route.
 - The terminal may emit a `FileRef` later without knowing which surface opens
   it; hyperlinks are out of scope for #637.
 - The handler must not join the path to a client root or read the file. The
@@ -514,9 +518,11 @@ Rules:
 - Panel toggles are unavailable while a modal overlay owns the keyboard,
   matching the existing `QuickLaunchTask` guards (`gpui/src/actions.rs:269-275`).
 - Closing a Files/Changes/terminal panel returns focus to the route content or
-  the top-bar control that opened it. Closing the read-only file viewer returns
-  focus to the Files tree when the panel is open, otherwise to the shell.
-  Closing the terminal or hiding the panel does not kill a shell.
+  the top-bar control that opened it. Closing the read-only file viewer with
+  **Close**/`Esc` returns focus to the Files tree when the panel is open,
+  otherwise to the shell; route navigation closes it with focus on the
+  destination shell. Closing the terminal or hiding the panel does not kill a
+  shell.
 - `Tab`/`Shift+Tab` are shell input in the terminal, not focus traversal.
   Leaving the terminal is by click, another shortcut or hiding the panel.
 
