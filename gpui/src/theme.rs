@@ -152,9 +152,9 @@ pub struct FontScale {
 /// never color-only — icon + label + color (docs §2, "Accessibility").
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Colors {
-    /// Page background.
+    /// Content canvas background (route roots, document and file view).
     pub bg: Rgba,
-    /// Bounded surfaces (sidebar, detail).
+    /// Bounded chrome surfaces (navigation rail, docked panels, overlays).
     pub surface: Rgba,
     /// Thin separators.
     pub border: Rgba,
@@ -326,8 +326,8 @@ static LIGHT: LazyLock<Theme> = LazyLock::new(|| Theme {
         primary: PRIMARY_TARGET,
     },
     colors: Colors {
-        bg: rgb(0xF5F5F5),
-        surface: rgb(0xFFFFFF),
+        bg: rgb(0xFFFFFF),
+        surface: rgb(0xF5F5F5),
         border: rgb(0xD1D1D6),
         text: rgb(0x1D1D1F),
         muted: rgb(0x8E8E93),
@@ -348,7 +348,7 @@ static LIGHT: LazyLock<Theme> = LazyLock::new(|| Theme {
     },
     terminal: TerminalColors {
         foreground: rgb(0x1D1D1F),
-        background: rgb(0xF5F5F5),
+        background: rgb(0xFFFFFF),
         tab_bar: rgb(0xE3E3E6),
         cursor: rgb(0x007AFF),
         selection: rgb(0x007AFF),
@@ -494,6 +494,30 @@ mod tests {
             assert_ne!(theme.terminal.tab_bar, theme.colors.surface);
             assert!(theme.terminal.tab_bar.a > 0.0);
         }
+    }
+
+    #[test]
+    fn light_theme_has_white_content_and_grey_chrome() {
+        // Light content canvases (route roots, file viewer, document, terminal)
+        // are white, while bounded chrome (navigation rail, docked panels) is
+        // light grey.
+        assert_eq!(LIGHT.colors.bg, rgb(0xFFFFFF));
+        assert_eq!(LIGHT.terminal.background, rgb(0xFFFFFF));
+        assert_eq!(LIGHT.terminal.background, LIGHT.colors.bg);
+        assert_eq!(LIGHT.colors.surface, rgb(0xF5F5F5));
+        assert_ne!(LIGHT.colors.bg, LIGHT.colors.surface);
+
+        // The terminal tab strip stays distinct from the white active tab and
+        // from both light content/chrome surfaces.
+        assert_ne!(LIGHT.terminal.tab_bar, LIGHT.terminal.background);
+        assert_ne!(LIGHT.terminal.tab_bar, LIGHT.colors.bg);
+        assert_ne!(LIGHT.terminal.tab_bar, LIGHT.colors.surface);
+
+        // The dark theme keeps its existing role split unchanged.
+        assert_eq!(DARK.colors.bg, rgb(0x171717));
+        assert_eq!(DARK.terminal.background, rgb(0x171717));
+        assert_eq!(DARK.terminal.background, DARK.colors.bg);
+        assert_eq!(DARK.colors.surface, rgb(0x1F1F1F));
     }
 
     #[test]
