@@ -282,6 +282,9 @@ pub mod push {
     pub const TASK_DELETED: &str = "task.deleted";
     /// The task catalog changed on disk; clients should re-fetch it.
     pub const CATALOG_UPDATED: &str = "catalog.updated";
+    /// A registered repository's checkout or git metadata changed on disk;
+    /// clients should refresh its Files/Changes views.
+    pub const REPO_CHANGED: &str = "repo.changed";
     /// An agent session's child process exited.
     pub const AGENT_EXIT: &str = "agent.exit";
     /// A session's folded live state (activity/usage) changed.
@@ -627,6 +630,11 @@ pub const SERVER_PUSHES: &[(&str, &str)] = &[
         push::CATALOG_UPDATED,
         "The task catalog changed on disk; clients should re-fetch it.",
     ),
+    (
+        push::REPO_CHANGED,
+        "A registered repository's checkout or git metadata changed on disk; \
+         clients should refresh its Files/Changes views.",
+    ),
     (push::AGENT_EXIT, "An agent session's child process exited."),
     (
         push::AGENT_STATE,
@@ -819,6 +827,7 @@ mod tests {
             push::TASK_UPDATED,
             push::TASK_DELETED,
             push::CATALOG_UPDATED,
+            push::REPO_CHANGED,
             push::AGENT_EXIT,
             push::AGENT_STATE,
             push::AGENT_EVENT,

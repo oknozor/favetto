@@ -54,6 +54,7 @@ mod metrics;
 mod notify;
 mod pricing;
 mod repo_read;
+mod repo_watch;
 mod repos;
 mod scheduler;
 mod server;

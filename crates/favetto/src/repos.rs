@@ -362,6 +362,7 @@ pub async fn add(state: &Arc<State>, params: ReposAddParams) -> anyhow::Result<R
 
     crate::catalog_watch::reload(state).await;
     crate::catalog_watch::resync(state);
+    crate::repo_watch::resync(state);
 
     Ok(repo_info(&repo, state.active_repo.read().as_deref()))
 }
@@ -388,6 +389,7 @@ pub async fn remove(state: &Arc<State>, name: &str) -> anyhow::Result<bool> {
 
     crate::catalog_watch::reload(state).await;
     crate::catalog_watch::resync(state);
+    crate::repo_watch::resync(state);
     Ok(true)
 }
 
@@ -401,6 +403,7 @@ pub async fn activate(state: &Arc<State>, name: Option<String>) -> anyhow::Resul
     crate::db::set_active_repo(&state.db, name.as_deref()).await?;
     *state.active_repo.write() = name;
     state.bus.publish(ServerPush::CatalogUpdated);
+    crate::repo_watch::resync(state);
     Ok(())
 }
 
@@ -539,6 +542,7 @@ pub async fn rediscover(state: &Arc<State>) -> anyhow::Result<bool> {
     }
 
     state.bus.publish(ServerPush::CatalogUpdated);
+    crate::repo_watch::resync(state);
     Ok(true)
 }
 
@@ -549,6 +553,7 @@ pub async fn refresh_from_scan(state: &Arc<State>) -> anyhow::Result<bool> {
     if changed {
         crate::catalog_watch::reload(state).await;
         crate::catalog_watch::resync(state);
+        crate::repo_watch::resync(state);
     }
     Ok(changed)
 }

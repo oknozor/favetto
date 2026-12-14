@@ -120,10 +120,12 @@ highlighted repo-relative path (with the standard **Copied to clipboard.**
 toast), `r` refreshes, and `Esc` clears the filter before dismissing only a
 drawer. Clicks select a row, click a directory to toggle it, and double-click a
 file to open it. Expansion, selection and the filter survive closing/reopening
-for the session; a repo switch starts a fresh tree. The empty, no-active-repo,
-unavailable-checkout, error (Retry/Copy error), zero-match and truncated states
-are explicit. The panel never reads the client filesystem, accepts no path and
-mutates nothing.
+for the session; a repo switch starts a fresh tree. While open, the tree
+refreshes automatically on the daemon's debounced `repo.changed` push for the
+active repo, keeping expansion, filter and selection when the paths still
+exist. The empty, no-active-repo, unavailable-checkout, error (Retry/Copy
+error), zero-match and truncated states are explicit. The panel never reads the
+client filesystem, accepts no path and mutates nothing.
 
 The **file viewer** opens from a Files activation or the shared `OpenFile`
 action and loads contents through the repo-scoped, bounded, read-only
@@ -138,7 +140,10 @@ TypeScript/JavaScript, Python, Go, C/C++, Java, shell, YAML and SQL using
 unparseable files stay plain monospace. Parsing runs off the UI frame once per
 repo/path/content revision and is cached by content hash; repaint, scroll,
 selection and resize never re-parse, while Reload, a path change or a repo
-switch invalidates. Loading, empty, binary, invalid-UTF-8, truncated,
+switch invalidates. While open on the active repo, a `repo.changed` push
+reloads the file in place without replacing the visible content with a loading
+state, so the reader keeps their target and the new text lands when it arrives.
+Loading, empty, binary, invalid-UTF-8, truncated,
 unavailable/missing/permission-denied, stale and error-with-Retry/Copy-error
 states are explicit, and stale replies from an older repo, path or request id
 are dropped. Selection, **Copy file** (only the loaded text, never truncated
@@ -199,7 +204,13 @@ selecting a file loads its unified hunks lazily through the shared read-only
 document view using the configured editor font. `[`/`]` move between files,
 `↑`/`↓` and `PgUp`/`PgDn` scroll,
 `r` re-lists targets and re-runs the comparison, and `c` copies the selected
-patch. The previous file stays visible while the next one loads, and replies
+patch. While Changes is open, the daemon's debounced `repo.changed` push for
+the active repository automatically refreshes targets, comparison and selected
+file hunks; the previous list and document stay visible while loading, the
+selected endpoints, filter and still-existing file path are preserved (a
+deleted selected file moves to the nearest surviving row), and pushes for
+another repo or the global view are ignored. The previous file stays visible
+while the next one loads, and replies
 from an older repository, revision or request id are dropped. No-active-repo,
 non-git/missing, unavailable-worktree, loading, error, no-changes, binary,
 truncated and stale-revision states are explicit; nothing is staged, reverted,
