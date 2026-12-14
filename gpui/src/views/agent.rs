@@ -1454,6 +1454,16 @@ impl Render for AgentView {
         let docked = session_panel_docked(f32::from(window.viewport_size().width));
         let available_width = f32::from(window.viewport_size().width) - SIDEBAR_WIDTH;
         self.panel_width = clamp_session_panel_width(self.panel_width, available_width);
+        // The conversation column needs a definite width. Left to `flex_1` in
+        // the shell's flexible content region, Taffy can measure the composer's
+        // inner row with an indefinite inline size; the field's `flex_1` base
+        // is zero, so the shared `TextElement` collapses to 0 px wide and the
+        // otherwise editable input paints nothing.
+        let main_width = if menu_open && docked {
+            (available_width - self.panel_width).max(0.0)
+        } else {
+            available_width.max(0.0)
+        };
         let panel = menu_open.then(|| {
             self.session_panel(
                 theme,
@@ -1565,7 +1575,9 @@ impl Render for AgentView {
             div()
                 .flex()
                 .flex_col()
-                .flex_1()
+                .w(px(main_width))
+                .min_w_0()
+                .flex_shrink_0()
                 .min_h_0()
                 .when_some(start_form, |column, form| column.child(form))
                 .child(div().flex_1().min_h_0().flex().flex_col().child(body))
