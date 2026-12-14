@@ -19,6 +19,7 @@ pub mod inbox;
 pub(crate) mod markdown;
 pub mod schedules;
 pub mod settings;
+pub(crate) mod split_diff;
 pub mod terminal;
 pub mod workflows;
 

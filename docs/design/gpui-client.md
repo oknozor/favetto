@@ -79,7 +79,7 @@ without relearning the product.
 |---|---|---|
 | **Inbox** | "What needs me now, and every run" — urgency queue plus searchable history | Open detail; cancel/retry |
 | **Files** | A left-docked navigator for the active checkout's discoverable files, with a read-only Tree-sitter viewer | Browse; open a file read-only; copy a repo-relative path |
-| **Changes** | A read-only, repo-scoped diff review surface over refs and worktrees | Compare targets; copy path/patch |
+| **Changes** | A read-only, repo-scoped diff review surface over refs and worktrees with a side-by-side (or unified) diff | Compare targets; review diff; copy path/patch |
 | **Terminal** | A bottom-docked local shell with per-tab PTY/VTE state | Run commands in the active checkout |
 | **Agent** | A free-standing ACP conversation | Start, steer, interrupt, close |
 | **Task detail** | Understand and steer one run | Answer permission, cancel, retry, delete |

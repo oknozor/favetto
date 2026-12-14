@@ -31,28 +31,28 @@ use crate::syntax::SyntaxClass;
 use crate::theme::Theme;
 
 /// Left/right padding inside the gutter.
-const GUTTER_PADDING: f32 = 8.0;
+pub(crate) const GUTTER_PADDING: f32 = 8.0;
 
 /// The gutter slot reserved for the decoration glyph.
-const DECORATION_SLOT_WIDTH: f32 = 18.0;
+pub(crate) const DECORATION_SLOT_WIDTH: f32 = 18.0;
 
 /// Padding between the gutter and the text column.
-const TEXT_PADDING: f32 = 8.0;
+pub(crate) const TEXT_PADDING: f32 = 8.0;
 
 /// Rows shaped beyond each edge of the viewport.
-const OVERSCAN_ROWS: usize = 3;
+pub(crate) const OVERSCAN_ROWS: usize = 3;
 
 /// The metrics derived from the saved editor/document typography.
 #[derive(Clone, Debug, PartialEq)]
-struct DocumentTypography {
-    configured_family: String,
-    font_size: f32,
-    line_height: f32,
-    char_width: f32,
+pub(crate) struct DocumentTypography {
+    pub(crate) configured_family: String,
+    pub(crate) font_size: f32,
+    pub(crate) line_height: f32,
+    pub(crate) char_width: f32,
 }
 
 impl DocumentTypography {
-    fn from_editor(editor: &EditorConfig) -> Self {
+    pub(crate) fn from_editor(editor: &EditorConfig) -> Self {
         let family = editor.font_family.trim();
         let configured_family = if family.is_empty() {
             config::DEFAULT_EDITOR_FONT_FAMILY.to_string()
@@ -826,7 +826,7 @@ pub fn syntax_color(theme: &Theme, class: SyntaxClass) -> gpui::Rgba {
     }
 }
 
-fn shape_row(
+pub(crate) fn shape_row(
     window: &mut gpui::Window,
     font_family: &SharedString,
     text: &str,
@@ -852,7 +852,7 @@ fn shape_row(
         .next()
 }
 
-fn decoration_color(theme: &Theme, decoration: &LineDecoration) -> gpui::Rgba {
+pub(crate) fn decoration_color(theme: &Theme, decoration: &LineDecoration) -> gpui::Rgba {
     match decoration {
         LineDecoration::None | LineDecoration::Context => theme.colors.muted,
         LineDecoration::Added => theme.colors.success,
@@ -867,7 +867,7 @@ fn decoration_color(theme: &Theme, decoration: &LineDecoration) -> gpui::Rgba {
     }
 }
 
-fn decoration_background(theme: &Theme, decoration: &LineDecoration) -> Option<Hsla> {
+pub(crate) fn decoration_background(theme: &Theme, decoration: &LineDecoration) -> Option<Hsla> {
     let color = match decoration {
         LineDecoration::Added => theme.colors.success,
         LineDecoration::Removed => theme.colors.danger,

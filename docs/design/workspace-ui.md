@@ -335,7 +335,17 @@ pub struct DocumentState {
   file-path change or repo switch. Selection and copy still use the exact raw
   source text; syntax styling never changes offsets, line numbers, horizontal
   scrolling or truncation. Unknown, binary and unparseable files stay plain
-  monospace, and Changes keeps its current plain diff appearance.
+  monospace. Changes paints its side-by-side split diff (below) with the same
+  monospace row surface.
+- Changes builds its two-column diff layout in the pure `gpui/src/diff.rs`
+  model (`SplitDiff`/`SplitDiffRow`, no GPUI types): context lines align on both
+  sides, contiguous removed/added runs pair row-by-row with filler cells on the
+  shorter side, hunk headers span the full width, and no-newline markers keep
+  their own aligned row. The base/old column is painted on the left and the
+  compare/new column on the right, each with its own line-number gutter and
+  `+`/`-`/context decoration, while vertical and horizontal scrolling are shared
+  across both columns. The unified `Document` and `file_patch` output remain
+  intact for **Copy patch** and an optional **Unified** toggle.
 - The viewer's own header and state surface expose explicit loading, empty,
   binary, invalid-UTF-8, truncated, error/Retry/Copy-error, unavailable,
   missing, permission-denied and stale states, plus **Copy path**, **Copy
