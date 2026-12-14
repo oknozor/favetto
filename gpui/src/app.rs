@@ -54,6 +54,7 @@ use crate::views::{
     WorkflowsView,
 };
 use crate::workflow::WorkflowCancelConfirm;
+use crate::workspace::WorkspaceGeometry;
 
 /// A Home/End/Page key, routed to the active list.
 enum ListJump {
@@ -2822,8 +2823,10 @@ impl RootView {
                     };
                     let pointer_x = f32::from(event.event.position.x);
                     let desired = start.requested_width(pointer_x);
-                    let viewport_width = f32::from(window.viewport_size().width);
-                    let next = this.detail_width.dragged(desired, viewport_width);
+                    let content_width = WorkspaceGeometry::new(window.viewport_size().into())
+                        .content_rect()
+                        .width;
+                    let next = this.detail_width.dragged_content(desired, content_width);
                     if next.width() != this.detail_width.width() {
                         cx.notify();
                     }
@@ -3003,9 +3006,11 @@ impl Render for RootView {
         let theme = self.state.read(cx).theme(window.appearance());
         let mode = container_query(window.viewport_size().width);
         let route = self.state.read(cx).active_route();
-        let viewport_width = f32::from(window.viewport_size().width);
+        let content_width = WorkspaceGeometry::new(window.viewport_size().into())
+            .content_rect()
+            .width;
         let detail_width = if mode == LayoutMode::Wide {
-            self.detail_width = self.detail_width.fit(viewport_width);
+            self.detail_width = self.detail_width.fit_content(content_width);
             self.detail_width.width()
         } else {
             self.detail_width.width()

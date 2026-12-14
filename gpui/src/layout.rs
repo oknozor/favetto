@@ -10,8 +10,21 @@ use gpui::{px, Pixels};
 
 use crate::theme::{
     CATALOG_PREVIEW_MIN_WIDTH, CONVERSATION_MIN_WIDTH, DETAIL_MIN_WIDTH, NARROW_BREAKPOINT,
-    PANE_MIN_GAP, SESSION_PANEL_MIN_WIDTH, SIDEBAR_WIDTH,
+    SESSION_PANEL_MIN_WIDTH, SESSION_PANEL_WIDTH,
 };
+use crate::workspace::{
+    clamp_horizontal_panel, clamp_left_docked_panel, DockSide, PanelSizing, Size, WorkspaceGeometry,
+};
+
+/// The content width left after the fixed navigation rail.
+///
+/// The layout wrappers keep accepting a viewport width so existing call sites
+/// and tests read naturally; the subtraction itself lives in workspace.rs.
+fn content_width(viewport_width: f32) -> f32 {
+    WorkspaceGeometry::new(Size::new(viewport_width, 0.0))
+        .content_rect()
+        .width
+}
 
 /// Which layout the current width calls for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -41,10 +54,13 @@ pub fn container_query(width: Pixels) -> LayoutMode {
 /// the navigation rail. The lower bound wins if a (narrow) viewport leaves less
 /// than `DETAIL_MIN_WIDTH`; the wide layout never reaches that case, but the
 /// helper stays total and testable.
+#[allow(dead_code)] // Kept for existing call sites and tests; views pass content widths.
 pub fn clamp_detail_width(desired: f32, viewport_width: f32) -> f32 {
-    let viewport_cap = viewport_width - SIDEBAR_WIDTH - PANE_MIN_GAP;
-    let max = viewport_cap.max(DETAIL_MIN_WIDTH);
-    desired.clamp(DETAIL_MIN_WIDTH, max)
+    clamp_detail_width_for_content(desired, content_width(viewport_width))
+}
+
+fn clamp_detail_width_for_content(desired: f32, content_width: f32) -> f32 {
+    clamp_horizontal_panel(desired, content_width, DETAIL_MIN_WIDTH)
 }
 
 /// The detail column's opening width on a wide window: half of the content
@@ -53,7 +69,11 @@ pub fn clamp_detail_width(desired: f32, viewport_width: f32) -> f32 {
 /// At the 1120 px breakpoint this is 450 px, at 1280 px it is 530 px and at
 /// 1920 px it is 850 px. A narrower window still gets [`DETAIL_MIN_WIDTH`].
 pub fn default_detail_width(viewport_width: f32) -> f32 {
-    clamp_detail_width((viewport_width - SIDEBAR_WIDTH) / 2.0, viewport_width)
+    default_detail_width_for_content(content_width(viewport_width))
+}
+
+fn default_detail_width_for_content(content_width: f32) -> f32 {
+    clamp_detail_width_for_content(content_width / 2.0, content_width)
 }
 
 /// The detail column's width and whether the user has chosen it.
@@ -86,19 +106,31 @@ impl DetailWidth {
     /// Before the first drag this re-derives the half-content default, so the
     /// column grows and shrinks with the window. Afterwards it only clamps the
     /// user's choice to the same min/max bounds, never replaces it.
+    #[allow(dead_code)] // Viewport wrapper for callers that do not hold a content rect.
     pub fn fit(self, viewport_width: f32) -> Self {
+        self.fit_content(content_width(viewport_width))
+    }
+
+    /// Fit the stored width to the shell's current content rectangle.
+    pub fn fit_content(self, content_width: f32) -> Self {
         let width = if self.user_set {
-            clamp_detail_width(self.width, viewport_width)
+            clamp_detail_width_for_content(self.width, content_width)
         } else {
-            default_detail_width(viewport_width)
+            default_detail_width_for_content(content_width)
         };
         Self { width, ..self }
     }
 
     /// Apply a divider drag and remember that the width is user-chosen.
+    #[allow(dead_code)] // Viewport wrapper for callers that do not hold a content rect.
     pub fn dragged(self, desired: f32, viewport_width: f32) -> Self {
+        self.dragged_content(desired, content_width(viewport_width))
+    }
+
+    /// Apply a divider drag inside the shell's content rectangle.
+    pub fn dragged_content(self, desired: f32, content_width: f32) -> Self {
         Self {
-            width: clamp_detail_width(desired, viewport_width),
+            width: clamp_detail_width_for_content(desired, content_width),
             user_set: true,
         }
     }
@@ -111,8 +143,7 @@ impl DetailWidth {
 /// so the preview may grow until only [`PANE_MIN_GAP`] is left for the
 /// definition list — the same grab gap that keeps its resize handle clear.
 pub fn clamp_catalog_preview_width(desired: f32, available_width: f32) -> f32 {
-    let max = (available_width - PANE_MIN_GAP).max(CATALOG_PREVIEW_MIN_WIDTH);
-    desired.clamp(CATALOG_PREVIEW_MIN_WIDTH, max)
+    clamp_horizontal_panel(desired, available_width, CATALOG_PREVIEW_MIN_WIDTH)
 }
 
 /// The Catalog source preview's opening width: half of the content region left
@@ -122,8 +153,11 @@ pub fn clamp_catalog_preview_width(desired: f32, available_width: f32) -> f32 {
 /// 1920 px it is 850 px. A narrower window still gets
 /// [`CATALOG_PREVIEW_MIN_WIDTH`].
 pub fn default_catalog_preview_width(viewport_width: f32) -> f32 {
-    let available_width = viewport_width - SIDEBAR_WIDTH;
-    clamp_catalog_preview_width(available_width / 2.0, available_width)
+    default_catalog_preview_width_for_content(content_width(viewport_width))
+}
+
+fn default_catalog_preview_width_for_content(content_width: f32) -> f32 {
+    clamp_catalog_preview_width(content_width / 2.0, content_width)
 }
 
 /// The Catalog source preview's width and whether the user has chosen it.
@@ -157,20 +191,31 @@ impl CatalogPreviewWidth {
     /// Before the first drag this re-derives the half-content default, so the
     /// preview grows and shrinks with the window. Afterwards it only clamps the
     /// user's choice to the same min/max bounds, never replaces it.
+    #[allow(dead_code)] // Viewport wrapper for callers that do not hold a content rect.
     pub fn fit(self, viewport_width: f32) -> Self {
-        let available_width = viewport_width - SIDEBAR_WIDTH;
+        self.fit_content(content_width(viewport_width))
+    }
+
+    /// Fit the stored width to the shell's current content rectangle.
+    pub fn fit_content(self, content_width: f32) -> Self {
         let width = if self.user_set {
-            clamp_catalog_preview_width(self.width, available_width)
+            clamp_catalog_preview_width(self.width, content_width)
         } else {
-            default_catalog_preview_width(viewport_width)
+            default_catalog_preview_width_for_content(content_width)
         };
         Self { width, ..self }
     }
 
     /// Apply a divider drag and remember that the width is user-chosen.
+    #[allow(dead_code)] // Viewport wrapper for callers that do not hold a content rect.
     pub fn dragged(self, desired: f32, viewport_width: f32) -> Self {
+        self.dragged_content(desired, content_width(viewport_width))
+    }
+
+    /// Apply a divider drag inside the shell's content rectangle.
+    pub fn dragged_content(self, desired: f32, content_width: f32) -> Self {
         Self {
-            width: clamp_catalog_preview_width(desired, viewport_width - SIDEBAR_WIDTH),
+            width: clamp_catalog_preview_width(desired, content_width),
             user_set: true,
         }
     }
@@ -184,9 +229,12 @@ impl CatalogPreviewWidth {
 /// invisible divider handle. A viewport too small to honour both floors keeps
 /// the panel at its own minimum; it is rendered as a drawer at that size.
 pub fn clamp_session_panel_width(desired: f32, available_width: f32) -> f32 {
-    let max =
-        (available_width - PANE_MIN_GAP - CONVERSATION_MIN_WIDTH).max(SESSION_PANEL_MIN_WIDTH);
-    desired.clamp(SESSION_PANEL_MIN_WIDTH, max)
+    clamp_left_docked_panel(
+        desired,
+        available_width,
+        SESSION_PANEL_MIN_WIDTH,
+        CONVERSATION_MIN_WIDTH,
+    )
 }
 
 /// Whether the session panel can be docked beside a usable conversation.
@@ -194,12 +242,14 @@ pub fn clamp_session_panel_width(desired: f32, available_width: f32) -> f32 {
 /// Below the narrow breakpoint, or when the leftover conversation column would
 /// be narrower than [`CONVERSATION_MIN_WIDTH`], the view renders the panel as an
 /// overlay drawer instead.
+#[allow(dead_code)] // Kept for the existing viewport-based callers and tests.
 pub fn session_panel_docked(viewport_width: f32) -> bool {
-    if container_query(px(viewport_width)) == LayoutMode::Narrow {
-        return false;
-    }
-    let available_width = viewport_width - SIDEBAR_WIDTH;
-    available_width - PANE_MIN_GAP - SESSION_PANEL_MIN_WIDTH >= CONVERSATION_MIN_WIDTH
+    let geometry = WorkspaceGeometry::new(Size::new(viewport_width, 0.0)).with_left(
+        PanelSizing::new(SESSION_PANEL_WIDTH, SESSION_PANEL_MIN_WIDTH, f32::MAX),
+    );
+    geometry
+        .dock_or_drawer(DockSide::Left, SESSION_PANEL_WIDTH)
+        .is_docked()
 }
 
 /// The widest the shortcut sheet grows on a large window.
@@ -252,6 +302,7 @@ pub fn shortcut_sheet_layout(viewport_width: f32, viewport_height: f32) -> Short
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::theme::{PANE_MIN_GAP, SIDEBAR_WIDTH};
 
     #[test]
     fn the_detail_column_breaks_below_the_narrow_threshold() {
