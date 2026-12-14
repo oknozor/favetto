@@ -6,7 +6,7 @@
 //! `gpui.toml` can never disagree. This module is GPUI-free and unit-tested
 //! without a window.
 
-use crate::config::{self, EndpointError, DEFAULT_ENDPOINT};
+use crate::config::{self, EndpointError, TerminalConfig, DEFAULT_ENDPOINT};
 use crate::text_input::TextInput;
 
 /// The documentation link shown in the About section.
@@ -88,6 +88,16 @@ pub enum SettingsFocus {
     Density,
     /// The default reasoning-row presentation.
     Thinking,
+    /// The terminal font family field.
+    TerminalFontFamily,
+    /// The terminal font size field.
+    TerminalFontSize,
+    /// The custom terminal shell path field.
+    TerminalShell,
+    /// The custom terminal shell arguments field.
+    TerminalShellArgs,
+    /// Save the terminal preferences.
+    TerminalSave,
     /// Test the draft connection.
     Test,
     /// Save the draft connection.
@@ -117,7 +127,7 @@ impl SettingsFocus {
     /// [`SettingsState::focus_order`]. The daemon form's generated controls and
     /// raw editor are inserted dynamically because their count changes with
     /// the loaded config.
-    pub const ORDER: [Self; 13] = [
+    pub const ORDER: [Self; 18] = [
         Self::Endpoint,
         Self::Token,
         Self::Test,
@@ -130,6 +140,11 @@ impl SettingsFocus {
         Self::Theme,
         Self::Density,
         Self::Thinking,
+        Self::TerminalFontFamily,
+        Self::TerminalFontSize,
+        Self::TerminalShell,
+        Self::TerminalShellArgs,
+        Self::TerminalSave,
         Self::Docs,
     ];
 
@@ -146,7 +161,14 @@ impl SettingsFocus {
             | Self::DaemonSave
             | Self::DaemonReload => Some(SettingsSection::Daemon),
             Self::AgentsRetry => Some(SettingsSection::Agents),
-            Self::Theme | Self::Density | Self::Thinking => Some(SettingsSection::Appearance),
+            Self::Theme
+            | Self::Density
+            | Self::Thinking
+            | Self::TerminalFontFamily
+            | Self::TerminalFontSize
+            | Self::TerminalShell
+            | Self::TerminalShellArgs
+            | Self::TerminalSave => Some(SettingsSection::Appearance),
             Self::Docs => Some(SettingsSection::About),
         }
     }
@@ -167,7 +189,14 @@ impl SettingsFocus {
     pub fn is_text(self) -> bool {
         matches!(
             self,
-            Self::Endpoint | Self::Token | Self::DaemonControl(_) | Self::DaemonRaw
+            Self::Endpoint
+                | Self::Token
+                | Self::TerminalFontFamily
+                | Self::TerminalFontSize
+                | Self::TerminalShell
+                | Self::TerminalShellArgs
+                | Self::DaemonControl(_)
+                | Self::DaemonRaw
         )
     }
 }
@@ -181,6 +210,8 @@ pub enum SettingsActivate {
     Density,
     /// Toggle the default reasoning-row presentation.
     Thinking,
+    /// Save the terminal preferences.
+    TerminalSave,
     /// Run the connection test.
     Test,
     /// Save the draft connection.
@@ -205,6 +236,15 @@ pub enum SettingsActivate {
     Docs,
     /// Move to the next focus target (a text field cannot be "activated").
     Next,
+}
+
+/// One editable field in the Terminal settings rows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TerminalField {
+    FontFamily,
+    FontSize,
+    Shell,
+    Args,
 }
 
 /// The result of the last "Test connection".
@@ -240,9 +280,14 @@ pub enum ConnectionTest {
 pub struct SettingsState {
     draft_endpoint: TextInput,
     draft_token: TextInput,
+    draft_terminal_font_family: TextInput,
+    draft_terminal_font_size: TextInput,
+    draft_terminal_shell: TextInput,
+    draft_terminal_shell_args: TextInput,
     focus: Option<SettingsFocus>,
     test: ConnectionTest,
     save_error: Option<String>,
+    terminal_error: Option<String>,
     /// The active sub-section. The Settings view is persistent, so this value
     /// lasts for the session and drafts survive every switch.
     section: SettingsSection,
@@ -265,12 +310,20 @@ impl SettingsState {
     /// `gpui.toml` is prefilled; a shared token-file value is never copied into
     /// the form (the source is shown under the field instead).
     pub fn new(endpoint: &str, token_override: Option<&str>) -> Self {
+        let terminal = TerminalConfig::default();
         Self {
             draft_endpoint: TextInput::new(endpoint.to_string()),
             draft_token: TextInput::new(token_override.unwrap_or_default().to_string()),
+            draft_terminal_font_family: TextInput::new(terminal.font_family),
+            draft_terminal_font_size: TextInput::new(config::format_terminal_font_size(
+                terminal.font_size,
+            )),
+            draft_terminal_shell: TextInput::new(terminal.shell.unwrap_or_default()),
+            draft_terminal_shell_args: TextInput::new(config::format_shell_args(&terminal.args)),
             focus: None,
             test: ConnectionTest::Idle,
             save_error: None,
+            terminal_error: None,
             section: SettingsSection::Connection,
             daemon_controls: 0,
             daemon_advanced: false,
@@ -362,6 +415,77 @@ impl SettingsState {
         })
     }
 
+    /// Seed the terminal drafts from the saved preferences.
+    pub fn set_terminal(&mut self, terminal: &TerminalConfig) {
+        self.draft_terminal_font_family = TextInput::new(terminal.font_family.clone());
+        self.draft_terminal_font_size =
+            TextInput::new(config::format_terminal_font_size(terminal.font_size));
+        self.draft_terminal_shell = TextInput::new(terminal.shell.clone().unwrap_or_default());
+        self.draft_terminal_shell_args = TextInput::new(config::format_shell_args(&terminal.args));
+        self.terminal_error = None;
+    }
+
+    /// One terminal settings text buffer.
+    pub fn terminal_text_input(&self, field: TerminalField) -> &TextInput {
+        match field {
+            TerminalField::FontFamily => &self.draft_terminal_font_family,
+            TerminalField::FontSize => &self.draft_terminal_font_size,
+            TerminalField::Shell => &self.draft_terminal_shell,
+            TerminalField::Args => &self.draft_terminal_shell_args,
+        }
+    }
+
+    /// Mutable terminal settings text buffer.
+    pub fn terminal_text_input_mut(&mut self, field: TerminalField) -> &mut TextInput {
+        match field {
+            TerminalField::FontFamily => &mut self.draft_terminal_font_family,
+            TerminalField::FontSize => &mut self.draft_terminal_font_size,
+            TerminalField::Shell => &mut self.draft_terminal_shell,
+            TerminalField::Args => &mut self.draft_terminal_shell_args,
+        }
+    }
+
+    /// Validate the terminal drafts, returning the normalized config to save.
+    pub fn validated_terminal(&self) -> Result<TerminalConfig, String> {
+        let font_family = self.draft_terminal_font_family.value().trim();
+        if font_family.is_empty() {
+            return Err("Enter a terminal font family, for example monospace.".to_string());
+        }
+        let font_size = config::parse_terminal_font_size(self.draft_terminal_font_size.value())
+            .map_err(|error| error.to_string())?;
+        let shell = self.draft_terminal_shell.value().trim();
+        let shell = (!shell.is_empty()).then(|| shell.to_string());
+        let args = config::parse_shell_args(self.draft_terminal_shell_args.value())
+            .map_err(|error| error.to_string())?;
+        if shell.is_none() && !args.is_empty() {
+            return Err("Set a shell path before adding shell arguments.".to_string());
+        }
+        if let Some(shell) = &shell {
+            let path_env = std::env::var("PATH").ok();
+            config::resolve_shell_program(shell, path_env.as_deref())
+                .map_err(|error| error.to_string())?;
+        }
+        Ok(TerminalConfig {
+            font_family: font_family.to_string(),
+            font_size,
+            shell,
+            args,
+        })
+    }
+
+    /// Clear the terminal validation error after an in-place edit.
+    pub fn after_terminal_edit(&mut self) {
+        self.terminal_error = None;
+    }
+
+    pub fn terminal_error(&self) -> Option<&str> {
+        self.terminal_error.as_deref()
+    }
+
+    pub fn set_terminal_error(&mut self, message: Option<String>) {
+        self.terminal_error = message;
+    }
+
     /// Clear the test result and save error after an in-place edit.
     pub fn after_edit(&mut self) {
         self.test = ConnectionTest::Idle;
@@ -430,6 +554,22 @@ impl SettingsState {
                 self.draft_token.push_char(character);
                 self.after_edit();
             }
+            Some(SettingsFocus::TerminalFontFamily) => {
+                self.draft_terminal_font_family.push_char(character);
+                self.after_terminal_edit();
+            }
+            Some(SettingsFocus::TerminalFontSize) => {
+                self.draft_terminal_font_size.push_char(character);
+                self.after_terminal_edit();
+            }
+            Some(SettingsFocus::TerminalShell) => {
+                self.draft_terminal_shell.push_char(character);
+                self.after_terminal_edit();
+            }
+            Some(SettingsFocus::TerminalShellArgs) => {
+                self.draft_terminal_shell_args.push_char(character);
+                self.after_terminal_edit();
+            }
             _ => {}
         }
     }
@@ -445,6 +585,22 @@ impl SettingsState {
             Some(SettingsFocus::Token) => {
                 self.draft_token.backspace();
                 self.after_edit();
+            }
+            Some(SettingsFocus::TerminalFontFamily) => {
+                self.draft_terminal_font_family.backspace();
+                self.after_terminal_edit();
+            }
+            Some(SettingsFocus::TerminalFontSize) => {
+                self.draft_terminal_font_size.backspace();
+                self.after_terminal_edit();
+            }
+            Some(SettingsFocus::TerminalShell) => {
+                self.draft_terminal_shell.backspace();
+                self.after_terminal_edit();
+            }
+            Some(SettingsFocus::TerminalShellArgs) => {
+                self.draft_terminal_shell_args.backspace();
+                self.after_terminal_edit();
             }
             _ => {}
         }
@@ -474,6 +630,7 @@ impl SettingsState {
             Some(SettingsFocus::Theme) => SettingsActivate::Theme,
             Some(SettingsFocus::Density) => SettingsActivate::Density,
             Some(SettingsFocus::Thinking) => SettingsActivate::Thinking,
+            Some(SettingsFocus::TerminalSave) => SettingsActivate::TerminalSave,
             Some(SettingsFocus::Test) => SettingsActivate::Test,
             Some(SettingsFocus::Save) => SettingsActivate::Save,
             Some(SettingsFocus::Defaults) => SettingsActivate::Defaults,
@@ -484,9 +641,15 @@ impl SettingsState {
             Some(SettingsFocus::DaemonReload) => SettingsActivate::DaemonReload,
             Some(SettingsFocus::AgentsRetry) => SettingsActivate::AgentsRetry,
             Some(SettingsFocus::Docs) => SettingsActivate::Docs,
-            Some(SettingsFocus::Endpoint) | Some(SettingsFocus::Token) | None => {
-                SettingsActivate::Next
-            }
+            Some(
+                SettingsFocus::Endpoint
+                | SettingsFocus::Token
+                | SettingsFocus::TerminalFontFamily
+                | SettingsFocus::TerminalFontSize
+                | SettingsFocus::TerminalShell
+                | SettingsFocus::TerminalShellArgs,
+            )
+            | None => SettingsActivate::Next,
         }
     }
 
@@ -755,6 +918,122 @@ mod tests {
         assert_eq!(settings.focus(), Some(SettingsFocus::DaemonRaw));
         settings.cycle_focus(1);
         assert_eq!(settings.focus(), Some(SettingsFocus::DaemonSave));
+    }
+
+    #[test]
+    fn terminal_drafts_are_seeded_validated_and_editable() {
+        let mut settings = SettingsState::default();
+        assert_eq!(settings.validated_terminal(), Ok(TerminalConfig::default()));
+
+        let executable = std::env::current_exe()
+            .expect("test executable path")
+            .to_string_lossy()
+            .into_owned();
+        let custom = TerminalConfig {
+            font_family: "DejaVu Sans Mono".to_string(),
+            font_size: 16.0,
+            shell: Some(executable),
+            args: vec!["-l".to_string(), "two words".to_string()],
+        };
+        settings.set_terminal(&custom);
+        assert_eq!(settings.validated_terminal(), Ok(custom));
+
+        settings.set_focus(Some(SettingsFocus::TerminalFontSize));
+        let font_size = settings.terminal_text_input_mut(TerminalField::FontSize);
+        font_size.set_value("not-a-size".to_string());
+        assert!(settings
+            .validated_terminal()
+            .unwrap_err()
+            .contains("font size"));
+        settings.set_terminal_error(Some("old".to_string()));
+        settings.set_focus(Some(SettingsFocus::TerminalFontFamily));
+        settings.push_char('x');
+        assert!(settings.terminal_error().is_none());
+
+        settings.set_terminal(&TerminalConfig {
+            shell: Some("/definitely/missing/favetto-shell".to_string()),
+            ..TerminalConfig::default()
+        });
+        assert!(settings
+            .validated_terminal()
+            .unwrap_err()
+            .contains("was not found"));
+
+        settings.set_terminal(&TerminalConfig {
+            args: vec!["-l".to_string()],
+            ..TerminalConfig::default()
+        });
+        assert!(settings
+            .validated_terminal()
+            .unwrap_err()
+            .contains("shell path"));
+
+        settings.set_terminal(&TerminalConfig::default());
+        settings
+            .terminal_text_input_mut(TerminalField::FontFamily)
+            .set_value("   ".to_string());
+        assert!(settings
+            .validated_terminal()
+            .unwrap_err()
+            .contains("font family"));
+        settings.set_terminal(&TerminalConfig::default());
+        settings
+            .terminal_text_input_mut(TerminalField::FontSize)
+            .set_value("99".to_string());
+        assert!(settings
+            .validated_terminal()
+            .unwrap_err()
+            .contains("between 8 and 32"));
+    }
+
+    #[test]
+    fn terminal_controls_are_in_appearance_tab_order_and_activate() {
+        let mut settings = SettingsState::default();
+        settings.set_section(SettingsSection::Appearance);
+        settings.set_focus(Some(SettingsFocus::Thinking));
+        settings.cycle_focus(1);
+        assert_eq!(settings.focus(), Some(SettingsFocus::TerminalFontFamily));
+        settings.cycle_focus(1);
+        assert_eq!(settings.focus(), Some(SettingsFocus::TerminalFontSize));
+        settings.cycle_focus(1);
+        assert_eq!(settings.focus(), Some(SettingsFocus::TerminalShell));
+        settings.cycle_focus(1);
+        assert_eq!(settings.focus(), Some(SettingsFocus::TerminalShellArgs));
+        settings.cycle_focus(1);
+        assert_eq!(settings.focus(), Some(SettingsFocus::TerminalSave));
+        assert_eq!(settings.activate(), SettingsActivate::TerminalSave);
+        assert!(SettingsFocus::TerminalFontFamily.is_text());
+        assert!(SettingsFocus::TerminalFontSize.is_text());
+        assert!(SettingsFocus::TerminalShell.is_text());
+        assert!(SettingsFocus::TerminalShellArgs.is_text());
+        assert_eq!(
+            SettingsFocus::TerminalSave.section(),
+            Some(SettingsSection::Appearance)
+        );
+    }
+
+    #[test]
+    fn terminal_text_fields_edit_only_when_focused() {
+        let mut settings = SettingsState::default();
+        settings.set_focus(Some(SettingsFocus::TerminalShell));
+        settings.push_char('z');
+        settings.push_char('s');
+        settings.push_char('h');
+        assert_eq!(
+            settings.terminal_text_input(TerminalField::Shell).value(),
+            "zsh"
+        );
+        assert_eq!(
+            settings
+                .terminal_text_input(TerminalField::FontFamily)
+                .value(),
+            TerminalConfig::default().font_family
+        );
+        settings.backspace();
+        assert_eq!(
+            settings.terminal_text_input(TerminalField::Shell).value(),
+            "zs"
+        );
     }
 
     #[test]

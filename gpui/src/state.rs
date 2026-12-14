@@ -32,7 +32,7 @@ use gpui::{ClipboardItem, Context, FocusHandle, Task as GpuiTask, WindowAppearan
 use crate::agent::AgentModelSelection;
 use crate::agent::{AgentProviderCatalog, StandaloneAgent};
 use crate::catalog::{AgentChoice, CatalogState, OneShotFocus};
-use crate::config::{self, ClientConfig, Density, ThemeChoice, Thinking};
+use crate::config::{self, ClientConfig, Density, TerminalConfig, ThemeChoice, Thinking};
 use crate::conversation::{Conversation, ConversationTarget};
 use crate::daemon_config::{DaemonConfigState, DaemonConfigStatus};
 use crate::detail::{DetailTab, PendingElicitation, PendingRequest, TaskDetail};
@@ -53,7 +53,9 @@ use crate::schedules::{
 use crate::selectable_text::SelectableTextLayout;
 use crate::selection::{SelectionStore, TextSelection};
 use crate::session_menu::{self, SessionMenu, SessionMenuAction, SessionMenuRow};
-use crate::settings::{SettingsActivate, SettingsFocus, SettingsSection, SettingsState};
+use crate::settings::{
+    SettingsActivate, SettingsFocus, SettingsSection, SettingsState, TerminalField,
+};
 use crate::sse::Push;
 use crate::tasks::{self, TaskAction, TaskCommand, TaskFilter, TaskList, TaskRow};
 use crate::text_element::{TextEditState, TextHost};
@@ -375,7 +377,8 @@ impl ClientState {
         let config = config::load();
         let mut last_error = config.warnings.first().cloned();
         let mut snapshot_status = SnapshotStatus::Loading;
-        let settings = SettingsState::new(&config.endpoint, config.token_override());
+        let mut settings = SettingsState::new(&config.endpoint, config.token_override());
+        settings.set_terminal(&config.terminal);
 
         let (runtime, connection, drain) = match Runtime::spawn(config.clone()) {
             Ok(runtime) => {
@@ -2854,6 +2857,7 @@ impl ClientState {
                 let next = self.config.thinking.toggled();
                 self.set_thinking(next, cx);
             }
+            SettingsActivate::TerminalSave => self.save_terminal_settings(cx),
             SettingsActivate::Test => self.test_connection(cx),
             SettingsActivate::Save => self.save_connection_settings(cx),
             SettingsActivate::Defaults => self.use_default_settings(cx),
@@ -2979,6 +2983,8 @@ impl ClientState {
             )
         {
             self.save_daemon_config(cx);
+        } else if self.settings.section() == SettingsSection::Appearance {
+            self.save_terminal_settings(cx);
         } else {
             self.save_connection_settings(cx);
         }
@@ -3035,6 +3041,40 @@ impl ClientState {
         }
     }
 
+    /// Validate, persist and apply the terminal preferences. Invalid values
+    /// keep the live terminal and the file untouched and report the reason in
+    /// the Terminal rows.
+    pub fn save_terminal_settings(&mut self, cx: &mut Context<Self>) {
+        let terminal = match self.settings.validated_terminal() {
+            Ok(terminal) => terminal,
+            Err(message) => {
+                self.settings.set_terminal_error(Some(message));
+                return;
+            }
+        };
+        if self.config.terminal == terminal {
+            self.settings.set_terminal(&self.config.terminal);
+            self.settings.set_terminal_error(None);
+            return;
+        }
+        let previous = self.config.terminal.clone();
+        self.config.terminal = terminal;
+        if let Err(error) = self.persist_appearance() {
+            self.config.terminal = previous;
+            let message = format!("Could not save terminal settings: {error}.");
+            self.settings.set_terminal_error(Some(message.clone()));
+            self.show_toast(ToastKind::Error, message, cx);
+            return;
+        }
+        self.settings.set_terminal(&self.config.terminal);
+        self.settings.set_terminal_error(None);
+        self.show_toast(
+            ToastKind::Success,
+            "Saved terminal settings.".to_string(),
+            cx,
+        );
+    }
+
     fn persist_appearance(&self) -> std::io::Result<()> {
         let token = self.config.token_override().map(str::to_string);
         config::save_settings_to(
@@ -3044,6 +3084,7 @@ impl ClientState {
             self.config.theme,
             self.config.density,
             self.config.thinking,
+            &self.config.terminal,
         )
     }
 
@@ -3113,6 +3154,7 @@ impl ClientState {
             self.config.theme,
             self.config.density,
             self.config.thinking,
+            &self.config.terminal,
         ) {
             self.settings
                 .set_save_error(Some(format!("Could not write {}: {error}", path.display())));
@@ -3123,6 +3165,7 @@ impl ClientState {
         let endpoint = self.config.endpoint.clone();
         let token = self.config.token_override().map(str::to_string);
         self.settings.set_draft(&endpoint, token.as_deref());
+        self.settings.set_terminal(&self.config.terminal);
         self.settings.set_save_error(None);
         self.start_runtime(cx);
         self.show_toast(ToastKind::Success, message(&endpoint), cx);
@@ -4231,6 +4274,11 @@ impl ClientState {
         &self.config
     }
 
+    /// The saved local terminal preferences.
+    pub fn terminal_config(&self) -> &TerminalConfig {
+        &self.config.terminal
+    }
+
     /// The active top-level surface.
     pub fn active_route(&self) -> Route {
         self.active_route
@@ -5254,6 +5302,14 @@ impl ClientState {
             Route::Settings => match self.settings.focus() {
                 Some(SettingsFocus::Endpoint) => Some(TextTarget::SettingsEndpoint),
                 Some(SettingsFocus::Token) => Some(TextTarget::SettingsToken),
+                Some(SettingsFocus::TerminalFontFamily) => {
+                    Some(TextTarget::SettingsTerminalFontFamily)
+                }
+                Some(SettingsFocus::TerminalFontSize) => Some(TextTarget::SettingsTerminalFontSize),
+                Some(SettingsFocus::TerminalShell) => Some(TextTarget::SettingsTerminalShell),
+                Some(SettingsFocus::TerminalShellArgs) => {
+                    Some(TextTarget::SettingsTerminalShellArgs)
+                }
                 Some(SettingsFocus::DaemonControl(index)) => self
                     .daemon_config()
                     .form()
@@ -5312,6 +5368,18 @@ impl ClientState {
                 .and_then(|editor| editor.text_input()),
             TextTarget::SettingsEndpoint => self.settings.text_input(true),
             TextTarget::SettingsToken => self.settings.text_input(false),
+            TextTarget::SettingsTerminalFontFamily => {
+                Some(self.settings.terminal_text_input(TerminalField::FontFamily))
+            }
+            TextTarget::SettingsTerminalFontSize => {
+                Some(self.settings.terminal_text_input(TerminalField::FontSize))
+            }
+            TextTarget::SettingsTerminalShell => {
+                Some(self.settings.terminal_text_input(TerminalField::Shell))
+            }
+            TextTarget::SettingsTerminalShellArgs => {
+                Some(self.settings.terminal_text_input(TerminalField::Args))
+            }
             TextTarget::SettingsDaemonRaw => Some(self.daemon_config.draft()),
             TextTarget::SettingsDaemonControl(index) => self
                 .daemon_config
@@ -5349,6 +5417,20 @@ impl ClientState {
                 .and_then(|editor| editor.text_input_mut()),
             TextTarget::SettingsEndpoint => self.settings.text_input_mut(true),
             TextTarget::SettingsToken => self.settings.text_input_mut(false),
+            TextTarget::SettingsTerminalFontFamily => Some(
+                self.settings
+                    .terminal_text_input_mut(TerminalField::FontFamily),
+            ),
+            TextTarget::SettingsTerminalFontSize => Some(
+                self.settings
+                    .terminal_text_input_mut(TerminalField::FontSize),
+            ),
+            TextTarget::SettingsTerminalShell => {
+                Some(self.settings.terminal_text_input_mut(TerminalField::Shell))
+            }
+            TextTarget::SettingsTerminalShellArgs => {
+                Some(self.settings.terminal_text_input_mut(TerminalField::Args))
+            }
             TextTarget::SettingsDaemonRaw => Some(self.daemon_config.draft_mut()),
             TextTarget::SettingsDaemonControl(index) => self
                 .daemon_config
@@ -5388,6 +5470,21 @@ impl ClientState {
             }
             TextTarget::SettingsToken => {
                 self.settings.set_focus(Some(SettingsFocus::Token));
+            }
+            TextTarget::SettingsTerminalFontFamily => {
+                self.settings
+                    .set_focus(Some(SettingsFocus::TerminalFontFamily));
+            }
+            TextTarget::SettingsTerminalFontSize => {
+                self.settings
+                    .set_focus(Some(SettingsFocus::TerminalFontSize));
+            }
+            TextTarget::SettingsTerminalShell => {
+                self.settings.set_focus(Some(SettingsFocus::TerminalShell));
+            }
+            TextTarget::SettingsTerminalShellArgs => {
+                self.settings
+                    .set_focus(Some(SettingsFocus::TerminalShellArgs));
             }
             TextTarget::SettingsDaemonRaw => {
                 self.settings.set_focus(Some(SettingsFocus::DaemonRaw));
@@ -5456,6 +5553,10 @@ impl ClientState {
             TextTarget::SettingsEndpoint | TextTarget::SettingsToken => {
                 self.settings.after_edit();
             }
+            TextTarget::SettingsTerminalFontFamily
+            | TextTarget::SettingsTerminalFontSize
+            | TextTarget::SettingsTerminalShell
+            | TextTarget::SettingsTerminalShellArgs => self.settings.after_terminal_edit(),
             TextTarget::SettingsDaemonRaw => self.daemon_config.after_edit(),
             TextTarget::SettingsDaemonControl(index) => {
                 self.daemon_config.after_control_edit(index)
@@ -7040,6 +7141,7 @@ impl ClientState {
                 theme: ThemeChoice::default(),
                 density: Density::default(),
                 thinking: Thinking::default(),
+                terminal: TerminalConfig::default(),
                 warnings: Vec::new(),
             },
             last_ping: None,
@@ -8765,5 +8867,61 @@ mod tests {
             vec![10, 12],
             "the refreshed hunks carry the new worktree line number"
         );
+    }
+    #[gpui::test]
+    fn terminal_settings_save_to_gpui_toml_and_invalid_values_keep_the_live_config(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let dir = std::env::temp_dir().join(format!(
+            "favetto-gpui-terminal-settings-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock after epoch")
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        let config_path = dir.join("gpui.toml");
+        let state = cx.update(|cx| cx.new(|_| ClientState::test_instance()));
+
+        cx.update(|cx| {
+            state.update(cx, |state, cx| {
+                state.config.config_path = config_path.clone();
+                let terminal = crate::config::TerminalConfig {
+                    font_family: "DejaVu Sans Mono".to_string(),
+                    font_size: 16.0,
+                    shell: None,
+                    args: Vec::new(),
+                };
+                state.config.terminal = terminal.clone();
+                state.settings.set_terminal(&terminal);
+                state
+                    .settings
+                    .terminal_text_input_mut(crate::settings::TerminalField::FontSize)
+                    .set_value("18".to_string());
+                state.save_terminal_settings(cx);
+            });
+        });
+        let loaded = crate::config::load_from(&config_path, &dir.join("missing-token"));
+        assert_eq!(loaded.terminal.font_family, "DejaVu Sans Mono");
+        assert_eq!(loaded.terminal.font_size, 18.0);
+
+        cx.update(|cx| {
+            state.update(cx, |state, cx| {
+                state
+                    .settings
+                    .terminal_text_input_mut(crate::settings::TerminalField::FontSize)
+                    .set_value("999".to_string());
+                state.save_terminal_settings(cx);
+                assert_eq!(state.terminal_config().font_size, 18.0);
+                assert!(state
+                    .settings()
+                    .terminal_error()
+                    .is_some_and(|error| error.contains("between 8 and 32")));
+            });
+        });
+        let loaded = crate::config::load_from(&config_path, &dir.join("missing-token"));
+        assert_eq!(loaded.terminal.font_size, 18.0);
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

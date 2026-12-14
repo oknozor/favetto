@@ -129,6 +129,389 @@ impl Thinking {
     }
 }
 
+/// Default terminal settings stored in `gpui.toml`.
+pub const DEFAULT_TERMINAL_FONT_FAMILY: &str = "monospace";
+/// The terminal font size in pixels when none is configured.
+pub const DEFAULT_TERMINAL_FONT_SIZE: f32 = 13.0;
+/// The smallest font size Settings accepts, in pixels.
+pub const MIN_TERMINAL_FONT_SIZE: f32 = 8.0;
+/// The largest font size Settings accepts, in pixels.
+pub const MAX_TERMINAL_FONT_SIZE: f32 = 32.0;
+/// Line height as a fraction of the font size. 13 px stays at 18 px.
+const TERMINAL_LINE_HEIGHT_FACTOR: f32 = 1.4;
+/// Concrete monospace families tried when the configured/generic family is
+/// unavailable. The default `monospace` is a generic name GPUI does not resolve
+/// directly on every platform, so picking a real installed face keeps cells
+/// aligned.
+const TERMINAL_FONT_FALLBACKS: &[&str] = &[
+    "DejaVu Sans Mono",
+    "Liberation Mono",
+    "Noto Sans Mono",
+    "Ubuntu Mono",
+    "JetBrains Mono",
+    "Fira Code",
+    "Lilex",
+    "Cascadia Mono",
+    "SF Mono",
+    "Menlo",
+    "Consolas",
+    "Courier New",
+];
+
+/// Local terminal preferences stored under `[terminal]` in `gpui.toml`.
+///
+/// All fields are optional on disk. The shell path is validated before every
+/// spawn; when it is unset the PTY falls back to `$SHELL` and then alacritty's
+/// platform default.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TerminalConfig {
+    /// Font family used to shape rows and measure cell width.
+    pub font_family: String,
+    /// Font size in pixels; line height and PTY cell dimensions follow it.
+    pub font_size: f32,
+    /// Optional shell override. `None` falls back to `$SHELL`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shell: Option<String>,
+    /// Optional arguments passed to the configured shell.
+    #[serde(alias = "shell_args", skip_serializing_if = "Vec::is_empty")]
+    pub args: Vec<String>,
+}
+
+impl Default for TerminalConfig {
+    fn default() -> Self {
+        Self {
+            font_family: DEFAULT_TERMINAL_FONT_FAMILY.to_string(),
+            font_size: DEFAULT_TERMINAL_FONT_SIZE,
+            shell: None,
+            args: Vec::new(),
+        }
+    }
+}
+
+/// Why a font size cannot be used by the terminal or Settings.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum TerminalFontSizeError {
+    /// The input was blank or not a number.
+    #[error("Enter a terminal font size in pixels, for example 13.")]
+    NotANumber,
+    /// The number was outside the safe range (or not finite).
+    #[error("Terminal font size must be between 8 and 32 px (got {0}).")]
+    OutOfRange(String),
+}
+
+/// Validate a numeric font size (finite, within the safe range).
+pub fn validate_terminal_font_size(size: f32) -> Result<f32, TerminalFontSizeError> {
+    if !size.is_finite() || !(MIN_TERMINAL_FONT_SIZE..=MAX_TERMINAL_FONT_SIZE).contains(&size) {
+        Err(TerminalFontSizeError::OutOfRange(size.to_string()))
+    } else {
+        Ok(size)
+    }
+}
+
+/// Parse the Settings text field into a validated pixel size.
+pub fn parse_terminal_font_size(input: &str) -> Result<f32, TerminalFontSizeError> {
+    let trimmed = input.trim();
+    if trimmed.is_empty() {
+        return Err(TerminalFontSizeError::NotANumber);
+    }
+    let value: f32 = trimmed
+        .parse()
+        .map_err(|_| TerminalFontSizeError::NotANumber)?;
+    validate_terminal_font_size(value)
+        .map_err(|_| TerminalFontSizeError::OutOfRange(trimmed.to_string()))
+}
+
+/// Format a font size for the Settings text field, dropping a trailing `.0`.
+pub fn format_terminal_font_size(size: f32) -> String {
+    if size.fract().abs() < f32::EPSILON {
+        format!("{}", size as i64)
+    } else {
+        format!("{size}")
+    }
+}
+
+/// Line height in pixels derived from the configured font size.
+pub fn terminal_line_height(font_size: f32) -> f32 {
+    let size = validate_terminal_font_size(font_size).unwrap_or(DEFAULT_TERMINAL_FONT_SIZE);
+    (size * TERMINAL_LINE_HEIGHT_FACTOR).round().max(size + 2.0)
+}
+
+fn installed_terminal_font(family: &str, available: &[String]) -> Option<String> {
+    let family = family.trim();
+    if family.is_empty() {
+        return None;
+    }
+    available
+        .iter()
+        .find(|candidate| candidate.eq_ignore_ascii_case(family))
+        .cloned()
+}
+
+/// Whether an explicitly configured family is installed.
+pub fn terminal_font_family_installed(family: &str, available: &[String]) -> bool {
+    installed_terminal_font(family, available).is_some()
+}
+
+/// Resolve the configured family to a usable installed face, with a monospace
+/// fallback when it is missing (or when the config keeps the generic default).
+pub fn resolve_terminal_font_family(configured: &str, available: &[String]) -> String {
+    let configured = configured.trim();
+    let generic = configured.is_empty() || configured.eq_ignore_ascii_case("monospace");
+    if !generic {
+        if let Some(installed) = installed_terminal_font(configured, available) {
+            return installed;
+        }
+    }
+    if let Some(fallback) = TERMINAL_FONT_FALLBACKS
+        .iter()
+        .find_map(|candidate| installed_terminal_font(candidate, available))
+    {
+        return fallback;
+    }
+    if !generic && available.is_empty() {
+        // Headless/test text systems expose no font list; keep the request so a
+        // caller can still shape with GPUI's fallback stack.
+        return configured.to_string();
+    }
+    DEFAULT_TERMINAL_FONT_FAMILY.to_string()
+}
+
+/// Why a configured shell cannot be launched.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ShellError {
+    /// No executable with that path/name exists.
+    #[error("shell program {0:?} was not found")]
+    NotFound(String),
+    /// The path exists but is not an executable file.
+    #[error("shell program {} is not an executable file", .0.display())]
+    NotExecutable(PathBuf),
+}
+
+fn shell_candidate(path: PathBuf) -> Result<PathBuf, ShellError> {
+    match fs::metadata(&path) {
+        Ok(metadata) => {
+            if metadata.is_file() && is_executable(&metadata) {
+                Ok(path)
+            } else {
+                Err(ShellError::NotExecutable(path))
+            }
+        }
+        Err(err) if err.kind() == ErrorKind::NotFound => {
+            Err(ShellError::NotFound(path.display().to_string()))
+        }
+        Err(_) => Err(ShellError::NotExecutable(path)),
+    }
+}
+
+#[cfg(unix)]
+fn is_executable(metadata: &fs::Metadata) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    metadata.permissions().mode() & 0o111 != 0
+}
+
+#[cfg(not(unix))]
+fn is_executable(metadata: &fs::Metadata) -> bool {
+    metadata.is_file()
+}
+
+/// Resolve a configured shell path or command name (searched on `path_env`)
+/// and verify it is an executable file before any process is spawned.
+pub fn resolve_shell_program(program: &str, path_env: Option<&str>) -> Result<PathBuf, ShellError> {
+    let program = program.trim();
+    if program.is_empty() {
+        return Err(ShellError::NotFound(String::new()));
+    }
+    let has_separator = program.contains('/') || (cfg!(windows) && program.contains('\\'));
+    if has_separator {
+        return shell_candidate(PathBuf::from(program));
+    }
+    let mut non_executable = None;
+    if let Some(path_env) = path_env {
+        for directory in std::env::split_paths(path_env) {
+            match shell_candidate(directory.join(program)) {
+                Ok(found) => return Ok(found),
+                Err(ShellError::NotExecutable(path)) => {
+                    if non_executable.is_none() {
+                        non_executable = Some(path);
+                    }
+                }
+                Err(ShellError::NotFound(_)) => {}
+            }
+        }
+    }
+    Err(non_executable
+        .map(ShellError::NotExecutable)
+        .unwrap_or_else(|| ShellError::NotFound(program.to_string())))
+}
+
+/// The shell program and arguments the runtime will launch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedShell {
+    pub program: String,
+    pub args: Vec<String>,
+}
+
+/// Pick the configured shell, otherwise `$SHELL`, otherwise `None` so the PTY
+/// uses alacritty's platform default. A configured program is validated first;
+/// the environment fallback keeps its historical best-effort behaviour.
+pub fn resolve_shell(
+    config: &TerminalConfig,
+    env_shell: Option<&str>,
+    path_env: Option<&str>,
+) -> Result<Option<ResolvedShell>, ShellError> {
+    if let Some(program) = config
+        .shell
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        let resolved = resolve_shell_program(program, path_env)?;
+        return Ok(Some(ResolvedShell {
+            program: resolved.to_string_lossy().into_owned(),
+            args: config.args.clone(),
+        }));
+    }
+    Ok(env_shell
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(|program| ResolvedShell {
+            program: program.to_string(),
+            args: Vec::new(),
+        }))
+}
+
+/// Why the shell-arguments text field could not be parsed.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ShellArgsError {
+    /// A quote was left open.
+    #[error("Unterminated {0} quote in shell arguments.")]
+    UnterminatedQuote(char),
+    /// A trailing backslash escaped nothing.
+    #[error("Trailing escape in shell arguments.")]
+    TrailingEscape,
+}
+
+/// Split the Settings arguments field the way a POSIX shell tokenizes simple
+/// whitespace/quoted arguments. `parse_shell_args(&format_shell_args(args))`
+/// round-trips every argument, including spaces and quotes.
+pub fn parse_shell_args(input: &str) -> Result<Vec<String>, ShellArgsError> {
+    let mut args = Vec::new();
+    let mut current = String::new();
+    let mut in_arg = false;
+    let mut quote: Option<char> = None;
+    let mut chars = input.chars();
+    while let Some(character) = chars.next() {
+        if let Some(active) = quote {
+            if character == active {
+                quote = None;
+            } else if character == '\\' && active == '"' {
+                match chars.next() {
+                    Some(next) => current.push(next),
+                    None => return Err(ShellArgsError::TrailingEscape),
+                }
+            } else {
+                current.push(character);
+            }
+        } else {
+            match character {
+                '\'' | '"' => {
+                    quote = Some(character);
+                    in_arg = true;
+                }
+                '\\' => match chars.next() {
+                    Some(next) => {
+                        current.push(next);
+                        in_arg = true;
+                    }
+                    None => return Err(ShellArgsError::TrailingEscape),
+                },
+                value if value.is_whitespace() => {
+                    if in_arg {
+                        args.push(std::mem::take(&mut current));
+                        in_arg = false;
+                    }
+                }
+                value => {
+                    current.push(value);
+                    in_arg = true;
+                }
+            }
+        }
+    }
+    if let Some(active) = quote {
+        return Err(ShellArgsError::UnterminatedQuote(active));
+    }
+    if in_arg {
+        args.push(current);
+    }
+    Ok(args)
+}
+
+/// Render arguments for the Settings text field.
+pub fn format_shell_args(args: &[String]) -> String {
+    args.iter()
+        .map(|arg| {
+            let plain = !arg.is_empty()
+                && arg.chars().all(|character| {
+                    !character.is_whitespace() && !matches!(character, '\'' | '"' | '\\')
+                });
+            if plain {
+                arg.clone()
+            } else {
+                let mut quoted = String::from("\"");
+                for character in arg.chars() {
+                    if matches!(character, '"' | '\\') {
+                        quoted.push('\\');
+                    }
+                    quoted.push(character);
+                }
+                quoted.push('"');
+                quoted
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn normalize_terminal(
+    mut terminal: TerminalConfig,
+    config_path: &Path,
+    warnings: &mut Vec<String>,
+) -> TerminalConfig {
+    let family = terminal.font_family.trim();
+    if family.is_empty() {
+        warnings.push(format!(
+            "{}: terminal.font_family is empty; using {DEFAULT_TERMINAL_FONT_FAMILY:?}",
+            config_path.display()
+        ));
+        terminal.font_family = DEFAULT_TERMINAL_FONT_FAMILY.to_string();
+    } else {
+        terminal.font_family = family.to_string();
+    }
+    if let Err(error) = validate_terminal_font_size(terminal.font_size) {
+        warnings.push(format!(
+            "{}: terminal.font_size: {error}; using {DEFAULT_TERMINAL_FONT_SIZE}",
+            config_path.display()
+        ));
+        terminal.font_size = DEFAULT_TERMINAL_FONT_SIZE;
+    }
+    terminal.shell = terminal
+        .shell
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string);
+    if terminal.shell.is_none() && !terminal.args.is_empty() {
+        warnings.push(format!(
+            "{}: terminal.args is ignored without terminal.shell",
+            config_path.display()
+        ));
+        terminal.args.clear();
+    }
+    terminal
+}
+
 /// Where the bearer token came from, so an `Unauthorized` state can point the
 /// user at the file to fix.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -160,7 +543,7 @@ impl TokenSource {
 }
 
 /// The effective connection settings.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ClientConfig {
     /// A normalized base URL (no trailing slash, no `/rpc` suffix).
     pub endpoint: String,
@@ -176,6 +559,8 @@ pub struct ClientConfig {
     pub density: Density,
     /// The reasoning-row presentation saved in `gpui.toml`.
     pub thinking: Thinking,
+    /// The local terminal preferences saved in `gpui.toml`.
+    pub terminal: TerminalConfig,
     /// Non-fatal problems found while loading (a malformed config or token
     /// file). The connection still starts with defaults.
     pub warnings: Vec<String>,
@@ -219,6 +604,8 @@ struct FileConfig {
     density: Density,
     #[serde(default)]
     thinking: Thinking,
+    #[serde(default)]
+    terminal: TerminalConfig,
 }
 
 /// `~/.config/favetto/gpui.toml` (respecting `XDG_CONFIG_HOME` via `dirs`).
@@ -309,6 +696,8 @@ pub fn load_from(config_path: &Path, token_path: &Path) -> ClientConfig {
         },
     };
 
+    let terminal = normalize_terminal(file.terminal.clone(), config_path, &mut warnings);
+
     ClientConfig {
         endpoint,
         token,
@@ -317,6 +706,7 @@ pub fn load_from(config_path: &Path, token_path: &Path) -> ClientConfig {
         theme: file.theme,
         density: file.density,
         thinking: file.thinking,
+        terminal,
         warnings,
     }
 }
@@ -334,6 +724,7 @@ pub fn save_to(config_path: &Path, endpoint: &str, token: Option<&str>) -> std::
         ThemeChoice::default(),
         Density::default(),
         Thinking::default(),
+        &TerminalConfig::default(),
     )
 }
 
@@ -345,6 +736,7 @@ pub fn save_settings_to(
     theme: ThemeChoice,
     density: Density,
     thinking: Thinking,
+    terminal: &TerminalConfig,
 ) -> std::io::Result<()> {
     let file = FileConfig {
         endpoint: Some(normalize_endpoint(endpoint)),
@@ -355,6 +747,7 @@ pub fn save_settings_to(
         theme,
         density,
         thinking,
+        terminal: terminal.clone(),
     };
     let text = toml::to_string(&file).unwrap_or_default();
     if let Some(parent) = config_path.parent() {
@@ -554,6 +947,7 @@ mod tests {
             theme: ThemeChoice::System,
             density: Density::Comfortable,
             thinking: Thinking::Expanded,
+            terminal: TerminalConfig::default(),
             warnings: Vec::new(),
         };
         assert_eq!(config.rpc_url(), "http://host:7878/rpc");
@@ -610,6 +1004,7 @@ mod tests {
             ThemeChoice::Dark,
             Density::Compact,
             Thinking::Collapsed,
+            &TerminalConfig::default(),
         )
         .expect("save");
 
@@ -695,6 +1090,217 @@ mod tests {
         assert_eq!(config.endpoint, DEFAULT_ENDPOINT);
         assert_eq!(config.warnings.len(), 1);
         assert!(config.warnings[0].contains("gpui.toml"));
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn terminal_settings_round_trip_through_the_config_file() {
+        let dir = temp_dir("terminal-roundtrip");
+        let config_path = dir.join("gpui.toml");
+        let terminal = TerminalConfig {
+            font_family: "DejaVu Sans Mono".to_string(),
+            font_size: 16.0,
+            shell: Some("/bin/sh".to_string()),
+            args: vec!["-l".to_string(), "two words".to_string()],
+        };
+        save_settings_to(
+            &config_path,
+            "127.0.0.1:7878",
+            None,
+            ThemeChoice::Dark,
+            Density::Compact,
+            Thinking::Collapsed,
+            &terminal,
+        )
+        .expect("save");
+
+        let text = fs::read_to_string(&config_path).expect("read config");
+        assert!(text.contains("[terminal]"));
+        let config = load_from(&config_path, &dir.join("missing-token"));
+        assert_eq!(config.terminal, terminal);
+        assert_eq!(config.theme, ThemeChoice::Dark);
+        assert!(!config.warnings.iter().any(|w| w.contains("terminal")));
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn terminal_settings_accept_shell_args_alias_and_warn_on_invalid_values() {
+        let dir = temp_dir("terminal-invalid");
+        let config_path = dir.join("gpui.toml");
+        fs::write(
+            &config_path,
+            "[terminal]\nfont_family = \"  \"\nfont_size = 999\nshell_args = [\"-l\"]\n",
+        )
+        .expect("write config");
+        let config = load_from(&config_path, &dir.join("missing-token"));
+        assert_eq!(
+            config.terminal.font_family,
+            DEFAULT_TERMINAL_FONT_FAMILY.to_string()
+        );
+        assert_eq!(config.terminal.font_size, DEFAULT_TERMINAL_FONT_SIZE);
+        assert!(config.terminal.args.is_empty());
+        assert_eq!(config.warnings.len(), 3);
+        assert!(config.warnings.iter().any(|w| w.contains("font_family")));
+        assert!(config.warnings.iter().any(|w| w.contains("font_size")));
+        assert!(config.warnings.iter().any(|w| w.contains("args")));
+
+        // The `shell_args` alias is accepted when a shell is present.
+        fs::write(
+            &config_path,
+            "[terminal]\nshell = \"/bin/sh\"\nshell_args = [\"-l\"]\n",
+        )
+        .expect("write config");
+        let config = load_from(&config_path, &dir.join("missing-token"));
+        assert_eq!(config.terminal.args, vec!["-l".to_string()]);
+        assert!(config.warnings.is_empty());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn terminal_font_size_validation_and_line_height_scale() {
+        assert_eq!(parse_terminal_font_size(" 13 "), Ok(13.0));
+        assert_eq!(parse_terminal_font_size("16.5"), Ok(16.5));
+        assert_eq!(
+            parse_terminal_font_size(""),
+            Err(TerminalFontSizeError::NotANumber)
+        );
+        assert_eq!(
+            parse_terminal_font_size("large"),
+            Err(TerminalFontSizeError::NotANumber)
+        );
+        assert!(matches!(
+            parse_terminal_font_size("7"),
+            Err(TerminalFontSizeError::OutOfRange(_))
+        ));
+        assert!(matches!(
+            parse_terminal_font_size("33"),
+            Err(TerminalFontSizeError::OutOfRange(_))
+        ));
+        assert!(matches!(
+            parse_terminal_font_size("NaN"),
+            Err(TerminalFontSizeError::OutOfRange(_))
+        ));
+        assert_eq!(format_terminal_font_size(13.0), "13");
+        assert_eq!(format_terminal_font_size(13.5), "13.5");
+        assert_eq!(terminal_line_height(13.0), 18.0);
+        assert_eq!(terminal_line_height(20.0), 28.0);
+    }
+
+    #[test]
+    fn terminal_font_family_resolves_to_a_monospace_fallback() {
+        let available = vec![
+            "Arial".to_string(),
+            "DejaVu Sans Mono".to_string(),
+            "Liberation Mono".to_string(),
+        ];
+        assert_eq!(
+            resolve_terminal_font_family("monospace", &available),
+            "DejaVu Sans Mono"
+        );
+        assert_eq!(
+            resolve_terminal_font_family("Missing Mono", &available),
+            "DejaVu Sans Mono"
+        );
+        assert_eq!(resolve_terminal_font_family("Arial", &available), "Arial");
+        assert_eq!(resolve_terminal_font_family("missing", &[]), "missing");
+        assert!(terminal_font_family_installed("arial", &available));
+        assert!(!terminal_font_family_installed("Missing Mono", &available));
+    }
+
+    #[test]
+    fn shell_args_text_round_trips() {
+        let args = vec![
+            "-l".to_string(),
+            "two words".to_string(),
+            "quote\"inside".to_string(),
+            "single'quote".to_string(),
+            "back\\slash".to_string(),
+            String::new(),
+        ];
+        let text = format_shell_args(&args);
+        assert_eq!(parse_shell_args(&text), Ok(args));
+        assert_eq!(
+            parse_shell_args("  -l  --login "),
+            Ok(vec!["-l".to_string(), "--login".to_string()])
+        );
+        assert_eq!(
+            parse_shell_args("'a b' \"c d\""),
+            Ok(vec!["a b".to_string(), "c d".to_string()])
+        );
+        assert_eq!(
+            parse_shell_args("\"unterminated"),
+            Err(ShellArgsError::UnterminatedQuote('"'))
+        );
+        assert_eq!(
+            parse_shell_args("foo\\"),
+            Err(ShellArgsError::TrailingEscape)
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn shell_resolution_validates_configured_program_and_falls_back() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = temp_dir("shell-resolution");
+        let executable = dir.join("custom-shell");
+        fs::write(&executable, b"#!/bin/sh\n").expect("write shell");
+        fs::set_permissions(&executable, fs::Permissions::from_mode(0o755)).expect("chmod");
+        let not_executable = dir.join("not-executable");
+        fs::write(&not_executable, b"#!/bin/sh\n").expect("write file");
+        fs::set_permissions(&not_executable, fs::Permissions::from_mode(0o644)).expect("chmod");
+        let missing = dir.join("missing-shell");
+        let path_env = dir.to_string_lossy().to_string();
+
+        assert_eq!(
+            resolve_shell_program(&executable.to_string_lossy(), None),
+            Ok(executable.clone())
+        );
+        assert_eq!(
+            resolve_shell_program("custom-shell", Some(&path_env)),
+            Ok(executable.clone())
+        );
+        assert!(matches!(
+            resolve_shell_program(&not_executable.to_string_lossy(), None),
+            Err(ShellError::NotExecutable(_))
+        ));
+        assert!(matches!(
+            resolve_shell_program(&missing.to_string_lossy(), None),
+            Err(ShellError::NotFound(_))
+        ));
+        assert!(matches!(
+            resolve_shell_program("definitely-not-on-path", Some(&path_env)),
+            Err(ShellError::NotFound(_))
+        ));
+
+        let configured = TerminalConfig {
+            font_family: DEFAULT_TERMINAL_FONT_FAMILY.to_string(),
+            font_size: DEFAULT_TERMINAL_FONT_SIZE,
+            shell: Some(executable.to_string_lossy().into_owned()),
+            args: vec!["-l".to_string()],
+        };
+        let resolved = resolve_shell(&configured, Some("/bin/fallback"), None)
+            .expect("configured shell resolves")
+            .expect("configured shell is used");
+        assert_eq!(resolved.program, executable.to_string_lossy());
+        assert_eq!(resolved.args, vec!["-l".to_string()]);
+
+        let unset = TerminalConfig::default();
+        let fallback = resolve_shell(&unset, Some("/bin/fallback"), None)
+            .expect("env fallback has no validation")
+            .expect("env shell is used");
+        assert_eq!(fallback.program, "/bin/fallback");
+        assert!(fallback.args.is_empty());
+        assert_eq!(resolve_shell(&unset, None, None), Ok(None));
+
+        let bad = TerminalConfig {
+            shell: Some(missing.to_string_lossy().into_owned()),
+            ..TerminalConfig::default()
+        };
+        assert!(matches!(
+            resolve_shell(&bad, Some("/bin/fallback"), None),
+            Err(ShellError::NotFound(_))
+        ));
         let _ = fs::remove_dir_all(dir);
     }
 

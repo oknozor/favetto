@@ -657,6 +657,14 @@ pub enum TextTarget {
     SettingsEndpoint,
     /// The Settings bearer token.
     SettingsToken,
+    /// The Settings terminal font family.
+    SettingsTerminalFontFamily,
+    /// The Settings terminal font size.
+    SettingsTerminalFontSize,
+    /// The Settings terminal shell path.
+    SettingsTerminalShell,
+    /// The Settings terminal shell arguments.
+    SettingsTerminalShellArgs,
     /// One generated control in the Settings daemon config form.
     SettingsDaemonControl(usize),
     /// The Settings advanced/raw daemon `config.toml` editor.

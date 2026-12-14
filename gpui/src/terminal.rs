@@ -13,6 +13,7 @@ use std::sync::Arc;
 use alacritty_terminal::sync::FairMutex;
 use alacritty_terminal::term::TermMode;
 
+use crate::config::TerminalConfig;
 use crate::terminal_runtime::{TerminalRuntimeError, TerminalSession, TerminalSize, TerminalTerm};
 
 /// Default height of the bottom dock, matching the workspace token in the
@@ -138,11 +139,19 @@ impl TerminalTab {
         }
     }
 
-    fn spawn(id: TerminalId, cwd: PathBuf, size: TerminalSize) -> Result<Self, TerminalError> {
-        let session = TerminalSession::spawn(&cwd, size).map_err(|error| match error {
-            TerminalRuntimeError::CwdNotLocal(path) => TerminalError::CwdNotLocal(path),
-            error => TerminalError::Spawn(error.to_string()),
-        })?;
+    fn spawn(
+        id: TerminalId,
+        cwd: PathBuf,
+        size: TerminalSize,
+        config: &TerminalConfig,
+    ) -> Result<Self, TerminalError> {
+        let session =
+            TerminalSession::spawn_with_config(&cwd, size, config).map_err(
+                |error| match error {
+                    TerminalRuntimeError::CwdNotLocal(path) => TerminalError::CwdNotLocal(path),
+                    error => TerminalError::Spawn(error.to_string()),
+                },
+            )?;
         let shell_name = session.shell_name().to_string();
         Ok(Self {
             id,
@@ -408,10 +417,24 @@ impl TerminalPanel {
         self.tabs.iter().position(|tab| tab.id() == active)
     }
 
-    /// Open a tab in `checkout`. Nothing is spawned and no tab is added unless
-    /// the checkout is a local directory.
+    /// Open a tab in `checkout` with the default terminal settings. Nothing is
+    /// spawned and no tab is added unless the checkout is a local directory.
     pub fn open_tab(&mut self, checkout: Option<&Path>) -> Result<TerminalId, TerminalError> {
-        self.open_tab_with_size(checkout, TerminalSize::default())
+        self.open_tab_with_size_and_config(
+            checkout,
+            TerminalSize::default(),
+            &TerminalConfig::default(),
+        )
+    }
+
+    /// Open a tab in `checkout` with the current terminal settings (font and
+    /// shell). The shell selection is frozen at spawn time for this tab.
+    pub fn open_tab_with_config(
+        &mut self,
+        checkout: Option<&Path>,
+        config: &TerminalConfig,
+    ) -> Result<TerminalId, TerminalError> {
+        self.open_tab_with_size_and_config(checkout, TerminalSize::default(), config)
     }
 
     pub fn open_tab_with_size(
@@ -419,9 +442,18 @@ impl TerminalPanel {
         checkout: Option<&Path>,
         size: TerminalSize,
     ) -> Result<TerminalId, TerminalError> {
+        self.open_tab_with_size_and_config(checkout, size, &TerminalConfig::default())
+    }
+
+    pub fn open_tab_with_size_and_config(
+        &mut self,
+        checkout: Option<&Path>,
+        size: TerminalSize,
+        config: &TerminalConfig,
+    ) -> Result<TerminalId, TerminalError> {
         let cwd = resolve_cwd(checkout)?;
         let id = TerminalId(self.next_id);
-        let tab = TerminalTab::spawn(id, cwd, size)?;
+        let tab = TerminalTab::spawn(id, cwd, size, config)?;
         self.next_id = self.next_id.saturating_add(1);
         self.tabs.push(tab);
         self.active = Some(id);

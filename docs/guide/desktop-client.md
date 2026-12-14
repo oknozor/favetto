@@ -59,6 +59,17 @@ theme = "system"
 density = "comfortable"
 # Optional: "expanded" (default) or "collapsed".
 thinking = "expanded"
+
+[terminal]
+# Optional monospace family (default "monospace"); an unavailable face falls
+# back to the first installed monospace family.
+font_family = "monospace"
+# Optional size in px, 8–32 (default 13). Line height and PTY cell size follow.
+font_size = 13
+# Optional shell override, validated before spawn; unset uses $SHELL and then
+# the platform default.
+# shell = "/bin/zsh"
+# args = ["-l"]
 ```
 
 Endpoint input is normalized: trailing slashes, a pasted `/rpc` or `/events`
@@ -69,12 +80,18 @@ The Settings surface (**⌘,** / **Ctrl+,**) is split into five sub-sections —
 Connection, Daemon config, Agents, Appearance and About — with a section rail on
 wide windows and wrapping tabs on narrow ones. It edits the endpoint and token
 in place, can test the connection with `system.ping`, and switches theme,
-density and the default thinking presentation. Switching sections keeps the
-connection and daemon drafts, their dirty state and the last test result; the
-scroll area returns to the top and focus moves to the new section's first
-control. **Save** rewrites `gpui.toml` and reconnects. Reasoning rows in the
-conversation feed can also be folded per row; a row that is still streaming
-starts expanded, and `thinking` chooses the finished default.
+density and the default thinking presentation. Appearance also carries the
+**Terminal** rows for font family, font size, shell and shell arguments; they
+validate input (size 8–32 px, an executable shell path, quoted arguments) and
+warn when the selected font is missing or looks proportional. **Save terminal**
+(or `⌘↵` in Appearance) rewrites the `[terminal]` table in `gpui.toml`; font
+changes apply to the renderer on the next frame, and new/restarted terminal
+tabs use the saved shell while existing tabs keep their spawn-time shell.
+Switching sections keeps the connection and daemon drafts, their dirty state and
+the last test result; the scroll area returns to the top and focus moves to the
+new section's first control. **Save** rewrites `gpui.toml` and reconnects.
+Reasoning rows in the conversation feed can also be folded per row; a row that
+is still streaming starts expanded, and `thinking` chooses the finished default.
 
 Settings also edits the **daemon's global config** (`config.toml`) through
 `config.get`/`config.set` as a schema-backed form. Every documented section
@@ -273,6 +290,18 @@ on macOS). New tabs use `Ctrl+~` (or `Ctrl+³` on AZERTY); `Ctrl+PageDown`/`Ctrl
 switch tabs and `Ctrl+Shift+W` closes one. The terminal is local to the desktop process: it does
 not use the daemon RPC, it never logs input/output, and OSC 52 clipboard writes
 stay disabled.
+
+Terminal appearance and shell come from `[terminal]` in
+`~/.config/favetto/gpui.toml` (editable under Settings → Appearance → Terminal).
+The configured font family shapes rows and measures cell width, with a missing
+or generic `monospace` face falling back to an installed monospace family; the
+font size (8–32 px, default 13) derives line height, cell width and the PTY's
+pixel dimensions, so resizing stays in sync. An unset shell falls back to
+`$SHELL` and then the platform default; a configured shell path is checked for
+existence and executability before spawning and a bad path shows a clear spawn
+error with **Retry**/**Copy error** instead of silently falling back. Optional
+arguments are preserved per tab, and **Restart** on an exited tab uses the
+current shell setting.
 
 A finished run's detail header also offers **Delete run**, which permanently
 removes the run, its recorded attempts and its dependency edges after a
