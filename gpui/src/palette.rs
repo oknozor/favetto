@@ -22,6 +22,16 @@ pub enum CommandKind {
     Refresh,
     /// Open the searchable repository switcher.
     SwitchRepo,
+    /// Show or hide the bottom terminal panel.
+    ToggleTerminal,
+    /// Open a terminal tab rooted at the active repository.
+    TerminalNewTab,
+    /// Close the focused terminal tab.
+    TerminalCloseTab,
+    /// Switch to the next terminal tab.
+    TerminalNextTab,
+    /// Switch to the previous terminal tab.
+    TerminalPrevTab,
 }
 
 /// One row in the palette.
@@ -40,7 +50,7 @@ pub struct Command {
 }
 
 /// The palette's commands, in canonical (Serial Position) order.
-pub const COMMANDS: [Command; 9] = [
+pub const COMMANDS: [Command; 14] = [
     Command {
         id: "nav-inbox",
         label: "Go to Inbox",
@@ -82,6 +92,41 @@ pub const COMMANDS: [Command; 9] = [
         keywords: "settings preferences configuration connection token appearance agents",
         shortcut: None,
         kind: CommandKind::Navigate(Route::Settings),
+    },
+    Command {
+        id: "toggle-terminal",
+        label: "Toggle terminal panel",
+        keywords: "terminal shell console bottom dock pty local",
+        shortcut: Some("Ctrl+`"),
+        kind: CommandKind::ToggleTerminal,
+    },
+    Command {
+        id: "terminal-new-tab",
+        label: "New terminal tab",
+        keywords: "terminal shell console tab new directory repository",
+        shortcut: Some("Ctrl+~"),
+        kind: CommandKind::TerminalNewTab,
+    },
+    Command {
+        id: "terminal-close-tab",
+        label: "Close terminal tab",
+        keywords: "terminal shell console tab close terminate",
+        shortcut: Some("Ctrl+Shift+W"),
+        kind: CommandKind::TerminalCloseTab,
+    },
+    Command {
+        id: "terminal-next-tab",
+        label: "Next terminal tab",
+        keywords: "terminal shell console tab next cycle",
+        shortcut: Some("Ctrl+PageDown"),
+        kind: CommandKind::TerminalNextTab,
+    },
+    Command {
+        id: "terminal-prev-tab",
+        label: "Previous terminal tab",
+        keywords: "terminal shell console tab previous cycle",
+        shortcut: Some("Ctrl+PageUp"),
+        kind: CommandKind::TerminalPrevTab,
     },
     Command {
         id: "switch-repo",

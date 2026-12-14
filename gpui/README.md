@@ -62,6 +62,20 @@ closes the topmost overlay or steps back from a pushed detail. **Tab** and
 detail column (Inbox only) and status bar in visual order; **Enter** or
 **Space** activates the focused control.
 
+The **terminal panel** is a local interactive shell in the bottom dock. Press
+`Ctrl+backtick` to show or hide it; it spans the workspace beside the navigation
+rail, shrinks the route content, and resizes by dragging its top border. Hiding
+never kills a running shell, and a completed shell keeps its output with
+**Restart**/**Close**. Every new tab (`Ctrl+~`) starts in the active repository's
+main checkout on this machine; `repo: global`, a missing local path and a
+remote-only daemon checkout are explicit states with no fallback. Each tab has
+its own PTY, scrollback and status; `Ctrl+PageDown`/`Ctrl+PageUp` switch tabs and
+`Ctrl+Shift+W` closes one. While focused, the terminal owns shell input (`g i`,
+`r`, `?`, `Tab`, `Esc` and arrows do not trigger app actions), `Ctrl+K`/`Ctrl+P`
+reach the shell, `Ctrl+Shift+P` opens the palette, and `Ctrl+Shift+C`/`V` copy
+and paste. The terminal never uses the daemon RPC, logs input/output or enables
+OSC 52.
+
 On the merged Inbox surface, `↑`/`↓` move over the pinned Needs you queue and
 the full run history (Home/End and PageUp/PageDown jump), `Enter` opens the
 highlighted run, `c` cancels a live run and `r` retries a finished one (both
@@ -367,10 +381,6 @@ field blank keeps the shared token file.
   the confirmation dialog and the toast. Inbox derivations are memoized on a
   snapshot revision and shared with `Rc`; action errors use one `copy_text`
   clipboard path.
-- `src/repos.rs` — the pure repo model: `repos.list` registry, active-repo
-  label, Inbox vs Catalog scoping, and the searchable picker (global row,
-  active marker, `(missing)` repos, keyboard selection). Unit-tested without a
-  window.
 - `src/conversation.rs` — the task-neutral conversation model: feed cursor,
   plan/command snapshots, prompt draft and slash completion, permission and
   elicitation correlation; wrapped by `TaskDetail` and `StandaloneAgent`.
@@ -413,9 +423,22 @@ field blank keeps the shared token file.
   selection, recents and command execution kinds (unit-tested without a window).
 - `src/layout.rs` — the responsive breakpoint helper (the container-query
   equivalent for this GPUI version) and the detail/pane-width clamp helpers.
-- `src/resize.rs` — the shared drag-to-resize state behind the detail column
-  and Catalog preview dividers: pointer math, the drag marker and the zero-sized
-  drag preview.
+- `src/resize.rs` — the shared drag-to-resize state behind the detail column,
+  Catalog preview and terminal dividers: pointer math, the drag marker and the
+  zero-sized drag preview.
+- `src/workspace.rs` — the single owner of docked/drawer geometry and panel
+  sizing for the Files/terminal surfaces; `content_rect` is what views negotiate
+  inside instead of subtracting the rail themselves.
+- `src/repos.rs` — the pure repo model: `repos.list` registry, active-repo
+  label, Inbox vs Catalog scoping, the searchable picker and the shared
+  `active_repo_checkout()` resolver used by the terminal.
+- `src/terminal.rs` — the pure terminal panel model: monotonic tab ids, open
+  state, height, tab selection and the no-fallback cwd rule (`resolve_cwd`).
+- `src/terminal_runtime.rs` — one `alacritty_terminal` PTY/VTE session per tab:
+  shell/env setup, resize/input, title and exit events, and process-group
+  shutdown/reap.
+- `src/term_keys.rs` — the table-tested `Keystroke` → PTY byte encoder and
+  bracketed paste.
 - `src/motion.rs` — OS reduced-motion detection (GTK settings plus
   `FAVETTO_REDUCE_MOTION`/`GTK_ENABLE_ANIMATIONS`). Motion is limited to
   progress, live-follow and retry states; everything else changes state
