@@ -721,6 +721,9 @@ impl ConversationPanel {
                         div()
                             .px(px(theme.spacing.s2))
                             .pt(px(theme.spacing.s1))
+                            .pb(px(theme.spacing.s1))
+                            .border_b_1()
+                            .border_color(components::structural_rule_color(theme))
                             .child(components::section_label(theme, &group.to_uppercase()))
                             .into_any_element(),
                     );
@@ -815,6 +818,8 @@ impl ConversationPanel {
                         .px(px(theme.spacing.s2))
                         .pt(px(theme.spacing.s2))
                         .pb(px(theme.spacing.s1))
+                        .border_b_1()
+                        .border_color(components::structural_rule_color(theme))
                         .child(components::section_label(
                             theme,
                             &format!("SELECT {}", select.label.to_uppercase()),
@@ -830,9 +835,7 @@ impl ConversationPanel {
                 )
                 .children(rows)
                 .child(
-                    div()
-                        .border_t_1()
-                        .border_color(theme.colors.border)
+                    components::overlay_footer(theme)
                         .px(px(theme.spacing.s2))
                         .py(px(theme.spacing.s1))
                         .text_size(px(theme.font.xs))

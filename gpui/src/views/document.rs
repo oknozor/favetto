@@ -331,14 +331,8 @@ impl DocumentView {
     }
 
     fn truncated_footer(&self, theme: &Theme) -> Div {
-        div()
-            .flex()
-            .items_center()
+        components::panel_footer_band(theme)
             .gap(px(theme.spacing.s1))
-            .px(px(theme.spacing.s2))
-            .py(px(theme.spacing.s1))
-            .border_t_1()
-            .border_color(theme.colors.border)
             .bg(theme.colors.surface)
             .debug_selector(|| "document-truncated".to_string())
             .child(

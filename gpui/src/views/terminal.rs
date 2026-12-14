@@ -42,7 +42,6 @@ use crate::workspace::WorkspaceGeometry;
 const TERMINAL_FONT_SIZE: f32 = 13.0;
 const TERMINAL_LINE_HEIGHT: f32 = 18.0;
 const TERMINAL_PADDING: f32 = 6.0;
-const TERMINAL_TAB_STRIP_HEIGHT: f32 = 34.0;
 const TERMINAL_MIN_TAB_WIDTH: f32 = 120.0;
 
 /// Why the panel cannot show a live shell yet.
@@ -433,12 +432,6 @@ impl TerminalView {
                     .max_w(px(260.0))
                     .h_full()
                     .px(px(theme.spacing.s2))
-                    .border_b_2()
-                    .border_color(if is_active {
-                        Hsla::from(theme.colors.accent)
-                    } else {
-                        Hsla::transparent_black()
-                    })
                     .bg(tab_background(theme, is_active))
                     .text_color(if is_active {
                         Hsla::from(theme.terminal.foreground)
@@ -483,15 +476,11 @@ impl TerminalView {
             })
             .collect();
 
-        div()
+        components::panel_subheader_band(theme)
             .id("terminal-tab-strip")
             .debug_selector(|| "terminal-tab-strip".to_string())
-            .flex()
-            .items_center()
-            .h(px(TERMINAL_TAB_STRIP_HEIGHT))
-            .flex_shrink_0()
-            .border_b_1()
-            .border_color(theme.colors.border)
+            .px(px(0.0))
+            .gap(px(0.0))
             .bg(theme.terminal.tab_bar)
             .child(
                 div()
@@ -669,18 +658,11 @@ impl TerminalView {
         let id = tab.id();
         let cwd = tab.cwd().display().to_string();
         Some(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(theme.spacing.s2))
-                .px(px(theme.spacing.s2))
-                .h(px(30.0))
-                .flex_shrink_0()
-                .border_t_1()
-                .border_color(theme.colors.border)
+            components::panel_footer_band(theme)
                 .bg(theme.colors.surface)
                 .text_size(px(theme.font.xs))
                 .text_color(theme.colors.muted)
+                .debug_selector(|| "terminal-finished-footer".to_string())
                 .child(status)
                 .child(div().flex_1().min_w_0().truncate().child(cwd))
                 .child(components::with_focus(
@@ -906,6 +888,14 @@ impl Render for TerminalView {
                 },
             );
 
+        let focus_ring = focused.then(|| {
+            div()
+                .absolute()
+                .inset(px(1.0))
+                .border_1()
+                .border_color(theme.colors.accent)
+        });
+
         div()
             .id("terminal-panel")
             .debug_selector(|| "terminal-panel".to_string())
@@ -916,11 +906,7 @@ impl Render for TerminalView {
             .bg(theme.terminal.background)
             .text_color(theme.terminal.foreground)
             .border_t_1()
-            .border_color(if focused {
-                theme.colors.accent
-            } else {
-                theme.colors.border
-            })
+            .border_color(components::structural_rule_color(&theme))
             .key_context("Terminal")
             .track_focus(&self.focus)
             .on_mouse_down(
@@ -936,6 +922,7 @@ impl Render for TerminalView {
             .child(tab_strip)
             .child(body)
             .when_some(footer, |panel, footer| panel.child(footer))
+            .when_some(focus_ring, |panel, ring| panel.child(ring))
     }
 }
 

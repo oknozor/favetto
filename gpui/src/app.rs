@@ -53,8 +53,7 @@ use crate::tasks::TaskCommand;
 use crate::text_element::{TextEditState, TextElement, TextHost};
 use crate::text_input::{TextInput, TextTarget};
 use crate::theme::{
-    Theme, DETAIL_MIN_WIDTH, FILES_PANEL_MIN_WIDTH, RESIZE_HANDLE, SIDEBAR_WIDTH,
-    STATUS_BAR_HEIGHT, TOP_BAR_HEIGHT,
+    Theme, DETAIL_MIN_WIDTH, FILES_PANEL_MIN_WIDTH, RESIZE_HANDLE, SIDEBAR_WIDTH, STATUS_BAR_HEIGHT,
 };
 use crate::views::{
     AgentView, CatalogView, DetailView, DiffView, FilesView, InboxView, SchedulesView,
@@ -1209,16 +1208,7 @@ impl RootView {
             theme,
         );
 
-        div()
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap(px(theme.spacing.s3))
-            .h(px(TOP_BAR_HEIGHT))
-            .px(px(theme.spacing.s4))
-            .border_b_1()
-            .border_color(theme.colors.border)
-            .bg(theme.colors.bg)
+        components::top_bar(theme)
             .child(
                 div()
                     .flex()
@@ -1495,28 +1485,16 @@ impl RootView {
                 .child(div().font_family("monospace").truncate().child(endpoint))
         };
 
-        div()
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap(px(theme.spacing.s3))
-            .h(px(STATUS_BAR_HEIGHT))
-            .px(px(theme.spacing.s4))
-            .border_t_1()
-            .border_color(theme.colors.border)
-            .text_color(theme.colors.muted)
-            .text_size(px(theme.font.xs))
-            .child(left)
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(theme.spacing.s2))
-                    .child(cursor_label)
-                    .child(shortcuts)
-                    .child(reconnect)
-                    .child(terminal_toggle),
-            )
+        components::status_bar(theme).child(left).child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(theme.spacing.s2))
+                .child(cursor_label)
+                .child(shortcuts)
+                .child(reconnect)
+                .child(terminal_toggle),
+        )
     }
 
     /// Which buffer owns the keyboard/caret. Modals and the palette come first,
@@ -1729,14 +1707,17 @@ impl RootView {
             .flex()
             .items_center()
             .gap(px(theme.spacing.s2))
-            .h(px(48.0))
+            .flex_1()
+            .h(px(36.0))
             .px(px(theme.spacing.s3))
-            .border_2()
+            .rounded(px(theme.radii.r8))
+            .border_1()
             .border_color(if focused {
                 theme.colors.accent
             } else {
                 theme.colors.border
             })
+            .bg(theme.colors.bg)
             .track_focus(&self.palette_focus)
             .cursor_text()
             .on_click(cx.listener(|this, _event, window, _cx| {
@@ -1860,7 +1841,7 @@ impl RootView {
             .border_color(theme.colors.border)
             .bg(theme.colors.surface)
             .shadow_lg()
-            .child(input)
+            .child(components::overlay_search_header(theme).child(input))
             .child(
                 div()
                     .flex()
@@ -1870,14 +1851,7 @@ impl RootView {
                     .children(rows),
             )
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(theme.spacing.s3))
-                    .px(px(theme.spacing.s3))
-                    .py(px(theme.spacing.s2))
-                    .border_t_1()
-                    .border_color(theme.colors.border)
+                components::overlay_footer(theme)
                     .text_size(px(theme.font.xs))
                     .text_color(theme.colors.muted)
                     .child("↑↓")
@@ -2042,6 +2016,7 @@ impl RootView {
             .flex()
             .flex_col()
             .gap(px(theme.spacing.s3))
+            .p(px(theme.spacing.s4))
             .child(shortcut_group(
                 theme,
                 layout.columns,
@@ -2087,18 +2062,13 @@ impl RootView {
             .flex()
             .flex_col()
             .overflow_hidden()
-            .gap(px(theme.spacing.s3))
-            .p(px(theme.spacing.s4))
             .rounded(px(theme.radii.r12))
             .border_1()
             .border_color(theme.colors.border)
             .bg(theme.colors.surface)
             .shadow_lg()
             .child(
-                div()
-                    .flex_none()
-                    .flex()
-                    .items_center()
+                components::header_band(theme)
                     .justify_between()
                     .child(
                         div()
@@ -2188,19 +2158,15 @@ impl RootView {
             .w(px(440.0))
             .flex()
             .flex_col()
-            .gap(px(theme.spacing.s3))
-            .p(px(theme.spacing.s4))
+            .overflow_hidden()
             .rounded(px(theme.radii.r12))
             .border_1()
             .border_color(theme.colors.border)
             .bg(theme.colors.surface)
             .shadow_lg()
             .child(
-                div()
-                    .flex()
-                    .items_center()
+                components::header_band(theme)
                     .justify_between()
-                    .gap(px(theme.spacing.s2))
                     .child(
                         div()
                             .text_size(px(theme.font.lg))
@@ -2212,25 +2178,29 @@ impl RootView {
             )
             .child(
                 div()
-                    .text_size(px(theme.font.sm))
-                    .text_color(theme.colors.text)
-                    .child(confirm.body()),
-            )
-            .child(
-                div()
-                    .text_size(px(theme.font.xs))
-                    .text_color(theme.colors.muted)
+                    .flex()
+                    .flex_col()
+                    .gap(px(theme.spacing.s3))
+                    .p(px(theme.spacing.s4))
                     .child(
-                        "The row updates immediately; if the daemon rejects the call it is rolled back.",
+                        div()
+                            .text_size(px(theme.font.sm))
+                            .text_color(theme.colors.text)
+                            .child(confirm.body()),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(theme.font.xs))
+                            .text_color(theme.colors.muted)
+                            .child(
+                                "The row updates immediately; if the daemon rejects the call it is rolled back.",
+                            ),
                     ),
             )
             .child(
-                div()
-                    .flex()
-                    .items_center()
+                components::overlay_footer(theme)
                     .justify_end()
                     .gap(px(theme.spacing.s2))
-                    .pt(px(theme.spacing.s1))
                     .child(backend_hint(theme))
                     .child(back)
                     .child(accept),
@@ -2313,19 +2283,15 @@ impl RootView {
             .w(px(460.0))
             .flex()
             .flex_col()
-            .gap(px(theme.spacing.s3))
-            .p(px(theme.spacing.s4))
+            .overflow_hidden()
             .rounded(px(theme.radii.r12))
             .border_1()
             .border_color(theme.colors.border)
             .bg(theme.colors.surface)
             .shadow_lg()
             .child(
-                div()
-                    .flex()
-                    .items_center()
+                components::header_band(theme)
                     .justify_between()
-                    .gap(px(theme.spacing.s2))
                     .child(
                         div()
                             .text_size(px(theme.font.lg))
@@ -2337,25 +2303,29 @@ impl RootView {
             )
             .child(
                 div()
-                    .text_size(px(theme.font.sm))
-                    .text_color(theme.colors.text)
-                    .child(confirm.body()),
-            )
-            .child(
-                div()
-                    .text_size(px(theme.font.xs))
-                    .text_color(theme.colors.muted)
+                    .flex()
+                    .flex_col()
+                    .gap(px(theme.spacing.s3))
+                    .p(px(theme.spacing.s4))
                     .child(
-                        "Every non-terminal row updates immediately; if the daemon rejects the call it is rolled back.",
+                        div()
+                            .text_size(px(theme.font.sm))
+                            .text_color(theme.colors.text)
+                            .child(confirm.body()),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(theme.font.xs))
+                            .text_color(theme.colors.muted)
+                            .child(
+                                "Every non-terminal row updates immediately; if the daemon rejects the call it is rolled back.",
+                            ),
                     ),
             )
             .child(
-                div()
-                    .flex()
-                    .items_center()
+                components::overlay_footer(theme)
                     .justify_end()
                     .gap(px(theme.spacing.s2))
-                    .pt(px(theme.spacing.s1))
                     .child(backend_hint(theme))
                     .child(back)
                     .child(accept),
@@ -2465,19 +2435,15 @@ impl RootView {
             .w(px(460.0))
             .flex()
             .flex_col()
-            .gap(px(theme.spacing.s3))
-            .p(px(theme.spacing.s4))
+            .overflow_hidden()
             .rounded(px(theme.radii.r12))
             .border_1()
             .border_color(theme.colors.border)
             .bg(theme.colors.surface)
             .shadow_lg()
             .child(
-                div()
-                    .flex()
-                    .items_center()
+                components::header_band(theme)
                     .justify_between()
-                    .gap(px(theme.spacing.s2))
                     .child(
                         div()
                             .text_size(px(theme.font.lg))
@@ -2489,18 +2455,22 @@ impl RootView {
             )
             .child(
                 div()
-                    .text_size(px(theme.font.sm))
-                    .text_color(theme.colors.text)
-                    .child(confirm.body()),
-            )
-            .when_some(error, |panel, error| panel.child(error))
-            .child(
-                div()
                     .flex()
-                    .items_center()
+                    .flex_col()
+                    .gap(px(theme.spacing.s3))
+                    .p(px(theme.spacing.s4))
+                    .child(
+                        div()
+                            .text_size(px(theme.font.sm))
+                            .text_color(theme.colors.text)
+                            .child(confirm.body()),
+                    )
+                    .when_some(error, |body, error| body.child(error)),
+            )
+            .child(
+                components::overlay_footer(theme)
                     .justify_end()
                     .gap(px(theme.spacing.s2))
-                    .pt(px(theme.spacing.s1))
                     .child(backend_hint(theme))
                     .child(back)
                     .child(accept),
@@ -2542,14 +2512,17 @@ impl RootView {
             .flex()
             .items_center()
             .gap(px(theme.spacing.s2))
-            .h(px(48.0))
+            .flex_1()
+            .h(px(36.0))
             .px(px(theme.spacing.s3))
-            .border_2()
+            .rounded(px(theme.radii.r8))
+            .border_1()
             .border_color(if focused {
                 theme.colors.accent
             } else {
                 theme.colors.border
             })
+            .bg(theme.colors.bg)
             .track_focus(&self.quick_task_focus)
             .cursor_text()
             .on_click(cx.listener(|this, _event, window, _cx| {
@@ -2731,17 +2704,10 @@ impl RootView {
             .border_color(theme.colors.border)
             .bg(theme.colors.surface)
             .shadow_lg()
-            .child(input)
+            .child(components::overlay_search_header(theme).child(input))
             .child(list)
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(theme.spacing.s3))
-                    .px(px(theme.spacing.s3))
-                    .py(px(theme.spacing.s2))
-                    .border_t_1()
-                    .border_color(theme.colors.border)
+                components::overlay_footer(theme)
                     .text_size(px(theme.font.xs))
                     .text_color(theme.colors.muted)
                     .child("↑↓")
@@ -2793,14 +2759,17 @@ impl RootView {
             .flex()
             .items_center()
             .gap(px(theme.spacing.s2))
-            .h(px(48.0))
+            .flex_1()
+            .h(px(36.0))
             .px(px(theme.spacing.s3))
-            .border_2()
+            .rounded(px(theme.radii.r8))
+            .border_1()
             .border_color(if focused {
                 theme.colors.accent
             } else {
                 theme.colors.border
             })
+            .bg(theme.colors.bg)
             .track_focus(&self.repo_picker_focus)
             .cursor_text()
             .on_click(cx.listener(|this, _event, window, _cx| {
@@ -2934,7 +2903,7 @@ impl RootView {
             .border_color(theme.colors.border)
             .bg(theme.colors.surface)
             .shadow_lg()
-            .child(input)
+            .child(components::overlay_search_header(theme).child(input))
             .child(
                 div()
                     .flex()
@@ -2953,15 +2922,8 @@ impl RootView {
                 )
             })
             .child(
-                div()
-                    .flex()
-                    .items_center()
+                components::overlay_footer(theme)
                     .justify_between()
-                    .gap(px(theme.spacing.s3))
-                    .px(px(theme.spacing.s3))
-                    .py(px(theme.spacing.s2))
-                    .border_t_1()
-                    .border_color(theme.colors.border)
                     .text_size(px(theme.font.xs))
                     .text_color(theme.colors.muted)
                     .child(footer_hint)

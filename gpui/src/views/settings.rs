@@ -67,15 +67,9 @@ impl SettingsView {
     }
 
     fn header(&self, theme: &Theme) -> Div {
-        div()
-            .flex()
-            .items_center()
+        components::header_band(theme)
             .justify_between()
-            .gap(px(theme.spacing.s3))
-            .px(px(theme.spacing.s4))
-            .py(px(theme.spacing.s3))
-            .border_b_1()
-            .border_color(theme.colors.border)
+            .debug_selector(|| "settings-header".to_string())
             .child(
                 div()
                     .flex()
@@ -275,11 +269,12 @@ impl SettingsView {
                 .flex_row()
                 .flex_wrap()
                 .items_center()
+                .min_h(px(crate::theme::PANEL_SUBHEADER_HEIGHT))
                 .gap(px(theme.spacing.s2))
                 .px(px(theme.spacing.s4))
-                .py(px(theme.spacing.s2))
+                .py(px(theme.spacing.s1))
                 .border_b_1()
-                .border_color(theme.colors.border)
+                .border_color(components::structural_rule_color(theme))
                 .child(components::section_label(theme, "SECTIONS"));
         } else {
             nav = nav

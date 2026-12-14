@@ -81,15 +81,9 @@ impl InboxView {
     }
 
     fn header(&self, theme: &Theme) -> Div {
-        div()
-            .flex()
-            .items_center()
+        components::header_band(theme)
             .justify_between()
-            .gap(px(theme.spacing.s3))
-            .px(px(theme.spacing.s4))
-            .py(px(theme.spacing.s3))
-            .border_b_1()
-            .border_color(theme.colors.border)
+            .debug_selector(|| "inbox-header".to_string())
             .child(
                 div()
                     .flex()
@@ -337,14 +331,8 @@ impl InboxView {
     }
 
     fn controls(&self, theme: &Theme, controls: Controls<'_>, cx: &mut Context<Self>) -> Div {
-        div()
-            .flex()
-            .items_center()
-            .gap(px(theme.spacing.s3))
-            .px(px(theme.spacing.s4))
-            .py(px(theme.spacing.s2))
-            .border_b_1()
-            .border_color(theme.colors.border)
+        components::subheader_band(theme)
+            .debug_selector(|| "inbox-controls".to_string())
             .child(self.search_field(theme, controls.query, controls.active, cx))
             .child(self.needs_lens_control(theme, controls.needs_count, controls.lens, cx))
             .child(div().flex_shrink_0().child(components::keycap(theme, "[")))
@@ -1092,12 +1080,7 @@ impl Render for InboxView {
 
 /// The heading above the history list, with the count and ordering promise.
 fn history_header(theme: &Theme, shown: usize, total: usize) -> Div {
-    div()
-        .flex()
-        .items_center()
-        .gap(px(theme.spacing.s2))
-        .px(px(theme.spacing.s4))
-        .py(px(theme.spacing.s2))
+    components::section_header_band(theme)
         .child(components::section_label(theme, "RUN HISTORY"))
         .child(hint(
             theme,

@@ -132,15 +132,9 @@ impl CatalogView {
             theme,
         );
 
-        div()
-            .flex()
-            .items_center()
+        components::header_band(theme)
             .justify_between()
-            .gap(px(theme.spacing.s3))
-            .px(px(theme.spacing.s4))
-            .py(px(theme.spacing.s3))
-            .border_b_1()
-            .border_color(theme.colors.border)
+            .debug_selector(|| "catalog-header".to_string())
             .child(
                 div()
                     .flex()
@@ -266,14 +260,8 @@ impl CatalogView {
         total: usize,
         cx: &mut Context<Self>,
     ) -> Div {
-        div()
-            .flex()
-            .items_center()
-            .gap(px(theme.spacing.s3))
-            .px(px(theme.spacing.s4))
-            .py(px(theme.spacing.s2))
-            .border_b_1()
-            .border_color(theme.colors.border)
+        components::subheader_band(theme)
+            .debug_selector(|| "catalog-controls".to_string())
             .child(self.search_field(theme, query, active, cx))
             .child(hint(
                 theme,
@@ -859,14 +847,8 @@ impl CatalogView {
         preview: Option<&CatalogPreview>,
         cx: &mut Context<Self>,
     ) -> Div {
-        let header = div()
-            .flex()
-            .items_center()
+        let header = components::panel_subheader_band(theme)
             .gap(px(theme.spacing.s2))
-            .px(px(theme.spacing.s3))
-            .py(px(theme.spacing.s2))
-            .border_b_1()
-            .border_color(theme.colors.border)
             .child(components::section_label(theme, "SOURCE"))
             .child(div().flex_1())
             .when_some(
@@ -1071,15 +1053,8 @@ impl CatalogView {
                     .when_some(scrollbar, |pane, bar| pane.child(bar)),
             )
             .child(
-                div()
-                    .flex()
-                    .items_center()
+                components::panel_footer_band(theme)
                     .justify_between()
-                    .gap(px(theme.spacing.s2))
-                    .px(px(theme.spacing.s3))
-                    .py(px(theme.spacing.s2))
-                    .border_t_1()
-                    .border_color(theme.colors.border)
                     .child(hint(theme, "Rendered · Copy keeps raw source"))
                     .when_some(start, |footer, start| footer.child(start)),
             )
@@ -1542,13 +1517,7 @@ impl CatalogView {
             .bg(theme.colors.surface)
             .shadow_lg()
             .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(theme.spacing.s1))
-                    .p(px(theme.spacing.s4))
-                    .border_b_1()
-                    .border_color(theme.colors.border)
+                components::overlay_header(theme)
                     .child(
                         div()
                             .text_size(px(theme.font.lg))
@@ -1573,14 +1542,8 @@ impl CatalogView {
                     .when_some(server_error, |body, error| body.child(error)),
             )
             .child(
-                div()
-                    .flex()
-                    .items_center()
+                components::overlay_footer(theme)
                     .justify_between()
-                    .gap(px(theme.spacing.s3))
-                    .p(px(theme.spacing.s3))
-                    .border_t_1()
-                    .border_color(theme.colors.border)
                     .child(
                         div()
                             .flex()
@@ -1824,13 +1787,7 @@ impl CatalogView {
             .bg(theme.colors.surface)
             .shadow_lg()
             .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(theme.spacing.s1))
-                    .p(px(theme.spacing.s4))
-                    .border_b_1()
-                    .border_color(theme.colors.border)
+                components::overlay_header(theme)
                     .child(
                         div()
                             .text_size(px(theme.font.lg))
@@ -1860,14 +1817,8 @@ impl CatalogView {
                     .when_some(server_error, |body, error| body.child(error)),
             )
             .child(
-                div()
-                    .flex()
-                    .items_center()
+                components::overlay_footer(theme)
                     .justify_between()
-                    .gap(px(theme.spacing.s3))
-                    .p(px(theme.spacing.s3))
-                    .border_t_1()
-                    .border_color(theme.colors.border)
                     .child(
                         div()
                             .flex()

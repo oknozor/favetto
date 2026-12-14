@@ -218,21 +218,17 @@ impl DetailView {
             )
         });
 
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(theme.spacing.s2))
-            .px(px(theme.spacing.s3))
-            .py(px(theme.spacing.s3))
-            .border_b_1()
-            .border_color(theme.colors.border)
+        let header_band = components::panel_header_band(theme)
+            .justify_between()
             .bg(theme.colors.surface)
+            .debug_selector(|| "detail-header".to_string())
             .child(
                 div()
                     .flex()
                     .items_center()
                     .gap(px(theme.spacing.s2))
                     .min_w_0()
+                    .flex_1()
                     .child(
                         div()
                             .flex()
@@ -267,7 +263,15 @@ impl DetailView {
                             .child(name.to_string()),
                     )
                     .when(narrow, |row| row.child(self.back_button(theme, cx))),
-            )
+            );
+
+        let details = div()
+            .flex()
+            .flex_col()
+            .gap(px(theme.spacing.s1))
+            .px(px(theme.spacing.s3))
+            .py(px(theme.spacing.s1))
+            .bg(theme.colors.surface)
             .child(
                 div()
                     .flex()
@@ -303,11 +307,18 @@ impl DetailView {
                                 .flex_shrink_0()
                                 .w(px(1.0))
                                 .h(px(18.0))
-                                .bg(theme.colors.border),
+                                .bg(components::structural_rule_color(theme)),
                         )
                         .child(delete)
                     }),
-            )
+            );
+
+        div()
+            .flex()
+            .flex_col()
+            .bg(theme.colors.surface)
+            .child(header_band)
+            .child(details)
     }
 
     fn back_button(&self, theme: &Theme, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -424,15 +435,10 @@ impl DetailView {
     }
 
     fn tabs(&self, theme: &Theme, tab: DetailTab, cx: &mut Context<Self>) -> Div {
-        let mut bar = div()
-            .flex()
-            .items_center()
+        let mut bar = components::panel_header_band(theme)
             .gap(px(theme.spacing.s1))
-            .px(px(theme.spacing.s3))
-            .h(px(38.0))
-            .border_b_1()
-            .border_color(theme.colors.border)
-            .bg(theme.colors.surface);
+            .bg(theme.colors.surface)
+            .debug_selector(|| "detail-tabs".to_string());
 
         for (index, candidate) in DetailTab::ALL.iter().enumerate() {
             let selected = *candidate == tab;
@@ -711,15 +717,10 @@ impl DetailView {
 
     /// The title strip shown before a run is selected.
     fn plain_route_header(&self, theme: &Theme, narrow: bool, cx: &mut Context<Self>) -> Div {
-        div()
-            .flex()
-            .items_center()
+        components::panel_header_band(theme)
             .justify_between()
-            .gap(px(theme.spacing.s2))
-            .h(px(44.0))
-            .px(px(theme.spacing.s3))
-            .border_b_1()
-            .border_color(theme.colors.border)
+            .bg(theme.colors.surface)
+            .debug_selector(|| "detail-header".to_string())
             .child(components::section_label(theme, "DETAIL"))
             .when(narrow, |header| header.child(self.back_button(theme, cx)))
     }

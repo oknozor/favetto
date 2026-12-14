@@ -169,6 +169,18 @@ divides by it); the helper early-returns instead.
   do not jitter, both call `motion::prefers_reduced_motion()`, and both take a
   stable per-task/tool element id so a re-render keeps the phase while
   virtualized rows never inherit another row's animation.
+- **Separators and header bands**: one convention lives in
+  `theme.rs` + `components.rs`. Structural horizontal rules are 1 px
+  full-bleed `theme.colors.border`; primary headers (route headers, docked
+  panel headers, detail headers/tabs) use the shared 56 px `header_band` /
+  `panel_header_band` height, secondary control/filter rows use the 44 px
+  `subheader_band` / `panel_subheader_band` height, and footers use the shared
+  `overlay_footer` / `panel_footer_band` padding rhythm. Side-by-side columns
+  therefore meet at the same rule baseline in comfortable and compact density.
+  Overlay pickers put the 1 px divider on `overlay_search_header`, never on the
+  input's own focus border; a focused input draws its accent ring inset.
+  Markdown rules and table/code borders use the secondary `content_rule`
+  token (`CONTENT_RULE_OPACITY`) rather than hard-coded opacity.
 - **Density**: comfortable by default (32 px rows), compact at < 900 px height.
 
 ---
