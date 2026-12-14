@@ -12,9 +12,12 @@ use gpui::{
 
 use crate::agent_auth;
 use crate::components;
+use crate::config;
 use crate::daemon_config::DaemonConfigStatus;
 use crate::layout::{container_query, LayoutMode};
-use crate::settings::{latency_label, ConnectionTest, SettingsFocus, SettingsSection, DOCS_URL};
+use crate::settings::{
+    latency_label, ConnectionTest, SettingsFocus, SettingsSection, TerminalField, DOCS_URL,
+};
 use crate::state::{ClientState, ConnectionState, SnapshotStatus};
 use crate::text_element::state_text_element;
 use crate::text_input::TextTarget;
@@ -27,6 +30,7 @@ struct TextFieldSpec<'a> {
     placeholder: &'a str,
     focused: bool,
     focus: SettingsFocus,
+    target: TextTarget,
 }
 
 /// The Settings surface.
@@ -44,6 +48,7 @@ pub struct SettingsView {
     daemon_save_focus: FocusHandle,
     daemon_reload_focus: FocusHandle,
     daemon_reset_focus: FocusHandle,
+    terminal_save_focus: FocusHandle,
 }
 
 impl SettingsView {
@@ -63,6 +68,7 @@ impl SettingsView {
             daemon_save_focus: cx.focus_handle().tab_index(27).tab_stop(true),
             daemon_reload_focus: cx.focus_handle().tab_index(28).tab_stop(true),
             daemon_reset_focus: cx.focus_handle().tab_index(29).tab_stop(true),
+            terminal_save_focus: cx.focus_handle().tab_index(30).tab_stop(true),
         }
     }
 
@@ -81,7 +87,9 @@ impl SettingsView {
                             .text_size(px(theme.font.lg))
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .text_color(theme.colors.text)
-                            .child("Connection, daemon config, agents, appearance and about"),
+                            .child(
+                                "Connection, daemon config, agents, appearance, terminal and about",
+                            ),
                     ),
             )
             .child(
@@ -310,12 +318,8 @@ impl SettingsView {
             placeholder,
             focused,
             focus,
+            target,
         } = field;
-        let target = match focus {
-            SettingsFocus::Endpoint => TextTarget::SettingsEndpoint,
-            SettingsFocus::Token => TextTarget::SettingsToken,
-            _ => TextTarget::SettingsEndpoint,
-        };
         div()
             .id(id)
             .flex()
@@ -401,6 +405,7 @@ impl SettingsView {
                 placeholder: "127.0.0.1:7878",
                 focused: endpoint_focused,
                 focus: SettingsFocus::Endpoint,
+                target: TextTarget::SettingsEndpoint,
             },
             cx,
         );
@@ -412,6 +417,7 @@ impl SettingsView {
                 placeholder: "Using the token file",
                 focused: token_focused,
                 focus: SettingsFocus::Token,
+                target: TextTarget::SettingsToken,
             },
             cx,
         );
@@ -2051,19 +2057,151 @@ impl SettingsView {
             .child(div().flex().flex_col().children(rows))
     }
 
-    fn appearance_card(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
-        let (theme_choice, density, thinking, focus) = {
+    fn appearance_card(&self, theme: &Theme, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let (
+            theme_choice,
+            density,
+            thinking,
+            terminal_family,
+            terminal_shell,
+            terminal_shell_args,
+            terminal_error,
+            focus,
+        ) = {
             let state = self.state.read(cx);
+            let settings = state.settings();
             (
                 state.theme_choice(),
                 state.density(),
                 state.thinking(),
-                state.settings().focus(),
+                settings
+                    .terminal_text_input(TerminalField::FontFamily)
+                    .value()
+                    .to_string(),
+                settings
+                    .terminal_text_input(TerminalField::Shell)
+                    .value()
+                    .to_string(),
+                settings
+                    .terminal_text_input(TerminalField::Args)
+                    .value()
+                    .to_string(),
+                settings.terminal_error().map(str::to_string),
+                settings.focus(),
             )
         };
         let theme_focus = focus == Some(SettingsFocus::Theme);
         let density_focus = focus == Some(SettingsFocus::Density);
         let thinking_focus = focus == Some(SettingsFocus::Thinking);
+
+        let available_fonts = window.text_system().all_font_names();
+        let requested_family = terminal_family.trim();
+        let resolved_family =
+            config::resolve_terminal_font_family(requested_family, &available_fonts);
+        let mut terminal_warnings = Vec::new();
+        if !available_fonts.is_empty()
+            && !requested_family.is_empty()
+            && !requested_family.eq_ignore_ascii_case("monospace")
+            && !config::terminal_font_family_installed(requested_family, &available_fonts)
+        {
+            terminal_warnings.push(format!(
+                "⚠ {requested_family:?} is not installed; the terminal uses {resolved_family}."
+            ));
+        }
+        if terminal_font_monospaced(window, &resolved_family, &available_fonts) == Some(false) {
+            terminal_warnings.push(format!(
+                "⚠ {resolved_family:?} does not look monospaced; terminal columns may misalign."
+            ));
+        }
+        if !terminal_shell.trim().is_empty() {
+            let path_env = std::env::var("PATH").ok();
+            if let Err(error) =
+                config::resolve_shell_program(terminal_shell.trim(), path_env.as_deref())
+            {
+                terminal_warnings.push(format!("⚠ {error}."));
+            }
+        } else if !terminal_shell_args.trim().is_empty() {
+            terminal_warnings
+                .push("⚠ Shell arguments only apply when a shell path is configured.".to_string());
+        }
+
+        let terminal_fields = [
+            self.text_field(
+                theme,
+                TextFieldSpec {
+                    id: "settings-terminal-font-family",
+                    label: "Font family",
+                    placeholder: "monospace",
+                    focused: focus == Some(SettingsFocus::TerminalFontFamily),
+                    focus: SettingsFocus::TerminalFontFamily,
+                    target: TextTarget::SettingsTerminalFontFamily,
+                },
+                cx,
+            ),
+            self.text_field(
+                theme,
+                TextFieldSpec {
+                    id: "settings-terminal-font-size",
+                    label: "Font size (px)",
+                    placeholder: "13",
+                    focused: focus == Some(SettingsFocus::TerminalFontSize),
+                    focus: SettingsFocus::TerminalFontSize,
+                    target: TextTarget::SettingsTerminalFontSize,
+                },
+                cx,
+            ),
+            self.text_field(
+                theme,
+                TextFieldSpec {
+                    id: "settings-terminal-shell",
+                    label: "Shell",
+                    placeholder: "Use $SHELL / system default",
+                    focused: focus == Some(SettingsFocus::TerminalShell),
+                    focus: SettingsFocus::TerminalShell,
+                    target: TextTarget::SettingsTerminalShell,
+                },
+                cx,
+            ),
+            self.text_field(
+                theme,
+                TextFieldSpec {
+                    id: "settings-terminal-shell-args",
+                    label: "Arguments",
+                    placeholder: "-l --login",
+                    focused: focus == Some(SettingsFocus::TerminalShellArgs),
+                    focus: SettingsFocus::TerminalShellArgs,
+                    target: TextTarget::SettingsTerminalShellArgs,
+                },
+                cx,
+            ),
+        ];
+
+        let save_terminal = components::with_focus(
+            div()
+                .id("settings-terminal-save")
+                .h(px(36.0))
+                .px(px(theme.spacing.s3))
+                .flex()
+                .items_center()
+                .gap(px(theme.spacing.s2))
+                .rounded(px(theme.radii.r4))
+                .bg(Hsla::from(theme.colors.accent).opacity(0.20))
+                .text_size(px(theme.font.sm))
+                .font_weight(gpui::FontWeight::MEDIUM)
+                .text_color(theme.colors.accent)
+                .cursor_pointer()
+                .track_focus(&self.terminal_save_focus)
+                .child("Save terminal")
+                .child(components::keycap(theme, "⌘↵"))
+                .on_click(cx.listener(|this, _event, _window, cx| {
+                    this.state.update(cx, |state, cx| {
+                        state.focus_settings(Some(SettingsFocus::TerminalSave));
+                        state.save_terminal_settings(cx);
+                        cx.notify();
+                    });
+                })),
+            theme,
+        );
 
         let theme_chips = div()
             .flex()
@@ -2281,6 +2419,53 @@ impl SettingsView {
                         "Thinking rows start expanded while streaming; this sets their finished default. Changes apply immediately."
                     }),
             )
+            .child(
+                div()
+                    .pt(px(theme.spacing.s2))
+                    .border_t_1()
+                    .border_color(theme.colors.border),
+            )
+            .child(components::section_label(theme, "TERMINAL"))
+            .child(hint(
+                theme,
+                "Font changes apply to the renderer at save; new and restarted tabs use the shell. \
+                 Shell arguments use quotes for spaces. Unset shell falls back to $SHELL or the system default.",
+            ))
+            .children(terminal_fields)
+            .when(!terminal_warnings.is_empty(), |card| {
+                card.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(theme.spacing.s1))
+                        .children(terminal_warnings.iter().map(|warning| {
+                            div()
+                                .text_size(px(theme.font.xs))
+                                .text_color(theme.colors.warning)
+                                .child(warning.clone())
+                        })),
+                )
+            })
+            .when_some(terminal_error, |card, error| {
+                card.child(
+                    div()
+                        .flex()
+                        .items_start()
+                        .gap(px(theme.spacing.s1))
+                        .text_size(px(theme.font.xs))
+                        .text_color(theme.colors.danger)
+                        .child("⚠")
+                        .child(error),
+                )
+            })
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(theme.spacing.s2))
+                    .justify_end()
+                    .child(save_terminal),
+            )
     }
 
     fn about_card(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
@@ -2389,7 +2574,7 @@ impl Render for SettingsView {
             SettingsSection::Connection => self.connection_card(theme, cx),
             SettingsSection::Daemon => self.daemon_config_card(theme, cx),
             SettingsSection::Agents => self.agents_card(theme, cx),
-            SettingsSection::Appearance => self.appearance_card(theme, cx),
+            SettingsSection::Appearance => self.appearance_card(theme, window, cx),
             SettingsSection::About => self.about_card(theme, cx),
         };
 
@@ -2423,6 +2608,30 @@ impl Render for SettingsView {
             .child(self.header(theme))
             .child(panel)
     }
+}
+
+/// Detect a proportional face by comparing glyph advances. Returns `None`
+/// when no usable text system/font is available (headless tests).
+fn terminal_font_monospaced(window: &Window, family: &str, available: &[String]) -> Option<bool> {
+    if available.is_empty() || !config::terminal_font_family_installed(family, available) {
+        return None;
+    }
+    let style = gpui::TextStyle {
+        font_family: family.to_string().into(),
+        ..gpui::TextStyle::default()
+    };
+    let font_id = window.text_system().resolve_font(&style.font());
+    let sample = ['i', 'W', '0', 'm', ' ', '.'];
+    let mut widths = sample.into_iter().filter_map(|character| {
+        window
+            .text_system()
+            .advance(font_id, px(13.0), character)
+            .ok()
+            .map(|size| f32::from(size.width))
+    });
+    let first = widths.next()?;
+    let tolerance = 0.05_f32.max(first * 0.02);
+    Some(widths.all(|width| (width - first).abs() <= tolerance))
 }
 
 fn element_id(value: String) -> gpui::ElementId {

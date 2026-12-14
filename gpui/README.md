@@ -128,6 +128,14 @@ tab bar. While focused, the terminal owns shell input (`g i`, `r`, `?`, `Tab`,
 `Esc` and arrows do not trigger app actions), `Ctrl+K`/`Ctrl+P` reach the shell,
 `Ctrl+Shift+P` opens the palette, and `Ctrl+Shift+C`/`V` copy and paste. The
 terminal never uses the daemon RPC, logs input/output or enables OSC 52.
+Terminal font family, font size (8–32 px, default 13) and an optional shell +
+arguments come from `[terminal]` in `gpui.toml`; the resolved family shapes rows
+and measures cell width, the size derives line height and PTY cell pixels, and
+an unavailable/proportional face is warned about in Settings. A missing `shell`
+falls back to `$SHELL`/the platform default, while a configured path is
+validated for existence/executability before spawn and a bad path shows a clear
+spawn error. New and restarted tabs use the current shell; existing tabs keep
+their spawn-time shell.
 
 On the merged Inbox surface, `↑`/`↓` move over the pinned Needs you queue and
 the full run history (Home/End and PageUp/PageDown jump), `Enter` opens the
@@ -398,7 +406,10 @@ validates the draft and the startup preflight before an atomic, revision-checked
 write; daemon errors are attached to the field they name when possible, and a
 successful save reports which sections need a daemon restart (`[tui]` is
 client-side). **Appearance** switches System/Dark/Light and Comfortable/Compact
-live and persists both. **Thinking** chooses whether finished reasoning rows are
+live and persists both, and its **Terminal** rows edit font family, font size,
+shell and shell arguments with validation and fallback warnings; **Save
+terminal** (`⌘↵` in Appearance) writes the `[terminal]` table and applies it to
+the renderer, while new/restarted tabs pick up the saved shell. **Thinking** chooses whether finished reasoning rows are
 Expanded or Collapsed; a row that is still streaming always starts expanded and
 can be folded per row in the feed. **About** shows the client version, daemon cwd, endpoint,
 both config paths and a docs link, and states that no telemetry is collected.
@@ -420,6 +431,16 @@ theme = "system"
 density = "comfortable"
 # Optional: "expanded" (default) or "collapsed".
 thinking = "expanded"
+
+[terminal]
+# Optional monospace family (default "monospace"); unavailable faces fall back
+# to an installed monospace family.
+font_family = "monospace"
+# Optional size in px, 8–32 (default 13); line height and PTY cell size follow.
+font_size = 13
+# Optional shell override (validated before spawn); unset uses $SHELL/platform.
+# shell = "/bin/zsh"
+# args = ["-l"]
 ```
 
 Without a file the client uses `http://127.0.0.1:7878` and the token at
@@ -519,8 +540,9 @@ field blank keeps the shared token file.
   state, height, tab selection, the concise tab-title rule and the no-fallback
   cwd rule (`resolve_cwd`).
 - `src/terminal_runtime.rs` — one `alacritty_terminal` PTY/VTE session per tab:
-  shell/env setup, resize/input, live cwd/foreground-command tracking, exit
-  events, and process-group shutdown/reap.
+  shell/env setup (validated `[terminal]` shell/args, then `$SHELL`),
+  resize/input with font-derived cell dimensions, live cwd/foreground-command
+  tracking, exit events, and process-group shutdown/reap.
 - `src/term_keys.rs` — the table-tested `Keystroke` → PTY byte encoder and
   bracketed paste.
 - `src/motion.rs` — OS reduced-motion detection (GTK settings plus
@@ -792,13 +814,16 @@ Deviations from the plan are recorded in this file as the chain progresses
   documented 4/8/12/16/24 scale; Compact uses 3/6/9/12/18 everywhere the theme
   tokens are read. Fixed row/control heights stay as designed so targets never
   drop below the accessibility minimum (docs §2, Fitts's Law).
-- **Theme, density and thinking live in `gpui.toml`.** The file now carries
-  optional `theme`, `density` and `thinking` keys beside `endpoint`/`token`.
-  `System` follows the OS; Dark and Light override it. Changing any of them
-  applies on the next render and writes the whole settings file, so an
-  appearance edit never drops the connection override (and a token sourced from
-  the shared file is never copied into it). `thinking` only sets the finished
-  default: a streaming reasoning row stays expanded until it completes.
+- **Theme, density, thinking and terminal preferences live in `gpui.toml`.**
+  The file carries optional `theme`, `density` and `thinking` keys beside
+  `endpoint`/`token`, plus a `[terminal]` table with `font_family`, `font_size`,
+  optional `shell` and `args` (also accepted as `shell_args`). `System` follows
+  the OS; Dark and Light override it. Changing an appearance or terminal setting
+  writes the whole settings file, so an edit never drops the connection override
+  (and a token sourced from the shared file is never copied into it). `thinking`
+  only sets the finished default: a streaming reasoning row stays expanded
+  until it completes. Invalid stored terminal values warn and fall back to the
+  defaults on load; the terminal renderer stays usable.
 - **The daemon version is not reported.** `system.ping` carries `pong` and
   `cwd` only; there is no `system.version`/info method in the wire API. The
   About card therefore shows the client version, the daemon cwd and endpoint,

@@ -27,6 +27,7 @@ use gpui::{
 };
 
 use crate::components;
+use crate::config;
 use crate::repos::RepoCheckout;
 use crate::resize::{ResizeDrag, ResizePreview, ResizeStart};
 use crate::state::ClientState;
@@ -38,9 +39,6 @@ use crate::terminal_runtime::TerminalSize;
 use crate::theme::{Theme, RESIZE_HANDLE, WORKING_AREA_MIN_HEIGHT};
 use crate::workspace::WorkspaceGeometry;
 
-/// The terminal's monospace size and fixed row height.
-const TERMINAL_FONT_SIZE: f32 = 13.0;
-const TERMINAL_LINE_HEIGHT: f32 = 18.0;
 const TERMINAL_PADDING: f32 = 6.0;
 const TERMINAL_MIN_TAB_WIDTH: f32 = 120.0;
 
@@ -69,6 +67,45 @@ struct TerminalBounds {
 #[derive(Default)]
 struct TerminalCache {
     bounds: Option<TerminalBounds>,
+    /// `(configured family, resolved family)` so the font database is only
+    /// queried when the preference changes.
+    resolved_font: Option<(String, String)>,
+}
+
+/// The resolved font metrics for one render.
+#[derive(Clone)]
+struct TerminalFont {
+    family: SharedString,
+    size: f32,
+    line_height: f32,
+}
+
+impl TerminalFont {
+    fn new(
+        cache: &Rc<RefCell<TerminalCache>>,
+        configured: &str,
+        size: f32,
+        window: &mut Window,
+    ) -> Self {
+        let configured = configured.trim().to_string();
+        let family = {
+            let cached = cache.borrow().resolved_font.clone();
+            match cached {
+                Some((requested, resolved)) if requested == configured => resolved,
+                _ => {
+                    let available = window.text_system().all_font_names();
+                    let resolved = config::resolve_terminal_font_family(&configured, &available);
+                    cache.borrow_mut().resolved_font = Some((configured, resolved.clone()));
+                    resolved
+                }
+            }
+        };
+        Self {
+            family: family.into(),
+            size,
+            line_height: config::terminal_line_height(size),
+        }
+    }
 }
 
 /// One visible shaped row.
@@ -82,6 +119,7 @@ struct FrameRow {
 
 struct TerminalFrame {
     rows: Vec<FrameRow>,
+    line_height: f32,
 }
 
 /// The terminal panel entity owned by the shell.
@@ -152,30 +190,34 @@ impl TerminalView {
 
     /// Show the dock with a shell in `checkout`, or hide it without killing
     /// existing tabs. Returns whether the panel is now open.
-    pub fn toggle(&mut self, checkout: Option<RepoCheckout>) -> bool {
+    pub fn toggle(&mut self, checkout: Option<RepoCheckout>, cx: &mut Context<Self>) -> bool {
         if self.panel.is_open() {
             self.panel.hide();
             return false;
         }
         self.panel.show();
         if self.panel.tabs().is_empty() {
-            self.spawn_tab(checkout);
+            self.spawn_tab(checkout, cx);
         }
         true
     }
 
     /// Open a new tab rooted at the active repository's main checkout.
-    pub fn new_tab(&mut self, checkout: Option<RepoCheckout>) {
+    pub fn new_tab(&mut self, checkout: Option<RepoCheckout>, cx: &mut Context<Self>) {
         self.panel.show();
-        self.spawn_tab(checkout);
+        self.spawn_tab(checkout, cx);
     }
 
-    fn spawn_tab(&mut self, checkout: Option<RepoCheckout>) {
+    fn spawn_tab(&mut self, checkout: Option<RepoCheckout>, cx: &mut Context<Self>) {
         let Some(checkout) = checkout else {
             self.notice = Some(TerminalNotice::NoActiveRepo);
             return;
         };
-        match self.panel.open_tab(Some(&checkout.path)) {
+        let terminal_config = self.state.read(cx).terminal_config().clone();
+        match self
+            .panel
+            .open_tab_with_config(Some(&checkout.path), &terminal_config)
+        {
             Ok(_) => self.notice = None,
             Err(TerminalError::NoActiveCheckout) => {
                 self.notice = Some(TerminalNotice::NoActiveRepo);
@@ -223,15 +265,19 @@ impl TerminalView {
 
     /// Re-run the active shell in the same directory, keeping tab numbering
     /// monotonic. Used by the exited and failed states.
-    pub fn restart_active(&mut self) {
+    pub fn restart_active(&mut self, cx: &mut Context<Self>) {
         let Some(tab) = self.panel.active_tab() else {
-            self.retry_notice();
+            self.retry_notice(cx);
             return;
         };
         let cwd = tab.cwd().to_path_buf();
         let id = tab.id();
+        let terminal_config = self.state.read(cx).terminal_config().clone();
         self.panel.close_tab(id);
-        match self.panel.open_tab(Some(&cwd)) {
+        match self
+            .panel
+            .open_tab_with_config(Some(&cwd), &terminal_config)
+        {
             Ok(_) => self.notice = None,
             Err(TerminalError::CwdNotLocal(path)) => {
                 self.notice = Some(TerminalNotice::CwdNotLocal {
@@ -248,11 +294,15 @@ impl TerminalView {
         }
     }
 
-    fn retry_notice(&mut self) {
+    fn retry_notice(&mut self, cx: &mut Context<Self>) {
+        let terminal_config = self.state.read(cx).terminal_config().clone();
         match self.notice.clone() {
             Some(TerminalNotice::CwdNotLocal { path, .. })
             | Some(TerminalNotice::SpawnFailed { cwd: path, .. }) => {
-                match self.panel.open_tab(Some(&path)) {
+                match self
+                    .panel
+                    .open_tab_with_config(Some(&path), &terminal_config)
+                {
                     Ok(_) => self.notice = None,
                     Err(TerminalError::CwdNotLocal(path)) => {
                         self.notice = Some(TerminalNotice::CwdNotLocal {
@@ -506,7 +556,7 @@ impl TerminalView {
                     .hover(|style| style.bg(theme.terminal.background))
                     .child("+")
                     .on_click(cx.listener(|this, _event, _window, cx| {
-                        this.new_tab(this.checkout_from_state(cx));
+                        this.new_tab(this.checkout_from_state(cx), cx);
                         cx.notify();
                     })),
             )
@@ -600,7 +650,7 @@ impl TerminalView {
                                 .text_size(px(theme.font.xs))
                                 .child("Retry")
                                 .on_click(cx.listener(|this, _event, _window, cx| {
-                                    this.retry_notice();
+                                    this.retry_notice(cx);
                                     cx.notify();
                                 })),
                             theme,
@@ -677,7 +727,7 @@ impl TerminalView {
                         .text_color(theme.colors.text)
                         .child("Restart")
                         .on_click(cx.listener(|this, _event, _window, cx| {
-                            this.restart_active();
+                            this.restart_active(cx);
                             cx.notify();
                         })),
                     theme,
@@ -819,6 +869,14 @@ pub fn fit_terminal_height(desired: f32, viewport_height: f32) -> f32 {
 impl Render for TerminalView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = *self.state.read(cx).theme(window.appearance());
+        let terminal_config = self.state.read(cx).terminal_config().clone();
+        let font = TerminalFont::new(
+            &self.cache,
+            &terminal_config.font_family,
+            terminal_config.font_size,
+            window,
+        );
+        let line_height = font.line_height;
         let focused = self.focus.is_focused(window);
         let tab_strip = self.tab_strip(&theme, cx);
         let notice = self.notice_body(&theme, cx);
@@ -836,22 +894,25 @@ impl Render for TerminalView {
         let prepaint_cache = self.cache.clone();
         let paint_cache = self.cache.clone();
         let focus = self.focus.clone();
+        let prepaint_font = font.clone();
 
         let body = div()
             .flex_1()
             .min_h_0()
             .relative()
-            .on_scroll_wheel(cx.listener(|this, event: &ScrollWheelEvent, _window, cx| {
-                let delta = event.delta.pixel_delta(px(TERMINAL_LINE_HEIGHT));
-                let rows = (f32::from(delta.y) / TERMINAL_LINE_HEIGHT).round() as i32;
-                if rows != 0 {
-                    // Wheel down returns toward the live tail (a smaller
-                    // display offset), matching the document's scroll direction.
-                    this.scroll(-rows);
-                    cx.notify();
-                }
-                cx.stop_propagation();
-            }))
+            .on_scroll_wheel(
+                cx.listener(move |this, event: &ScrollWheelEvent, _window, cx| {
+                    let delta = event.delta.pixel_delta(px(line_height));
+                    let rows = (f32::from(delta.y) / line_height).round() as i32;
+                    if rows != 0 {
+                        // Wheel down returns toward the live tail (a smaller
+                        // display offset), matching the document's scroll direction.
+                        this.scroll(-rows);
+                        cx.notify();
+                    }
+                    cx.stop_propagation();
+                }),
+            )
             .child(
                 if has_live_tab || active.is_some() && self.notice.is_none() {
                     canvas(
@@ -861,6 +922,7 @@ impl Render for TerminalView {
                                 &prepaint_cache,
                                 bounds,
                                 &theme,
+                                &prepaint_font,
                                 window,
                                 cx,
                             )
@@ -931,19 +993,26 @@ fn prepaint_terminal(
     cache: &Rc<RefCell<TerminalCache>>,
     bounds: Bounds<Pixels>,
     theme: &Theme,
+    font: &TerminalFont,
     window: &mut Window,
     cx: &mut App,
 ) -> TerminalFrame {
     let view = view.read(cx);
     let Some(tab) = view.panel.active_tab() else {
-        return TerminalFrame { rows: Vec::new() };
+        return TerminalFrame {
+            rows: Vec::new(),
+            line_height: font.line_height,
+        };
     };
     let Some(term) = tab.term() else {
-        return TerminalFrame { rows: Vec::new() };
+        return TerminalFrame {
+            rows: Vec::new(),
+            line_height: font.line_height,
+        };
     };
 
-    let cell_width = measure_cell_width(window, theme);
-    let line_height = TERMINAL_LINE_HEIGHT;
+    let cell_width = measure_cell_width(window, theme, font);
+    let line_height = font.line_height;
     let usable_width = (f32::from(bounds.size.width) - TERMINAL_PADDING * 2.0).max(cell_width);
     let usable_height = (f32::from(bounds.size.height) - TERMINAL_PADDING * 2.0).max(line_height);
     let columns = (usable_width / cell_width).floor().max(2.0) as usize;
@@ -951,11 +1020,15 @@ fn prepaint_terminal(
     let size_changed = {
         let cache = cache.borrow();
         cache.bounds.as_ref().is_none_or(|geometry| {
-            geometry.tab != Some(tab.id()) || geometry.columns != columns || geometry.rows != rows
+            geometry.tab != Some(tab.id())
+                || geometry.columns != columns
+                || geometry.rows != rows
+                || (geometry.cell_width - cell_width).abs() > 0.01
+                || (geometry.line_height - line_height).abs() > 0.01
         })
     };
     if size_changed {
-        tab.resize(TerminalSize::new(columns, rows));
+        tab.resize(TerminalSize::new(columns, rows).with_cell_size(cell_width, line_height));
     }
 
     let (cells, screen_lines, display_offset) = {
@@ -1122,7 +1195,7 @@ fn prepaint_terminal(
         let line = if text.trim_end().is_empty() {
             None
         } else {
-            shape_row(window, &text, &runs, theme)
+            shape_row(window, &text, &runs, theme, font)
         };
         frame_rows.push(FrameRow {
             y,
@@ -1146,7 +1219,10 @@ fn prepaint_terminal(
         });
     }
 
-    TerminalFrame { rows: frame_rows }
+    TerminalFrame {
+        rows: frame_rows,
+        line_height,
+    }
 }
 
 struct RenderCell {
@@ -1177,14 +1253,15 @@ fn shape_row(
     text: &str,
     runs: &[RunSpec],
     _theme: &Theme,
+    font: &TerminalFont,
 ) -> Option<WrappedLine> {
     let text: SharedString = text.to_string().into();
     let text_runs: Vec<_> = runs
         .iter()
         .map(|run| {
             let mut style = TextStyle {
-                font_family: "monospace".into(),
-                font_size: px(TERMINAL_FONT_SIZE).into(),
+                font_family: font.family.clone(),
+                font_size: px(font.size).into(),
                 color: run.style.color,
                 ..TextStyle::default()
             };
@@ -1212,17 +1289,17 @@ fn shape_row(
         .collect();
     window
         .text_system()
-        .shape_text(text, px(TERMINAL_FONT_SIZE), &text_runs, None, None)
+        .shape_text(text, px(font.size), &text_runs, None, None)
         .ok()?
         .into_iter()
         .next()
 }
 
-fn measure_cell_width(window: &mut Window, _theme: &Theme) -> f32 {
+fn measure_cell_width(window: &mut Window, _theme: &Theme, font: &TerminalFont) -> f32 {
     let sample = "00000000";
     let style = TextStyle {
-        font_family: "monospace".into(),
-        font_size: px(TERMINAL_FONT_SIZE).into(),
+        font_family: font.family.clone(),
+        font_size: px(font.size).into(),
         color: Hsla::black(),
         ..TextStyle::default()
     };
@@ -1231,7 +1308,7 @@ fn measure_cell_width(window: &mut Window, _theme: &Theme) -> f32 {
         .text_system()
         .shape_text(
             SharedString::from(sample),
-            px(TERMINAL_FONT_SIZE),
+            px(font.size),
             &[run],
             None,
             None,
@@ -1239,11 +1316,11 @@ fn measure_cell_width(window: &mut Window, _theme: &Theme) -> f32 {
         .ok()
         .and_then(|mut lines| lines.pop())
         .map(|line| f32::from(line.width()) / sample.len() as f32)
-        .unwrap_or(TERMINAL_FONT_SIZE * 0.6);
+        .unwrap_or(font.size * 0.6);
     if width.is_finite() && width > 1.0 {
         width
     } else {
-        TERMINAL_FONT_SIZE * 0.6
+        font.size * 0.6
     }
 }
 
@@ -1260,7 +1337,7 @@ fn paint_terminal(
         if let Some(line) = &row.line {
             line.paint(
                 point(row.x, row.y),
-                px(TERMINAL_LINE_HEIGHT),
+                px(frame.line_height),
                 TextAlign::Left,
                 None,
                 window,
@@ -1544,7 +1621,7 @@ mod tests {
         let (view, mut cx) = open_view(cx, (900.0, 640.0));
         cx.update(|window, cx| {
             view.update(cx, |view, cx| {
-                assert!(view.toggle(None));
+                assert!(view.toggle(None, cx));
                 view.focus(window);
                 cx.notify();
             })
@@ -1578,10 +1655,13 @@ mod tests {
         let (view, mut cx) = open_view(cx, (900.0, 640.0));
         cx.update(|window, cx| {
             view.update(cx, |view, cx| {
-                view.toggle(Some(RepoCheckout {
-                    name: "temp".to_string(),
-                    path: dir.clone(),
-                }));
+                view.toggle(
+                    Some(RepoCheckout {
+                        name: "temp".to_string(),
+                        path: dir.clone(),
+                    }),
+                    cx,
+                );
                 view.focus(window);
                 cx.notify();
             })

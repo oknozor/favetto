@@ -361,7 +361,7 @@ impl RootView {
         let checkout = self.active_terminal_checkout(cx);
         let open = self
             .terminal
-            .update(cx, |terminal, _cx| terminal.toggle(checkout));
+            .update(cx, |terminal, cx| terminal.toggle(checkout, cx));
         if open {
             self.terminal.read(cx).focus(window);
             self.terminal_was_focused = false;
@@ -375,7 +375,7 @@ impl RootView {
     fn new_terminal_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let checkout = self.active_terminal_checkout(cx);
         self.terminal
-            .update(cx, |terminal, _cx| terminal.new_tab(checkout));
+            .update(cx, |terminal, cx| terminal.new_tab(checkout, cx));
         self.terminal.read(cx).focus(window);
         self.terminal_was_focused = false;
         cx.notify();

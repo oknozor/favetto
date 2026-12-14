@@ -21,31 +21,54 @@ use alacritty_terminal::sync::FairMutex;
 use alacritty_terminal::term::{Config, Osc52, Term, TermMode, MIN_COLUMNS, MIN_SCREEN_LINES};
 use alacritty_terminal::tty::{self, Options, Pty, Shell};
 
+use crate::config::{resolve_shell, ShellError, TerminalConfig};
+
 /// Initial and resize dimensions for a terminal tab.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TerminalSize {
     pub columns: usize,
     pub screen_lines: usize,
+    pub cell_width: u16,
+    pub cell_height: u16,
 }
 
 impl TerminalSize {
     pub const DEFAULT_COLUMNS: usize = 80;
     pub const DEFAULT_SCREEN_LINES: usize = 24;
+    pub const DEFAULT_CELL_WIDTH: u16 = 8;
+    pub const DEFAULT_CELL_HEIGHT: u16 = 16;
 
     pub fn new(columns: usize, screen_lines: usize) -> Self {
         Self {
             columns: columns.max(MIN_COLUMNS),
             screen_lines: screen_lines.max(MIN_SCREEN_LINES),
+            cell_width: Self::DEFAULT_CELL_WIDTH,
+            cell_height: Self::DEFAULT_CELL_HEIGHT,
         }
+    }
+
+    /// Attach the measured cell dimensions so PTY resizes follow the font size.
+    pub fn with_cell_size(mut self, cell_width: f32, cell_height: f32) -> Self {
+        self.cell_width = cell_size_px(cell_width, Self::DEFAULT_CELL_WIDTH);
+        self.cell_height = cell_size_px(cell_height, Self::DEFAULT_CELL_HEIGHT);
+        self
     }
 
     fn window_size(self) -> WindowSize {
         WindowSize {
             num_lines: self.screen_lines.min(u16::MAX as usize) as u16,
             num_cols: self.columns.min(u16::MAX as usize) as u16,
-            cell_width: 8,
-            cell_height: 16,
+            cell_width: self.cell_width.max(1),
+            cell_height: self.cell_height.max(1),
         }
+    }
+}
+
+fn cell_size_px(value: f32, fallback: u16) -> u16 {
+    if value.is_finite() && value > 0.0 {
+        value.round().clamp(1.0, u16::MAX as f32) as u16
+    } else {
+        fallback
     }
 }
 
@@ -95,6 +118,8 @@ pub struct TerminalRuntimeState {
 pub enum TerminalRuntimeError {
     #[error("terminal working directory is not a local directory: {}", .0.display())]
     CwdNotLocal(PathBuf),
+    #[error("configured shell cannot be launched: {0}")]
+    Shell(#[from] ShellError),
     #[error("failed to start the shell: {0}")]
     Spawn(#[source] io::Error),
 }
@@ -167,13 +192,28 @@ pub struct TerminalSession {
 }
 
 impl TerminalSession {
-    /// Spawn the user's shell in `cwd`.
+    /// Spawn the user's shell in `cwd` using the default terminal config
+    /// (`$SHELL`, then alacritty's platform default).
+    pub fn spawn(cwd: &Path, size: TerminalSize) -> Result<Self, TerminalRuntimeError> {
+        Self::spawn_with_config(cwd, size, &TerminalConfig::default())
+    }
+
+    /// Spawn the shell selected by `config` in `cwd`.
     ///
     /// `cwd` was already resolved by the panel, but it is checked again here so
     /// a checkout that vanished between the model check and the spawn cannot
-    /// let the child start in the process directory.
-    pub fn spawn(cwd: &Path, size: TerminalSize) -> Result<Self, TerminalRuntimeError> {
-        let (shell, shell_name) = shell();
+    /// let the child start in the process directory. A configured shell is
+    /// validated first; an invalid path returns a clear error instead of
+    /// silently falling back to `$SHELL`.
+    pub fn spawn_with_config(
+        cwd: &Path,
+        size: TerminalSize,
+        config: &TerminalConfig,
+    ) -> Result<Self, TerminalRuntimeError> {
+        if !cwd.is_dir() {
+            return Err(TerminalRuntimeError::CwdNotLocal(cwd.to_path_buf()));
+        }
+        let (shell, shell_name) = shell_from_config(config)?;
         Self::spawn_inner(cwd, size, shell, shell_name)
     }
 
@@ -349,20 +389,24 @@ fn term_config() -> Config {
     }
 }
 
-/// `$SHELL` is a path, never a shell-split command line. When it is unset or
-/// not valid UTF-8, alacritty's platform default (the passwd shell on Unix) is
-/// used instead; the title falls back to the generic `shell` label until a
-/// more specific name is available.
-fn shell() -> (Option<Shell>, String) {
-    match std::env::var_os("SHELL")
-        .and_then(|value| value.to_str().map(str::to_owned))
-        .filter(|value| !value.trim().is_empty())
-    {
-        Some(program) => {
-            let name = shell_name_from_program(&program);
-            (Some(Shell::new(program, Vec::new())), name)
+/// Resolve the spawn-time shell from `[terminal]` and the process environment.
+///
+/// A configured shell path is validated and used with its configured args.
+/// When it is unset, `$SHELL` is used as a path; when that is also unset or not
+/// valid UTF-8, alacritty's platform default (the passwd shell on Unix) is used.
+/// The returned short name matches the resolved program's basename for tab
+/// titles, falling back to `shell` when the platform default is used.
+fn shell_from_config(
+    config: &TerminalConfig,
+) -> Result<(Option<Shell>, String), TerminalRuntimeError> {
+    let env_shell = std::env::var_os("SHELL").and_then(|value| value.to_str().map(str::to_owned));
+    let path_env = std::env::var_os("PATH").and_then(|value| value.to_str().map(str::to_owned));
+    match resolve_shell(config, env_shell.as_deref(), path_env.as_deref())? {
+        Some(shell) => {
+            let name = shell_name_from_program(&shell.program);
+            Ok((Some(Shell::new(shell.program, shell.args)), name))
         }
-        None => (None, "shell".to_string()),
+        None => Ok((None, "shell".to_string())),
     }
 }
 
@@ -485,6 +529,78 @@ mod tests {
         let size = TerminalSize::new(0, 0);
         assert_eq!(size.columns, MIN_COLUMNS);
         assert_eq!(size.screen_lines, MIN_SCREEN_LINES);
+    }
+
+    #[test]
+    fn size_carries_measured_cell_dimensions_to_the_pty() {
+        let size = TerminalSize::new(80, 24).with_cell_size(10.4, 18.6);
+        assert_eq!(size.cell_width, 10);
+        assert_eq!(size.cell_height, 19);
+        let window = size.window_size();
+        assert_eq!(window.cell_width, 10);
+        assert_eq!(window.cell_height, 19);
+        let bad = TerminalSize::new(80, 24).with_cell_size(f32::NAN, -1.0);
+        assert_eq!(bad.cell_width, TerminalSize::DEFAULT_CELL_WIDTH);
+        assert_eq!(bad.cell_height, TerminalSize::DEFAULT_CELL_HEIGHT);
+    }
+
+    #[test]
+    fn invalid_configured_shell_is_rejected_before_spawn() {
+        let config = TerminalConfig {
+            shell: Some("/definitely/missing/favetto-shell".to_string()),
+            ..TerminalConfig::default()
+        };
+        let error = match TerminalSession::spawn_with_config(
+            &std::env::temp_dir(),
+            TerminalSize::default(),
+            &config,
+        ) {
+            Ok(_) => panic!("missing configured shell must fail"),
+            Err(error) => error,
+        };
+        assert!(matches!(error, TerminalRuntimeError::Shell(_)));
+        assert!(error.to_string().contains("configured shell"));
+        assert!(error.to_string().contains("was not found"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn configured_shell_and_args_are_used() {
+        let config = TerminalConfig {
+            shell: Some("sh".to_string()),
+            args: vec![
+                "-c".to_string(),
+                "printf configured-shell; exit 9".to_string(),
+            ],
+            ..TerminalConfig::default()
+        };
+        let mut session = TerminalSession::spawn_with_config(
+            &std::env::temp_dir(),
+            TerminalSize::default(),
+            &config,
+        )
+        .expect("spawn configured shell");
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let mut events = Vec::new();
+        while std::time::Instant::now() < deadline {
+            events.extend(session.drain_events());
+            if events
+                .iter()
+                .any(|event| matches!(event, TerminalEvent::Exited(9)))
+            {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(
+            events
+                .iter()
+                .any(|event| matches!(event, TerminalEvent::Exited(9))),
+            "missing exit event: {events:?}"
+        );
+        assert!(screen_text(&session).contains("configured-shell"));
+        session.shutdown();
     }
 
     #[test]
