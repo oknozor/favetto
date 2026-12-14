@@ -211,6 +211,7 @@ pub struct RootView {
     settings_button_focus: FocusHandle,
     shortcuts_button_focus: FocusHandle,
     reconnect_button_focus: FocusHandle,
+    terminal_button_focus: FocusHandle,
     toast_dismiss_focus: FocusHandle,
     confirm_back_focus: FocusHandle,
     confirm_accept_focus: FocusHandle,
@@ -239,6 +240,14 @@ impl RootView {
     /// `⌘K` and `g`-jumps work from launch.
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let state = cx.new(ClientState::new);
+        Self::new_with_state(state, window, cx)
+    }
+
+    fn new_with_state(
+        state: Entity<ClientState>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         cx.observe(&state, |_this, _state, cx| cx.notify()).detach();
 
         let views = RouteViews {
@@ -274,11 +283,12 @@ impl RootView {
             .collect();
         let shortcuts_button_focus = cx.focus_handle().tab_index(70).tab_stop(true);
         let reconnect_button_focus = cx.focus_handle().tab_index(71).tab_stop(true);
-        let toast_dismiss_focus = cx.focus_handle().tab_index(72).tab_stop(true);
-        let confirm_back_focus = cx.focus_handle().tab_index(73).tab_stop(true);
-        let confirm_accept_focus = cx.focus_handle().tab_index(74).tab_stop(true);
-        let confirm_copy_focus = cx.focus_handle().tab_index(75).tab_stop(true);
-        let toast_copy_focus = cx.focus_handle().tab_index(76).tab_stop(true);
+        let terminal_button_focus = cx.focus_handle().tab_index(72).tab_stop(true);
+        let toast_dismiss_focus = cx.focus_handle().tab_index(73).tab_stop(true);
+        let confirm_back_focus = cx.focus_handle().tab_index(74).tab_stop(true);
+        let confirm_accept_focus = cx.focus_handle().tab_index(75).tab_stop(true);
+        let confirm_copy_focus = cx.focus_handle().tab_index(76).tab_stop(true);
+        let toast_copy_focus = cx.focus_handle().tab_index(77).tab_stop(true);
         let shortcuts_close_focus = cx.focus_handle().tab_index(100).tab_stop(true);
 
         state.update(cx, |state, _| state.set_shell_focus(root_focus.clone()));
@@ -306,6 +316,7 @@ impl RootView {
             settings_button_focus,
             shortcuts_button_focus,
             reconnect_button_focus,
+            terminal_button_focus,
             toast_dismiss_focus,
             confirm_back_focus,
             confirm_accept_focus,
@@ -1406,6 +1417,42 @@ impl RootView {
             theme,
         );
 
+        let terminal_open = self.terminal.read(cx).is_open();
+        let terminal_toggle = components::with_focus(
+            div()
+                .id("status-toggle-terminal")
+                .debug_selector(|| "status-toggle-terminal".to_string())
+                .flex()
+                .items_center()
+                .gap(px(theme.spacing.s1))
+                .px(px(theme.spacing.s1))
+                .rounded(px(theme.radii.r4))
+                .bg(if terminal_open {
+                    Hsla::from(theme.colors.accent).opacity(0.14)
+                } else {
+                    Hsla::transparent_black()
+                })
+                .text_color(if terminal_open {
+                    theme.colors.accent
+                } else {
+                    theme.colors.muted
+                })
+                .cursor_pointer()
+                .track_focus(&self.terminal_button_focus)
+                .tooltip(components::tooltip(theme, "Toggle terminal"))
+                .child(
+                    div()
+                        .font_family("monospace")
+                        .child(crate::terminal::TERMINAL_GLYPH),
+                )
+                .child("Terminal")
+                .child(if terminal_open { "▾" } else { "▸" })
+                .on_click(cx.listener(|this, _event, window, cx| {
+                    this.toggle_terminal(window, cx);
+                })),
+            theme,
+        );
+
         let cursor_label = match cursor {
             Some(cursor) => format!("{events} events · cursor {cursor}"),
             None => format!("{events} events"),
@@ -1467,7 +1514,8 @@ impl RootView {
                     .gap(px(theme.spacing.s2))
                     .child(cursor_label)
                     .child(shortcuts)
-                    .child(reconnect),
+                    .child(reconnect)
+                    .child(terminal_toggle),
             )
     }
 
@@ -1878,7 +1926,7 @@ impl RootView {
             ("Command palette", "⌘K"),
             ("Command palette (in terminal)", "⌘⇧P"),
             ("Quick-launch a task", "⌘P"),
-            ("Toggle terminal", "Ctrl+`"),
+            ("Toggle terminal", "Ctrl+` / Ctrl+²"),
         ];
         let navigation: [(&'static str, &'static str); 7] =
             Route::ALL.map(|route| (route.label(), route.shortcut()));
@@ -1890,8 +1938,8 @@ impl RootView {
             ("Move focus", "Tab"),
         ];
         let terminal = [
-            ("Toggle the panel", "Ctrl+`"),
-            ("New tab in the active repo", "Ctrl+~"),
+            ("Toggle the panel", "Ctrl+` / Ctrl+²"),
+            ("New tab in the active repo", "Ctrl+~ / Ctrl+³"),
             ("Next / previous tab", "Ctrl+PgDn PgUp"),
             ("Close the tab", "Ctrl+⇧W"),
             ("Copy / paste", "Ctrl+⇧C V"),
@@ -4449,5 +4497,39 @@ mod tests {
             escape_fallback(Route::Agent, LayoutMode::Narrow, false, true, false),
             EscapeFallback::Composer
         );
+    }
+
+    #[gpui::test]
+    fn the_status_bar_terminal_button_toggles_the_panel(cx: &mut TestAppContext) {
+        let (root, cx) = cx.add_window_view(|window, cx| {
+            let state = cx.new(|_| ClientState::test_instance());
+            RootView::new_with_state(state, window, cx)
+        });
+        for _ in 0..3 {
+            cx.run_until_parked();
+        }
+        let bounds = cx
+            .debug_bounds("status-toggle-terminal")
+            .expect("the terminal toggle is laid out in the status bar");
+        assert!(bounds.size.width >= px(32.0), "{:?}", bounds.size);
+        assert!(bounds.size.height >= px(32.0), "{:?}", bounds.size);
+        assert!(cx.update(|_window, cx| !root.read(cx).terminal.read(cx).is_open()));
+
+        cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        cx.refresh().expect("refresh the test window");
+        cx.run_until_parked();
+        assert!(cx.update(|_window, cx| root.read(cx).terminal.read(cx).is_open()));
+        assert!(cx.debug_bounds("terminal-panel").is_some());
+
+        let bounds = cx
+            .debug_bounds("status-toggle-terminal")
+            .expect("the toggle stays laid out while the panel is open");
+        cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        cx.refresh().expect("refresh the test window");
+        cx.run_until_parked();
+        assert!(cx.update(|_window, cx| !root.read(cx).terminal.read(cx).is_open()));
+        assert!(cx.debug_bounds("status-toggle-terminal").is_some());
     }
 }

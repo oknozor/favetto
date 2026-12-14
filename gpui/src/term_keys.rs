@@ -284,6 +284,13 @@ mod tests {
     }
 
     #[test]
+    fn reserved_terminal_panel_chords_are_not_sent_to_the_shell() {
+        for chord in ["ctrl-`", "ctrl-~", "ctrl-²", "ctrl-³", "ctrl-shift-²"] {
+            assert_eq!(encode_key(&key(chord), TermMode::NONE), None, "{chord}");
+        }
+    }
+
+    #[test]
     fn platform_shortcuts_stay_with_the_desktop_app() {
         assert_eq!(encode_key(&key("cmd-c"), TermMode::NONE), None);
         assert_eq!(

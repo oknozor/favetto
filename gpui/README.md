@@ -91,18 +91,22 @@ never reads the client filesystem, accepts no path, previews nothing and mutates
 nothing.
 
 The **terminal panel** is a local interactive shell in the bottom dock. Press
-`Ctrl+backtick` to show or hide it; it spans the workspace beside the navigation
-rail, shrinks the route content, and resizes by dragging its top border. Hiding
-never kills a running shell, and a completed shell keeps its output with
-**Restart**/**Close**. Every new tab (`Ctrl+~`) starts in the active repository's
-main checkout on this machine; `repo: global`, a missing local path and a
-remote-only daemon checkout are explicit states with no fallback. Each tab has
-its own PTY, scrollback and status; `Ctrl+PageDown`/`Ctrl+PageUp` switch tabs and
-`Ctrl+Shift+W` closes one. While focused, the terminal owns shell input (`g i`,
-`r`, `?`, `Tab`, `Esc` and arrows do not trigger app actions), `Ctrl+K`/`Ctrl+P`
-reach the shell, `Ctrl+Shift+P` opens the palette, and `Ctrl+Shift+C`/`V` copy
-and paste. The terminal never uses the daemon RPC, logs input/output or enables
-OSC 52.
+`Ctrl+backtick` (or `Ctrl+²` on AZERTY) to show or hide it, or click the
+**>_ Terminal** button at the far right of the status bar; it spans the workspace
+beside the navigation rail, shrinks the route content, and resizes by dragging
+its top border. Hiding never kills a running shell, and a completed shell keeps
+its output with **Restart**/**Close**. Every new tab (`Ctrl+~`, or `Ctrl+³` on
+AZERTY) starts in the active repository's main checkout on this machine;
+`repo: global`, a missing local path and a remote-only daemon checkout are
+explicit states with no fallback. Each tab has its own PTY, scrollback and
+status; `Ctrl+PageDown`/`Ctrl+PageUp` switch tabs and `Ctrl+Shift+W` closes one.
+Tab titles read `>_ <directory basename> - <shell or running command>`, follow
+live `cd` and foreground commands, and never show the absolute path; the active
+tab blends into the terminal background while inactive tabs sit on the greyed
+tab bar. While focused, the terminal owns shell input (`g i`, `r`, `?`, `Tab`,
+`Esc` and arrows do not trigger app actions), `Ctrl+K`/`Ctrl+P` reach the shell,
+`Ctrl+Shift+P` opens the palette, and `Ctrl+Shift+C`/`V` copy and paste. The
+terminal never uses the daemon RPC, logs input/output or enables OSC 52.
 
 On the merged Inbox surface, `↑`/`↓` move over the pinned Needs you queue and
 the full run history (Home/End and PageUp/PageDown jump), `Enter` opens the
@@ -491,10 +495,11 @@ field blank keeps the shared token file.
   label, Inbox vs Catalog scoping, the searchable picker and the shared
   `active_repo_checkout()` resolver used by the terminal.
 - `src/terminal.rs` — the pure terminal panel model: monotonic tab ids, open
-  state, height, tab selection and the no-fallback cwd rule (`resolve_cwd`).
+  state, height, tab selection, the concise tab-title rule and the no-fallback
+  cwd rule (`resolve_cwd`).
 - `src/terminal_runtime.rs` — one `alacritty_terminal` PTY/VTE session per tab:
-  shell/env setup, resize/input, title and exit events, and process-group
-  shutdown/reap.
+  shell/env setup, resize/input, live cwd/foreground-command tracking, exit
+  events, and process-group shutdown/reap.
 - `src/term_keys.rs` — the table-tested `Keystroke` → PTY byte encoder and
   bracketed paste.
 - `src/motion.rs` — OS reduced-motion detection (GTK settings plus
@@ -807,7 +812,7 @@ under keyboard-only use, failure, long lists and reduced-motion preferences.
   keep their own, more specific Tab bindings (logical field focus), which take
   precedence by context depth.
 - **Tab order is one scheme.** Top bar `1–2`, sidebar `10–15`, active surface
-  `20–30`, detail column `50–67`, status bar `70–76`, overlays `100`. The old
+  `20–30`, detail column `50–67`, status bar `70–77`, overlays `100`. The old
   overlapping 20–35/40–54 range is gone, so Tab follows the visual order on wide
   windows and still follows it when the detail becomes a pushed page.
 - **Every focusable control has a ring.** `components::with_focus` reserves a

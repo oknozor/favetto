@@ -114,8 +114,8 @@ startup seeds.
 | `⌘K` / `Ctrl+K` | Command palette (unavailable while the terminal owns the keyboard) |
 | `⌘⇧P` / `Ctrl+Shift+P` | Command palette (available from the terminal too) |
 | `⌘P` / `Ctrl+P` | Quick-launch a task (active repo + global tasks) |
-| `Ctrl+\`` | Show or hide the terminal panel |
-| `Ctrl+~` | New terminal tab in the active repository |
+| `Ctrl+\`` / `Ctrl+²` | Show or hide the terminal panel (`Ctrl+²` is the AZERTY alternative) |
+| `Ctrl+~` / `Ctrl+³` | New terminal tab in the active repository (`Ctrl+³` is the AZERTY alternative) |
 | `Ctrl+PgDn` / `Ctrl+PgUp` | Next / previous terminal tab |
 | `Ctrl+⇧W` | Close the focused terminal tab |
 | `Ctrl+⇧C` / `Ctrl+⇧V` | Copy / paste in the terminal |
@@ -246,12 +246,17 @@ usual meaning while the panel is visible but unfocused.
 ### Terminal panel
 
 The bottom panel is a real local shell (PTY plus a VTE grid), not a log view.
-`Ctrl+backtick` toggles it from every route; it sits above the status bar, spans
-the workspace to the right of the navigation rail, shrinks the route content
-instead of covering it, and drags from its top border. Hiding it never kills a
-running shell. Each tab owns its own process, scrollback and status; closing the
-last tab hides the panel, and a finished shell keeps its output with **Restart**
-and **Close**.
+`Ctrl+backtick` toggles it from every route, with `Ctrl+²` as the AZERTY-friendly
+alternative (and the **>_ Terminal** button at the far right of the status bar).
+It sits above the status bar, spans the workspace to the right of the navigation
+rail, shrinks the route content instead of covering it, and drags from its top
+border. Hiding it never kills a running shell. Each tab owns its own process,
+scrollback and status; closing the last tab hides the panel, and a finished
+shell keeps its output with **Restart** and **Close**. Tab titles are one line
+in the form `>_ <directory basename> - <shell or running command>`, following
+live `cd` and foreground-process changes without showing the absolute path; the
+active tab shares the terminal background while inactive tabs sit on a greyed
+tab bar in both themes.
 
 Every **new** tab starts in the active repository's main checkout. The client
 validates that path on the machine running the desktop app. With `repo: global`
@@ -264,8 +269,8 @@ While the terminal has focus it owns printable keys, arrows, `Tab`, `Esc`,
 `PageUp`/`PageDown` and `Ctrl+C`; app shortcuts such as `g i`, `r` and `?` do
 not fire. `Ctrl+K`/`Ctrl+P` reach the shell, `Ctrl+Shift+P` still opens the
 command palette, and copy/paste use `Ctrl+Shift+C`/`Ctrl+Shift+V` (`Cmd+C`/`Cmd+V`
-on macOS). New tabs use `Ctrl+~`; `Ctrl+PageDown`/`Ctrl+PageUp` switch tabs and
-`Ctrl+Shift+W` closes one. The terminal is local to the desktop process: it does
+on macOS). New tabs use `Ctrl+~` (or `Ctrl+³` on AZERTY); `Ctrl+PageDown`/`Ctrl+PageUp`
+switch tabs and `Ctrl+Shift+W` closes one. The terminal is local to the desktop process: it does
 not use the daemon RPC, it never logs input/output, and OSC 52 clipboard writes
 stay disabled.
 

@@ -421,19 +421,10 @@ impl TerminalView {
             .map(|tab| {
                 let id = tab.id();
                 let is_active = active == Some(id);
-                let title = tab
-                    .title()
-                    .filter(|title| !title.trim().is_empty())
-                    .map(str::to_owned)
-                    .unwrap_or_else(|| tab.label());
-                let cwd = tab.cwd().display().to_string();
-                let status = match tab.status() {
-                    TerminalStatus::Running | TerminalStatus::Starting => None,
-                    TerminalStatus::Exited(code) => Some(format!("Exited ({code})")),
-                    TerminalStatus::Failed(message) => Some(format!("Failed: {message}")),
-                };
+                let title = tab.title();
                 div()
                     .id(("terminal-tab", id.get()))
+                    .debug_selector(move || format!("terminal-tab-{}", id.get()))
                     .flex()
                     .flex_shrink_0()
                     .items_center()
@@ -448,29 +439,28 @@ impl TerminalView {
                     } else {
                         Hsla::transparent_black()
                     })
+                    .bg(tab_background(theme, is_active))
                     .text_color(if is_active {
-                        theme.colors.text
+                        Hsla::from(theme.terminal.foreground)
                     } else {
-                        theme.colors.muted
+                        Hsla::from(theme.terminal.foreground).opacity(0.72)
                     })
                     .cursor_pointer()
                     .when(is_active, |tab| tab.font_weight(FontWeight::BOLD))
+                    .hover(|style| {
+                        if is_active {
+                            style
+                        } else {
+                            style.bg(Hsla::from(theme.terminal.foreground).opacity(0.08))
+                        }
+                    })
                     .child(
                         div()
-                            .flex()
-                            .flex_col()
+                            .flex_1()
                             .min_w_0()
-                            .child(div().text_size(px(theme.font.sm)).truncate().child(title))
-                            .child(
-                                div()
-                                    .text_size(px(theme.font.xs))
-                                    .text_color(theme.colors.muted)
-                                    .truncate()
-                                    .child(match status {
-                                        Some(status) => status,
-                                        None => cwd,
-                                    }),
-                            ),
+                            .text_size(px(theme.font.sm))
+                            .truncate()
+                            .child(title),
                     )
                     .child(
                         div()
@@ -478,7 +468,7 @@ impl TerminalView {
                             .px(px(theme.spacing.s1))
                             .rounded(px(theme.radii.r4))
                             .text_size(px(theme.font.xs))
-                            .hover(|style| style.bg(theme.colors.bg))
+                            .hover(|style| style.bg(theme.terminal.background))
                             .child("×")
                             .on_click(cx.listener(move |this, _event, _window, cx| {
                                 this.close_tab(id);
@@ -494,13 +484,15 @@ impl TerminalView {
             .collect();
 
         div()
+            .id("terminal-tab-strip")
+            .debug_selector(|| "terminal-tab-strip".to_string())
             .flex()
             .items_center()
             .h(px(TERMINAL_TAB_STRIP_HEIGHT))
             .flex_shrink_0()
             .border_b_1()
             .border_color(theme.colors.border)
-            .bg(theme.colors.surface)
+            .bg(theme.terminal.tab_bar)
             .child(
                 div()
                     .id("terminal-tabs")
@@ -521,8 +513,8 @@ impl TerminalView {
                     .h_full()
                     .w(px(32.0))
                     .cursor_pointer()
-                    .text_color(theme.colors.text)
-                    .hover(|style| style.bg(theme.colors.bg))
+                    .text_color(theme.terminal.foreground)
+                    .hover(|style| style.bg(theme.terminal.background))
                     .child("+")
                     .on_click(cx.listener(|this, _event, _window, cx| {
                         this.new_tab(this.checkout_from_state(cx));
@@ -539,8 +531,8 @@ impl TerminalView {
                     .h_full()
                     .w(px(32.0))
                     .cursor_pointer()
-                    .text_color(theme.colors.muted)
-                    .hover(|style| style.bg(theme.colors.bg))
+                    .text_color(theme.terminal.foreground)
+                    .hover(|style| style.bg(theme.terminal.background))
                     .child("–")
                     .on_click(cx.listener(|this, _event, _window, cx| {
                         this.panel.hide();
@@ -785,6 +777,16 @@ impl TerminalView {
     }
 }
 
+/// The active tab blends into the terminal surface; inactive tabs sit on the
+/// greyed tab bar.
+fn tab_background(theme: &Theme, active: bool) -> gpui::Rgba {
+    if active {
+        theme.terminal.background
+    } else {
+        theme.terminal.tab_bar
+    }
+}
+
 /// Chords the shell keeps for itself; they must not also reach the PTY.
 fn reserved_chord(keystroke: &gpui::Keystroke) -> bool {
     let key = keystroke.key.as_str();
@@ -794,8 +796,12 @@ fn reserved_chord(keystroke: &gpui::Keystroke) -> bool {
     if (control || platform) && shift && key.eq_ignore_ascii_case("p") {
         return true; // palette alias
     }
-    if control && (key == "`" || key == "~") {
-        return true; // toggle / new tab
+    let key_char = keystroke.key_char.as_deref();
+    if control
+        && (matches!(key, "`" | "~" | "²" | "³")
+            || key_char.is_some_and(|ch| matches!(ch, "`" | "~" | "²" | "³")))
+    {
+        return true; // toggle / new tab (QWERTY and AZERTY)
     }
     if control && (key.eq_ignore_ascii_case("pageup") || key.eq_ignore_ascii_case("pagedown")) {
         return true;
@@ -1601,6 +1607,8 @@ mod tests {
             assert_eq!(view.panel.tabs().len(), 1);
         });
         assert!(cx.debug_bounds("terminal-panel").is_some());
+        assert!(cx.debug_bounds("terminal-tab-strip").is_some());
+        assert!(cx.debug_bounds("terminal-tab-1").is_some());
 
         cx.update(|_window, cx| {
             view.update(cx, |view, cx| {
@@ -1638,6 +1646,10 @@ mod tests {
         for chord in [
             "ctrl-`",
             "ctrl-~",
+            "ctrl-²",
+            "ctrl-³",
+            "ctrl-shift-²",
+            "ctrl-`->²",
             "ctrl-shift-p",
             "ctrl-shift-w",
             "ctrl-shift-c",
@@ -1657,6 +1669,17 @@ mod tests {
                 !reserved_chord(&gpui::Keystroke::parse(chord.trim()).expect("chord parses")),
                 "{chord}"
             );
+        }
+    }
+
+    #[test]
+    fn active_tab_uses_the_terminal_surface_and_inactive_tabs_the_grey_bar() {
+        for appearance in [gpui::WindowAppearance::Dark, gpui::WindowAppearance::Light] {
+            let theme = Theme::for_appearance(appearance);
+            assert_eq!(tab_background(theme, true), theme.terminal.background);
+            assert_eq!(tab_background(theme, false), theme.terminal.tab_bar);
+            assert_ne!(tab_background(theme, true), tab_background(theme, false));
+            assert_ne!(theme.terminal.tab_bar, theme.colors.bg);
         }
     }
 
