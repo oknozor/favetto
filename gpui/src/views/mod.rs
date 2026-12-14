@@ -8,6 +8,9 @@ pub mod agent;
 pub mod catalog;
 pub mod conversation;
 pub mod detail;
+// The read-only document view ships before its Changes consumer.
+#[allow(dead_code)]
+pub mod document;
 pub mod inbox;
 pub(crate) mod markdown;
 pub mod schedules;
@@ -17,6 +20,8 @@ pub mod workflows;
 pub use agent::AgentView;
 pub use catalog::CatalogView;
 pub use detail::DetailView;
+#[allow(unused_imports)] // Consumed by the Changes surface (#633).
+pub use document::DocumentView;
 pub use inbox::InboxView;
 pub use schedules::SchedulesView;
 pub use settings::SettingsView;

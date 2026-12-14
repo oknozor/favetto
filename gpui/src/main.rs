@@ -15,6 +15,10 @@ mod conversation;
 mod daemon_config;
 mod daemon_form;
 mod detail;
+// The read-only document model ships before its Changes consumer; unused
+// constructors and future decorations are intentional.
+#[allow(dead_code)]
+mod document;
 mod elicitation;
 mod file_ref;
 mod inbox;
