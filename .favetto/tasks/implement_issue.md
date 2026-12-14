@@ -50,7 +50,11 @@ handoff file and no child task.
    commit style (`fix:`, `feat:`, `chore:`, …). Then make a pull request with a
    title like `fix: {{ input.title }}` and a body with a clear markdown summary
    of the change. Don't forget to reference the issue id with the
-   `Fixes #{{ input.issue_id }}` keyword.
+   `Fixes #{{ input.issue_id }}` keyword. **Apply the `favetto` label to the
+   pull request** (create the label if it does not exist) so the integration
+   agent can identify it as part of the triage → implement workflow. Every PR
+   opened by this task must carry that label; pull requests without it are not
+   merged by `merge_implementations`.
 
 ## Notes
 

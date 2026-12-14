@@ -75,6 +75,10 @@ fn shipped_issue_pipeline_is_triage_implement_merge() {
         implement.prompt.contains("Fixes #{{ input.issue_id }}"),
         "{IMPLEMENT} must reference the issue id in the pull request"
     );
+    assert!(
+        implement.prompt.contains("`favetto` label"),
+        "{IMPLEMENT} must label the pull request as part of the workflow"
+    );
     for stale in [
         "{{ input.plan_path }}",
         "{{ input.summary }}",
@@ -91,6 +95,18 @@ fn shipped_issue_pipeline_is_triage_implement_merge() {
         merge.needs.as_deref(),
         Some("repo:favetto/implement_issue:all_finished"),
         "{MERGE} must fan in on implement_issue:all_finished"
+    );
+    assert!(
+        merge.prompt.contains("`favetto`"),
+        "{MERGE} must restrict integration to favetto-labelled workflow PRs"
+    );
+    assert!(
+        !merge.prompt.contains("Decide whether to continue"),
+        "{MERGE} must continue the pipeline to completion instead of deciding whether to stop"
+    );
+    assert!(
+        merge.prompt.contains("Always write `[{}]`"),
+        "{MERGE} must relaunch triage automatically for the next round"
     );
 
     assert!(

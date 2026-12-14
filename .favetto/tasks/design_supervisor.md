@@ -165,9 +165,11 @@ per observation, then re-inspect.
   capture the returned root id.
 - The catalog is declarative: triage fans out directly to `implement_issue`, and
   `merge_implementations` fires on `implement_issue:all_finished`. The merge
-  step then relaunches triage as a
-  **new workflow root** (`spawn_new_root = true`) while work remains. You do not
-  reimplement this sequencing; you observe it and handle the exceptions.
+  step then relaunches triage as a **new workflow root** (`spawn_new_root =
+  true`) until no workflow pull requests remain; triage ends the pipeline with
+  an empty manifest once no ready issues are left. PRs from the workflow carry
+  the `favetto` label. You do not reimplement this sequencing; you observe it
+  and handle the exceptions.
 
 ### Supervision loop
 

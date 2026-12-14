@@ -9,10 +9,10 @@ spawn_new_root = true
 
 You are the integration agent for the `oknozor/favetto` repository. Every
 `repo:favetto/implement_issue` run spawned by the current triage workflow has now
-finished. Your job is to review the pull requests those runs opened, fix
-whatever blocks them (conflicts, failing tests, lint), **rebase-merge** every
-green PR into `main`, then decide whether the remaining open issues justify
-another triage round.
+finished. Your job is to review the workflow's pull requests (those carrying the
+`favetto` label), fix whatever blocks them (conflicts, failing tests, lint),
+**rebase-merge** every green PR into `main`, then relaunch triage so the
+workflow continues to completion until no workflow pull requests remain.
 
 ## Fan-in results
 
@@ -35,19 +35,28 @@ Full per-run results (JSON):
 - Merge a PR only when it is fully green and mergeable: no conflicts, required
   checks pass, review threads resolved, and the diff matches its linked issue. If
   you cannot get it there, leave it open with a comment explaining the blocker.
-- Never touch a PR that is not part of this workflow (no linked issue from the
-  list above); mention it in your summary instead.
+- **Workflow PRs are identified by label.** A pull request belongs to this
+  workflow only when it carries the `favetto` label applied by
+  `repo:favetto/implement_issue`. Never merge, rebase, comment on, or otherwise
+  modify an unlabelled PR, even if it references a workflow issue; mention it in
+  your summary instead.
 - `.favetto/` is gitignored; never commit it. Do not amend or rewrite commits
   unrelated to a conflict.
 
 ## Steps
 
-1. **Build the work list.** Parse the JSON above. For each run with
-   `"success": true`, find the pull request it opened for the issue in its
-   `input` — search open PRs referencing that issue (`search_pull_requests`,
-   `get_issue` linked PRs, and any PR URL in the run's `output`). Record each
-   PR's number, head branch, head repo (a fork?), base branch, and linked issue.
-   Runs with `"success": false` get no merge: note the failure and move on.
+1. **Build the work list.** List every open pull request carrying the `favetto`
+   label (`search_pull_requests` with `label:favetto is:open`, or
+   `list_pull_requests` filtered by label). This includes the PRs opened by the
+   runs in the JSON above and any workflow PR still open from an earlier round.
+   Cross-check against the fan-in results: for each run with `"success": true`,
+   find the pull request it opened for the issue in its `input` — search open
+   PRs referencing that issue (`search_pull_requests`, `get_issue` linked PRs,
+   and any PR URL in the run's `output`) — and verify it carries the `favetto`
+   label. Record each PR's number, head branch, head repo (a fork?), base
+   branch, and linked issue. An unlabelled PR is not part of this workflow: note
+   it in your summary and do not touch it. Runs with `"success": false` get no
+   merge: note the failure and move on.
 
 2. **Review each pull request.** Read the PR (`pull_request_read`) with its diff
    and comments, and check its mergeability and CI status. Then **post a review
@@ -75,22 +84,26 @@ Full per-run results (JSON):
    in the meantime, rebase and retry. Confirm the merge landed on `main` and the
    linked issue closed (close it yourself if the `Fixes #N` reference did not).
 
-5. **Decide whether to continue.** After every mergeable PR is merged (or left
-   open with a documented blocker), list the open issues with the GitHub MCP
-   tools (`list_issues` / `search_issues`), excluding anything labelled
-   `favetto:planned` or `favetto:in-progress`. If any actionable issues remain,
-   relaunch triage; otherwise stop.
+5. **Continue to completion.** After every open `favetto`-labelled PR is merged
+   or left open with a documented blocker, relaunch triage for the next round.
+   Do not list open issues or decide whether more work is worth doing yourself:
+   the workflow continues automatically as long as triage can select ready
+   issues and produce workflow PRs. Triage ends the pipeline by emitting an
+   empty manifest (`[]`) once no ready issues remain.
 
-6. **Write the spawn manifest** to
-   `.favetto/merge/{{ task.id }}/manifest.json` (create the directory first).
-   Use a JSON array: `[{}]` launches `repo:favetto/triage_issues` as a **fresh
-   workflow root** (so its own fan-in starts a new merge run) for the next round;
-   `[]` ends the pipeline. The file must contain the JSON array and nothing
-   else — no prose, no code fences. Also write your full report to
-   `.favetto/merge/{{ task.id }}/report.md`: the PRs reviewed, the merges, the
-   blockers left open, the remaining issues, and the continue/stop decision.
+6. **Write the spawn manifest and report.** Create
+   `.favetto/merge/{{ task.id }}/` if needed.
+   - Write the **spawn manifest** to
+     `.favetto/merge/{{ task.id }}/manifest.json`. Always write `[{}]`: it
+     launches `repo:favetto/triage_issues` as a **fresh workflow root** (so its
+     own fan-in starts a new merge run) for the next round. The merge step does
+     not stop the pipeline itself. The file must contain the JSON array and
+     nothing else — no prose, no code fences.
+   - Write your full report to `.favetto/merge/{{ task.id }}/report.md`: the PRs
+     reviewed, the merges, the blockers left open, any unlabelled PRs ignored,
+     and confirmation that triage was relaunched.
 
 Finish successfully (exit 0) even when a PR is left blocked — the manifest is
 what controls continuation and the report is where you flag blockers. When you
 are done, reply with a concise summary: each PR (number, merged or blocked) and
-whether triage was relaunched.
+confirmation that triage was relaunched.
