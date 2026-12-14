@@ -1092,7 +1092,7 @@ impl WorkflowsView {
                 "WORKFLOWS",
                 "No multi-task workflows yet",
                 "Workflows appear here once a run has more than one task. Start a multi-step pipeline from the Catalog, or spawn a task from a run, and its DAG appears here.",
-                "Single runs stay in Tasks (g t)",
+                "Single runs stay in Inbox (g i)",
             ))
     }
 

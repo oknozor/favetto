@@ -40,7 +40,8 @@ pub fn repo_visible(active_repo: Option<&str>, repo: Option<&str>) -> bool {
 ///
 /// The Catalog shows the active repo's local entries together with the global
 /// (unscoped) ones; with no active repo every entry is visible. Unlike
-/// [`repo_visible`] (Tasks/Inbox), globals stay visible while a repo is active.
+/// [`repo_visible`] (Inbox history and queue), globals stay visible while a
+/// repo is active.
 pub fn catalog_visible(active_repo: Option<&str>, repo: Option<&str>) -> bool {
     match active_repo {
         Some(active) => repo == Some(active) || repo.is_none(),

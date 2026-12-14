@@ -442,7 +442,7 @@ impl AgentView {
     }
 
     /// The panel's literal title filter, using the same text-element path and
-    /// visual vocabulary as the Tasks search field.
+    /// visual vocabulary as the Inbox search field.
     fn session_search_field(
         &self,
         theme: &Theme,

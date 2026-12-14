@@ -22,25 +22,25 @@ without relearning the product.
 │  favetto          repo: favetto        ● connected     ⌘K  ⚙       │
 ├──────────┬───────────────────────────────────────┬─────────────────┤
 │ Inbox  ! │  Needs you (2)                        │  Task detail     │
-│ Tasks    │  ┌─────────────────────────────────┐  │  name / status   │
-│ Agent    │  │ opencode · repo:favetto/plan    │  │  agent  attempt  │
-│ Catalog  │  │ awaiting permission  ▶          │  │  ── tabs ──      │
-│ Workflows│  └─────────────────────────────────┘  │  Output          │
-│ Schedules│  Recent                               │  Runs            │
-│ Settings │  …                                    │  [Cancel] [Delete]│
+│ Agent    │  ┌─────────────────────────────────┐  │  name / status   │
+│ Catalog  │  │ opencode · repo:favetto/plan    │  │  agent  attempt  │
+│ Workflows│  │ awaiting permission  ▶          │  │  ── tabs ──      │
+│ Schedules│  └─────────────────────────────────┘  │  Output          │
+│ Settings │  Run history (search + filters)       │  Runs            │
+│          │  …                                    │  [Cancel] [Delete]│
 │          │  …                                    │                   │
 └──────────┴───────────────────────────────────────┴─────────────────┘
 ```
 
-- **Navigation order** (Inbox → Tasks → Agent → Catalog → Workflows →
-  Schedules → Settings) follows the **Serial Position Effect**: the working
-  surfaces users need most (what needs me, what ran, what am I talking to) come
-  first; configuration is last.
+- **Navigation order** (Inbox → Agent → Catalog → Workflows → Schedules →
+  Settings) follows the **Serial Position Effect**: the working surfaces users
+  need most (what needs me now and what ran, what am I talking to) come first;
+  configuration is last.
 - **Three regions** — navigation, working list, detail — use the **Law of
   Common Region** and **Law of Proximity** to keep related controls inside one
-  visual boundary. The detail column always belongs to the run lists (Inbox and
-  Tasks); Workflows gains it only while a graph node's detail is open, and
-  Agent, Catalog, Schedules and Settings use the full width. On narrow windows the
+  visual boundary. The detail column always belongs to the Inbox run list;
+  Workflows gains it only while a graph node's detail is open, and Agent,
+  Catalog, Schedules and Settings use the full width. On narrow windows the
   detail becomes a pushed page instead of a third column (GPUI
   `container_query`); on wide windows the detail/list boundary is a resizable
   divider, and the Catalog's source pane has the same left-edge divider. Both
@@ -59,15 +59,14 @@ without relearning the product.
   `⌘K` (Ctrl+K) opens a searchable command palette; `⌘P` (Ctrl+P) opens a
   quick-launch picker scoped to the active repo plus the global tasks, reusing
   the Catalog's fuzzy search and launch sheet; `g`-prefixed jumps
-  (`g i`, `g t`, `g a`, `g c`, `g w`, `g s`) mirror the TUI's muscle memory
-  (**Jakob's Law**).
+  (`g i`, `g a`, `g c`, `g w`, `g s`) mirror the TUI's muscle memory
+  (**Jakob's Law**). The old `g t` still lands on Inbox as a migration alias.
 
 ### Surfaces
 
 | Surface | Job | Primary action |
 |---|---|---|
-| **Inbox** | "What needs me now?" | Open the blocked/failed run |
-| **Tasks** | All runs, filter and search | Open detail; cancel/retry |
+| **Inbox** | "What needs me now, and every run" — urgency queue plus searchable history | Open detail; cancel/retry |
 | **Agent** | A free-standing ACP conversation | Start, steer, interrupt, close |
 | **Task detail** | Understand and steer one run | Answer permission, cancel, retry, delete |
 | **Catalog** | Find and launch a definition | Start with variables |
@@ -117,7 +116,7 @@ Each row names the element, the change, and the expected effect.
 | **Peak-End Rule** | Task detail ends with a clear outcome block (succeeded/failed/cancelled + duration + usage); errors carry a copyable message and a retry action. | More vertical space in the detail pane. |
 | **Law of Common Region** | Sidebar, list and detail are three bounded surfaces with 1 px separators and consistent 12/16 px insets. | Less "edge-to-edge" density. |
 | **Law of Proximity** | Status, agent and repo form one metadata cluster; actions are separated by a spacer. | Requires consistent spacing tokens. |
-| **Miller's Law / Chunking** | Inbox groups "Needs you" vs "Recent"; task detail uses two tabs (Output, Runs) because the live feed and the durable run log are the same view; settings split into Connection / Daemon config / Agents / Appearance / About. | Some content is one click away. |
+| **Miller's Law / Chunking** | Inbox pins a short "Needs you" queue above the full run history, with a lens to isolate it; task detail uses two tabs (Output, Runs) because the live feed and the durable run log are the same view; settings split into Connection / Daemon config / Agents / Appearance / About. | Some content is one click away. |
 | **Von Restorff** | Awaiting-input rows use an accent stripe + icon; destructive buttons are the only danger-colored control on screen. | Accent must remain accessible in both themes. |
 | **Goal-Gradient** | Workflows show `done / total` and a progress bar; the task header shows `attempt n of m` when retries are configured. | Progress must not be faked when totals are unknown. |
 | **Working Memory** | The detail header stays pinned with name, status, agent, repo and elapsed time; the palette remembers the last query per session. | Slightly taller header. |
@@ -177,7 +176,7 @@ gpui/
   src/runtime.rs        # tokio thread ⇄ GPUI channel bridge
   src/state.rs          # ClientState entity: tasks, sessions, catalog, events
   src/theme.rs          # tokens + light/dark
-  src/views/{inbox,tasks,task_detail,catalog,workflows,schedules,settings}.rs
+  src/views/{inbox,task_detail,catalog,workflows,schedules,settings}.rs
   src/components/{…}    # rows, badges, buttons, banners, empty states
 ```
 

@@ -4,7 +4,7 @@
 //! before an agent starts (a missing catalog entry, a missing required variable,
 //! a worktree setup fault, a spawn manifest that could not be enqueued). Those
 //! rows are already in `tasks.list`; this module turns them into a small,
-//! persistent summary the Tasks, Workflows and Inbox surfaces can render without
+//! persistent summary the Inbox and Workflows surfaces can render without
 //! opening a hidden error popup or depending on a transient toast.
 //!
 //! The derivation is deliberately free of GPUI types so it is unit-tested

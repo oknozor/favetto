@@ -13,7 +13,7 @@ reduced-motion setting. The plans live in `docs/design/gpui-client.md`.
 
 A native desktop client for a running favetto daemon. GPUI is the GPU
 accelerated Rust UI framework the Zed editor is built on. The client mirrors the
-daemon's vocabulary (`Inbox → Tasks → Agent → Catalog → Workflows → Schedules →
+daemon's vocabulary (`Inbox → Agent → Catalog → Workflows → Schedules →
 Settings`) so users can move between the TUI and this app without relearning
 anything (docs/design/gpui-client.md §2).
 
@@ -47,26 +47,28 @@ for unavailable checkouts. Selecting a row calls `repos.activate`, closes the
 picker once the daemon reports the requested repo active (from the activation
 reply or the `catalog.updated`-driven refresh) and updates the bar and lists
 immediately; a rejection keeps the picker open with the error inline. A switch
-made by another client arrives through `catalog.updated`. Tasks/Inbox show only
-the active repo's rows, while Catalog also keeps global definitions visible,
+made by another client arrives through `catalog.updated`. Inbox shows only the
+active repo's rows, while Catalog also keeps global definitions visible,
 matching the TUI. Stopping the daemon flips the pill to
 **◌ Reconnecting (n)**; restarting recovers automatically. A rejected token
 shows **● Unauthorized** together with the token file path to fix, and the
 Reconnect action retries after the token/test daemon is corrected.
 
-Keyboard: `⌘K`/`Ctrl+K` opens the command palette, `g i`/`g t`/`g a`/`g c`/
-`g w`/`g s` jump to Inbox/Tasks/Agent/Catalog/Workflows/Schedules, `⌘,`/`Ctrl+,` opens
-Settings, `?` opens the shortcut sheet, `Esc` closes the topmost overlay or
-steps back from a pushed detail. **Tab** and **Shift+Tab** move real focus
-through the top bar, sidebar, active surface, detail column (Inbox and Tasks
-only) and status bar in visual order; **Enter** or **Space** activates the
-focused control. On the Inbox, `↑`/`↓` move the Needs you highlight, `Enter`
-opens the highlighted run, and `r` refreshes the surface.
+Keyboard: `⌘K`/`Ctrl+K` opens the command palette, `g i` (or the legacy `g t`)
+jumps to Inbox, `g a`/`g c`/`g w`/`g s` jump to Agent/Catalog/Workflows/
+Schedules, `⌘,`/`Ctrl+,` opens Settings, `?` opens the shortcut sheet, `Esc`
+closes the topmost overlay or steps back from a pushed detail. **Tab** and
+**Shift+Tab** move real focus through the top bar, sidebar, active surface,
+detail column (Inbox only) and status bar in visual order; **Enter** or
+**Space** activates the focused control.
 
-On the Tasks surface, `↑`/`↓` move (Home/End and PageUp/PageDown jump), `Enter`
-opens the run, `c` cancels and `r` retries a finished run (both confirm first,
-then update the row immediately), `/` focuses the search field, `Esc` clears
-the query, and `[`/`]` step the status filter.
+On the merged Inbox surface, `↑`/`↓` move over the pinned Needs you queue and
+the full run history (Home/End and PageUp/PageDown jump), `Enter` opens the
+highlighted run, `c` cancels a live run and `r` retries a finished one (both
+confirm first, then update the row immediately), `/` focuses the search field,
+`Esc` clears it, and `[`/`]` step the five status segments. A **Needs you**
+lens isolates the urgency queue; `F5` refreshes the surface so `r` stays
+reserved for retry.
 
 On the Agent surface (`g a`), pick an available agent and press `Enter` or `n`
 to start a free-standing `agents.start` session in the active repo's main
@@ -112,16 +114,16 @@ closes the sheet, then clears the search. Inside a sheet, `Tab`/`Shift+Tab`
 move between fields, `←`/`→` cycle a declared choice list, `⌘↵`/`Ctrl+↵`
 launches (or opens the one-shot session), and `Esc` cancels.
 
-The Inbox and Tasks surfaces load one `tasks.list` (limit 500) and `agents.list`
-snapshot on connect and follow `task.updated`, `agent.state` and `agent.event`
-pushes. A blocked session shows up without a manual refresh; overlapping pushes
+The merged Inbox loads one `tasks.list` (limit 500) and `agents.list` snapshot
+on connect and follows `task.updated`, `agent.state` and `agent.event` pushes. A blocked session shows up without a manual refresh; overlapping pushes
 coalesce into one RPC round trip. A refresh keeps the previous rows visible, so
 the list never flickers.
 
-The Inbox grouping and the filtered Tasks list are memoized on the snapshot
-revision plus the search/filter, and handed to the views as `Rc` values, so a
-render never clones or re-sorts the 500-row snapshot. The Tasks table is a
-`uniform_list`: only the visible row window is measured and painted. The
+The urgency queue, the filtered run list and the de-duplicated history are
+memoized on the snapshot revision plus the search/filter, and handed to the
+view as `Rc` values, so a render never clones or re-sorts the 500-row snapshot.
+The history is a `uniform_list`: only the visible row window is measured and
+painted. The
 detail's Output tab uses GPUI's variable-height `list` with the same lazy
 window, and the live feed is capped at 2,000 retained frames.
 
@@ -232,7 +234,7 @@ opened in the task detail immediately.
 The Workflows surface is reached with `g w`, or from a run's **View workflow**
 button when that run belongs to a workflow. It groups the current `tasks.list`
 snapshot by `root_or_self` and lists only roots with more than one task
-instance, so ordinary single-task runs stay in Tasks and Inbox. Each listed
+instance, so ordinary single-task runs stay in the Inbox history. Each listed
 workflow shows its `done / total` and a progress bar (counted from the instances
 the daemon returns, never estimated). Selecting a root loads `workflow.inspect`
 and draws its task instances as a left-to-right DAG: every node carries its display
@@ -256,7 +258,7 @@ of showing a blank panel.
 `↑`/`↓` move the node highlight in graph order (the selected node scrolls into
 view), `↵` reveals the task detail **in place** (wide windows add the detail
 column, narrow windows push it; `Esc` returns to the graph), `⇧↵` still opens the
-node in the Tasks route, `c` opens the root-cancel confirmation (it names the
+node in the Inbox route, `c` opens the root-cancel confirmation (it names the
 number of non-terminal instances) and `r` retries the highlighted failed
 instance. `[`/`]` move the root highlight without a mouse and close any open
 node detail. The same actions are available as buttons. Running nodes spin the
@@ -360,12 +362,13 @@ field blank keeps the shared token file.
 - `src/state.rs` — the single `ClientState` entity; the foreground drain task
   folds updates in and calls `cx.notify()`. It also owns the active route, the
   pushed-detail flag, the shared task snapshot (tasks + sessions + agent
-  roster), the Inbox selection, the Tasks filter/query/selection, the Catalog
-  model, the repo registry/active-repo scope, the confirmation dialog and the
-  toast. Inbox/Tasks derivations are memoized on a snapshot revision and shared
-  with `Rc`; action errors use one `copy_text` clipboard path.
+  roster), the single merged Inbox selection, its status filter, search query
+  and Needs you lens, the Catalog model, the repo registry/active-repo scope,
+  the confirmation dialog and the toast. Inbox derivations are memoized on a
+  snapshot revision and shared with `Rc`; action errors use one `copy_text`
+  clipboard path.
 - `src/repos.rs` — the pure repo model: `repos.list` registry, active-repo
-  label, Tasks/Inbox vs Catalog scoping, and the searchable picker (global row,
+  label, Inbox vs Catalog scoping, and the searchable picker (global row,
   active marker, `(missing)` repos, keyboard selection). Unit-tested without a
   window.
 - `src/conversation.rs` — the task-neutral conversation model: feed cursor,
@@ -378,13 +381,13 @@ field blank keeps the shared token file.
   name-only filtering, session-scoped collapse keys, preview state, and the
   launch/one-shot forms with required/type/choice validation. Unit-tested
   without a window.
-- `src/inbox.rs` — the pure Inbox model: Needs you vs Recent grouping, the
-  24-hour failure window, oldest-first fair-queue order, status fallbacks and
-  the compact duration/cost formatters. Unit-tested without a window.
-- `src/tasks.rs` — the pure Tasks model: the five-segment filter with
+- `src/inbox.rs` — the pure urgency model: the Needs you queue, the 24-hour
+  failure window, oldest-first fair-queue order, status fallbacks and the
+  compact duration/cost formatters. Unit-tested without a window.
+- `src/tasks.rs` — the pure run-list model: the five-segment filter with
   query-scoped counts, fuzzy matching over the task name, newest-first and
-  relevance ordering, selection resolution, and the terminal/cancellable
-  helpers behind `c`/`r`. Unit-tested without a window.
+  relevance ordering, and the terminal/cancellable helpers behind `c`/`r`.
+  Unit-tested without a window.
 - `src/workflow.rs` — the pure Workflows model: roots grouped by
   `root_or_self`, parent edges joined from the cached task rows, the
   deterministic cycle-safe left-to-right layout, graph-ordered selection,
@@ -422,8 +425,8 @@ field blank keeps the shared token file.
   (`animated_icon`, `pulse_dot`, `pulse_glyph`) used by the shell and route
   views. The focus helper enforces the 32 px minimum target.
 - `src/views/` — one entity per route plus the shared conversation panel and the
-  contextual detail view. Tasks
-  and the detail Output feed are virtualized.
+  contextual detail view. The Inbox history and the detail Output feed are
+  virtualized.
 
 ## Development
 
@@ -469,11 +472,11 @@ Deviations from the plan are recorded in this file as the chain progresses
 
 ### Step 04 deviations / additions
 
-- **Recent excludes Needs you rows.** A blocked or recently failed run is
-  already in the first group; repeating it one line below would make the
-  landing surface look busier than it is.
+- **History excludes Needs you rows.** A blocked or recently failed run is
+  already pinned in the first group; repeating it in the history below would
+  make the landing surface look busier and give one run two selection targets.
 - **Usage cost comes from live sessions.** `tasks.list` omits the run output and
-  the task row carries no usage, so a Recent row shows a cost only while an
+  the task row carries no usage, so a history row shows a cost only while an
   `agents.list` session for that task reports `cost_usd`. The detail surface
   (step 06) owns persisted per-run usage.
 - **Elapsed waiting time is the run clock.** The wire exposes `started_at` but
@@ -489,11 +492,11 @@ Deviations from the plan are recorded in this file as the chain progresses
 
 ### Step 05 deviations / additions
 
-- **One shared snapshot.** `tasks.list(500)` + `agents.list` feed both the Inbox
-  and Tasks, so the loader/command were renamed to `RefreshSnapshot` /
-  `SnapshotLoaded` / `SnapshotFailed` and both surfaces share one skeleton and
-  error state. This guarantees the Inbox and Tasks can never disagree about a
-  row, and a push burst still costs one RPC pair rather than two.
+- **One shared snapshot.** `tasks.list(500)` + `agents.list` feed the merged
+  Inbox, so the loader/command were renamed to `RefreshSnapshot` /
+  `SnapshotLoaded` / `SnapshotFailed` and the queue and history share one
+  skeleton and error state. A push burst still costs one RPC pair rather than
+  two.
 - **Pending and cancelled rows stay under All.** The daemon's six states would
   make a six-segment control a filter maze (Hick's Law). The five required
   segments own the control; the other two keep their row label and remain
@@ -503,11 +506,11 @@ Deviations from the plan are recorded in this file as the chain progresses
   selected, even with a query active. The All count is therefore the number of
   search matches, not the whole snapshot; the list header still shows the
   snapshot total.
-- **`r` means retry on Tasks.** The generic `r` refresh binding is shadowed on
-  the Tasks surface (the palette's "Refresh data" and the error Retry button
-  still refresh). `c`/`r`/`/`/`[`/`]` are registered in a `Tasks` key context,
-  and typed search text switches to a `Search` context, so nothing fires while
-  the user is typing a query.
+- **`r` means retry on Inbox.** The generic `r` refresh binding is shadowed on
+  the Inbox surface; refresh stays on `F5`, the palette's "Refresh data", the
+  toolbar button and error banners. `c`/`r`/`/`/`[`/`]`/`d` are registered in
+  an `Inbox` key context, and typed search text switches to a `Search` context,
+  so nothing fires while the user is typing a query.
 - **Keyboard filter stepping.** The segments are clickable and also reachable
   with `[`/`]`; the root keeps keyboard focus (like the palette input) instead of
   introducing a second focus ring that would compete with the list.
@@ -525,9 +528,22 @@ Deviations from the plan are recorded in this file as the chain progresses
   RPC error (the path behind the toast and rollback), and a scratch
   unknown-name task exercised both success paths: `tasks.retry` returned it to
   `pending`, and `tasks.cancel` then returned it `cancelled`.
-- **Selection stays visible.** The Tasks list scrolls the highlight into view
+- **Selection stays visible.** The Inbox history scrolls the highlight into view
   when ↑/↓, Home/End or PageUp/PageDown move it, without fighting a manual
   scroll (the scroll target only changes when the selected id does).
+
+### Inbox / Tasks merge
+
+- **One run surface.** Inbox now owns both the pinned Needs you queue and the
+  full, searchable/filterable run history; the separate Tasks route, view,
+  palette command, shortcut section and key context are gone. `g t` and the old
+  `GoTasks` action stay as aliases that land on Inbox.
+- **A run renders once.** In the default view, rows already pinned in Needs you
+  are omitted from the history below. A query or status filter shows one flat
+  filtered list (including those rows); the **Needs you** lens isolates the
+  queue and clears the query/filter first.
+- **`r` means retry.** Refresh moved to `F5`, while the palette's **Refresh
+  data** command, toolbar Retry button and error banners still refresh.
 
 ### Step 06 deviations / additions
 
@@ -570,7 +586,7 @@ Deviations from the plan are recorded in this file as the chain progresses
   **Copy code** button as the Output feed.
 - **Form editing is append/backspace at the end.** The launch and one-shot
   sheets reuse the shell's typed-character routing (the same model as the
-  palette and Tasks search); there is no cursor movement or marked-text IME
+  palette and Inbox search); there is no cursor movement or marked-text IME
   handling yet. Multiline vars use a wrapped, fixed-height text area and Enter
   inserts a newline; Tab/Shift+Tab move between fields.
 - **Required vars block the RPC, not the button.** Submit validates every field
@@ -598,9 +614,9 @@ Deviations from the plan are recorded in this file as the chain progresses
 ### Step 08 deviations / additions
 
 - **Roots come from the shared snapshot.** There is no `workflow.list` RPC, so
-  the Workflows list groups the same `tasks.list` rows the Inbox and Tasks use
+  the Workflows list groups the same `tasks.list` rows the Inbox uses
   by `root_or_self`, newest root first, and keeps only groups with more than one
-  task instance. Single-instance roots stay in Tasks and Inbox; the task detail
+  task instance. Single-instance roots stay in the Inbox history; the task detail
   hides **View workflow** and `open_workflow_for_task` refuses them. A root whose
   root task fell outside the 500-row window keeps working and is named after its
   first visible instance.
@@ -634,7 +650,7 @@ Deviations from the plan are recorded in this file as the chain progresses
   is unit-tested without a window.
 - **Only failed instances retry from Workflows.** `r` and the detail panel's
   Retry call `workflow.retry` for a `failed` row; succeeded/cancelled rows stay
-  retryable from the Tasks surface, which already has the broader terminal rule.
+  retryable from the Inbox surface, which already has the broader terminal rule.
 - **Cancel is root-scoped and counted.** `c` (or **Cancel root**) opens a
   confirmation naming the exact non-terminal count. The optimistic write marks
   every non-terminal row terminal; a rejected RPC restores the previous detail,
@@ -647,8 +663,8 @@ Deviations from the plan are recorded in this file as the chain progresses
   `DetailView` on the Workflows route: wide windows gain the detail column only
   while a detail is open, narrow windows push the page. Output, events,
   permission/elicitation prompts and Retry are the same components as Inbox and
-  Tasks; `Esc` closes the panel, switching roots closes it, and `⇧↵` remains the
-  explicit jump to the Tasks route.
+  Inbox; `Esc` closes the panel, switching roots closes it, and `⇧↵` remains the
+  explicit jump to the Inbox route.
 - **Direct starts explain themselves.** A run whose snapshot row has no
   `root_id` is its own root (`root_or_self`). When it has spawned or unblocked
   another task the workflow is listed and a banner explains that the run is its
@@ -736,8 +752,7 @@ under keyboard-only use, failure, long lists and reduced-motion preferences.
 
 | Surface | Loading | Empty | Error / unauthorized |
 |---|---|---|---|
-| Inbox | static skeleton, previous rows stay | calm empty state + Catalog hint | full error panel with **Copy error** + Retry; refresh failures keep rows and show a copyable banner; unauthorized names the token path |
-| Tasks | skeleton, previous rows stay | “No runs yet” vs “No matches” reset | full error panel / copyable banner; unauthorized names the token path |
+| Inbox | static skeleton, previous rows stay | “No runs yet” vs “No matches” reset, with a calm “nothing needs you” line above the history | full error panel with **Copy error** + Retry; refresh failures keep rows and show a copyable banner; unauthorized names the token path |
 | Task detail | per-tab skeleton | terminal vs running output, empty feed, no attempts | per-tab error state with **Copy error** + Retry; a failed refresh keeps the older feed and shows a banner |
 | Catalog | skeleton | no definitions vs no search matches | full error panel / banner + preview error with **Copy error** + Retry |
 | Workflows | root-list skeleton + inspect skeleton | no multi-task workflows vs root without instances | root-list error and inspect error with **Copy error** + Retry; a stale snapshot keeps the older roots |
@@ -763,10 +778,10 @@ and no message is conveyed by motion alone.
 
 #### Performance
 
-- `ClientState` memoizes the Inbox grouping and the filtered Tasks list on a
-  snapshot revision plus query/filter, and returns `Rc` handles. A render no
-  longer re-groups or clones the 500-row snapshot.
-- The Tasks table is a `uniform_list` (38 px rows); only the visible range is
+- `ClientState` memoizes the Needs you queue, the filtered run list and the
+  de-duplicated history on a snapshot revision plus query/filter, and returns
+  `Rc` handles. A render no longer re-groups or clones the 500-row snapshot.
+- The Inbox history is a `uniform_list` (38 px rows); only the visible range is
   measured and painted, and keyboard selection reveals the row.
 - The detail Output feed is GPUI's variable-height `list`, rebuilt only when the
   selected source (event feed or summary fallback) or its revision changes. A
@@ -779,8 +794,9 @@ and no message is conveyed by motion alone.
 
 Run on the local daemon with the pointer used only to give the window focus:
 
-1. `g t` → Tasks; `↑`/`↓`, `Home`/`End`, `PageUp`/`PageDown` move the
-   highlight; `↵` opened a run; Tab reached the detail tabs and header actions.
+1. `g i` (or legacy `g t`) → Inbox; `↑`/`↓`, `Home`/`End`, `PageUp`/`PageDown`
+   move the highlight across Needs you and the history; `↵` opened a run; Tab
+   reached the detail tabs and header actions.
 2. `g c` → Catalog; `↓` changed the definition; `↵` opened the launch sheet;
    `Tab` moved through the declared vars; `←`/`→` toggled the `supervise` /
    `escalate` choice; `Esc` closed the sheet without sending anything. `h`
@@ -809,7 +825,7 @@ path remains covered by the step-05 live RPC check and its unit tests.
 
 | # | Question | Finding | Fix in this step |
 |---|---|---|---|
-| 1 | What decision is the user making, and how many options compete? | Inbox and Tasks still have one primary action; Catalog separates launch from one-shot. Selected filter/chips were color-only. | Added `✓` markers to selected filters, choices, theme and density; kept one primary per surface. |
+| 1 | What decision is the user making, and how many options compete? | Inbox has one primary action; Catalog separates launch from one-shot. Selected filter/chips were color-only. | Added `✓` markers to selected filters, choices, theme and density; kept one primary per surface. |
 | 2 | What must the user remember? | The detail header, palette recents and catalog collapse were already persistent. | Memoized derivations and kept the selection/scroll position across live refreshes. |
 | 3 | Are related things grouped and unrelated separated? | Three regions and cards were sound; error actions were scattered as text. | Copy + Retry now form one action cluster on every failure surface; spacing follows `theme.rs`. |
 | 4 | Is the primary action the most distinct thing? | Launch/Save were 40 px, but the Catalog “Start with variables” and permission buttons were smaller and quieter. | Raised both to the 40 px primary token; danger remains the only danger-colored action. |
@@ -817,7 +833,7 @@ path remains covered by the step-05 live RPC check and its unit tests.
 | 6 | Does the flow match conventions? | `g` jumps and arrows did, but Tab did nothing because GPUI has no built-in traversal. | Added explicit `FocusNext`/`FocusPrev`, visible rings and shell focus after navigation. |
 | 7 | What happens at the peak and the end, especially after error? | The outcome block existed, but a failure could end in a bare string. | Every failure now ends with Copy error + Retry; the transport keeps the older feed. |
 | 8 | What input might be rejected unnecessarily? | Endpoint forms and typed values were liberal; choice-only vars required typing an exact string. | `←`/`→` cycles declared choices; the schedule task picker uses `↑`/`↓`. |
-| 9 | Which 20% carries 80% of the value? | Inbox → Tasks → detail is the core loop; large snapshots were re-rendered. | Virtualized the task and event lists and cached the derivations. |
+| 9 | Which 20% carries 80% of the value? | Inbox → detail is the core loop; large snapshots were re-rendered. | Virtualized the task and event lists and cached the derivations. |
 | 10 | Are we reducing complexity or moving it to the user? | SSE reconnect, resume cursors and rollback are absorbed by the client; Workflows exposes the raw complexity only as a laid-out graph, counts and progress. | Kept that model; added copyable diagnostics rather than more controls. |
 
 #### Known limitations
@@ -851,7 +867,7 @@ path remains covered by the step-05 live RPC check and its unit tests.
 - **The Workflows graph and root list are not virtualized.** They are derived
   from the same 500-row snapshot; the first 500 roots are still painted. The
   graph itself paints one card per instance (roots are tens, not thousands).
-  The Tasks table and the detail Output feed, which are the long scroll
+  The Inbox history and the detail Output feed, which are the long scroll
   surfaces, are virtualized.
 - **Motion is limited to live state.** The toast fade, the running glyph
   spinner, the armed Follow dot, the connection retry ring and the Settings

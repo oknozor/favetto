@@ -11,8 +11,9 @@ These are the only supported clients. A native Android app is future work.
 
 The desktop client is a native GUI built with [GPUI](https://gpui.rs/), the
 GPU-accelerated Rust UI framework behind Zed. It talks to the same daemon as the
-TUI and shows the same vocabulary: Inbox, Tasks, Agent, Catalog, Workflows,
-Schedules and Settings.
+TUI and shows the same vocabulary: Inbox, Agent, Catalog, Workflows, Schedules
+and Settings. The Inbox merges the urgency queue with the full searchable run
+history.
 
 ## Prerequisites
 
@@ -112,14 +113,15 @@ startup seeds.
 |----------|--------|
 | `⌘K` / `Ctrl+K` | Command palette |
 | `⌘P` / `Ctrl+P` | Quick-launch a task (active repo + global tasks) |
-| `g i`, `g t`, `g a`, `g c`, `g w`, `g s` | Jump to Inbox, Tasks, Agent, Catalog, Workflows, Schedules |
+| `g i` (or legacy `g t`), `g a`, `g c`, `g w`, `g s` | Jump to Inbox, Agent, Catalog, Workflows, Schedules |
 | `⌘,` / `Ctrl+,` | Settings |
 | `Ctrl+Tab` / `Ctrl+Shift+Tab` | Next / previous Settings section |
 | `?` | Shortcut sheet |
 | `Esc` | Close the topmost overlay or step back |
 
-Tasks, Agent, Catalog and Workflows have surface-local keys for search, cancel,
-retry, start, interrupt and launch; the shortcut sheet lists them all.
+Inbox, Agent, Catalog and Workflows have surface-local keys for search, cancel,
+retry, start, interrupt and launch; the shortcut sheet lists them all. On the
+merged Inbox, `r` retries a finished run and `F5` refreshes the surface.
 
 ### Agent panel
 

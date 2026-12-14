@@ -7,12 +7,12 @@
 //! (label > namespace > metadata) while the matcher's own score still orders
 //! rows inside one field.
 //!
-//! The Catalog and Tasks surfaces deliberately pass one field: the visible
+//! The Catalog and Inbox history deliberately pass one field: the visible
 //! title. Prompts and row metadata are documentation here, not haystacks.
 //!
-//! The Catalog, Tasks, command palette, repo picker and slash completion all
-//! use this module so their normalization, term rules and case folding cannot
-//! drift apart.
+//! The Catalog, Inbox history, command palette, repo picker and slash
+//! completion all use this module so their normalization, term rules and case
+//! folding cannot drift apart.
 
 use fuzzy_matcher::skim::SkimMatcherV2;
 use fuzzy_matcher::FuzzyMatcher;

@@ -40,20 +40,13 @@ pub struct Command {
 }
 
 /// The palette's commands, in canonical (Serial Position) order.
-pub const COMMANDS: [Command; 10] = [
+pub const COMMANDS: [Command; 9] = [
     Command {
         id: "nav-inbox",
         label: "Go to Inbox",
-        keywords: "inbox needs you blocked awaiting permission failed navigation jump",
+        keywords: "inbox tasks runs list filter search needs you blocked awaiting permission failed navigation jump",
         shortcut: Some("g i"),
         kind: CommandKind::Navigate(Route::Inbox),
-    },
-    Command {
-        id: "nav-tasks",
-        label: "Go to Tasks",
-        keywords: "tasks runs list filter search navigation jump",
-        shortcut: Some("g t"),
-        kind: CommandKind::Navigate(Route::Tasks),
     },
     Command {
         id: "nav-agent",
@@ -296,7 +289,8 @@ mod tests {
         for (query, expected) in [
             ("inbox", "nav-inbox"),
             ("inb", "nav-inbox"),
-            ("tasks", "nav-tasks"),
+            ("tasks", "nav-inbox"),
+            ("runs", "nav-inbox"),
             ("agent", "nav-agent"),
             ("catalog", "nav-catalog"),
             ("workflows", "nav-workflows"),
@@ -354,7 +348,7 @@ mod tests {
             .iter()
             .map(|command| command.id)
             .collect();
-        assert_eq!(&ids[..2], ["nav-tasks", "refresh"]);
+        assert_eq!(&ids[..2], ["nav-inbox", "refresh"]);
     }
 
     #[test]
@@ -362,7 +356,7 @@ mod tests {
         let mut palette = palette_with("tasks");
         assert_eq!(
             palette.selected_command().map(|c| c.kind),
-            Some(CommandKind::Navigate(Route::Tasks))
+            Some(CommandKind::Navigate(Route::Inbox))
         );
         palette.move_selection(-1);
         assert_eq!(palette.selected(), 0, "single match wraps to itself");
@@ -409,7 +403,7 @@ mod tests {
         let mut palette = CommandPalette::default();
         for (query, expected) in [
             ("inbox", "nav-inbox"),
-            ("tasks", "nav-tasks"),
+            ("tasks", "nav-inbox"),
             ("agent", "nav-agent"),
             ("catalog", "nav-catalog"),
             ("workflows", "nav-workflows"),
@@ -434,12 +428,12 @@ mod tests {
         // Re-activating an existing recent moves it to the front without duplicating.
         palette.set_query("tasks".into());
         palette.activate();
-        assert_eq!(palette.recent.first(), Some(&"nav-tasks"));
+        assert_eq!(palette.recent.first(), Some(&"nav-inbox"));
         assert_eq!(
             palette
                 .recent
                 .iter()
-                .filter(|id| **id == "nav-tasks")
+                .filter(|id| **id == "nav-inbox")
                 .count(),
             1
         );

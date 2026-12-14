@@ -1,12 +1,11 @@
 //! The Inbox model: the pure "what needs me now?" aggregation.
 //!
 //! [`ClientState`](crate::state::ClientState) stores the raw `tasks.list` rows
-//! and the flattened `agents.list` sessions; this module turns them into the two
-//! groups the surface renders (docs/design/gpui-client.md §1, Miller's Law):
-//!
-//! - **Needs you**: sessions blocked on the user plus failed tasks from the last
-//!   [`FAILED_WINDOW_HOURS`] hours, oldest waiting first (a fair queue).
-//! - **Recent**: the newest tasks, one line each, newest first.
+//! and the flattened `agents.list` sessions; this module turns them into the
+//! urgency queue the merged surface pins above the full run history
+//! (docs/design/gpui-client.md §1, Miller's Law): sessions blocked on the user
+//! plus failed tasks from the last [`FAILED_WINDOW_HOURS`] hours, oldest
+//! waiting first (a fair queue). History itself is built by [`crate::tasks`].
 //!
 //! It is deliberately free of GPUI types so sorting, status derivation and
 //! formatting are unit-tested without a window (docs §4, "Tests").
@@ -25,9 +24,6 @@ use crate::repos::repo_visible;
 
 /// How far back a failure still counts as "needs you".
 pub const FAILED_WINDOW_HOURS: i64 = 24;
-
-/// How many rows the Recent group shows.
-pub const RECENT_LIMIT: usize = 20;
 
 /// The `repo:<name>/<path>` namespace prefix used by the daemon (Jakob's Law:
 /// the desktop client spells tasks the same way the TUI and web do).
@@ -155,58 +151,17 @@ pub struct NeedsRow {
     pub detail_is_permission: bool,
 }
 
-/// One row of the Recent group.
-#[derive(Clone, Debug, PartialEq)]
-pub struct RecentRow {
-    /// The task id.
-    pub task_id: Uuid,
-    /// The task's current status.
-    pub status: StatusKind,
-    /// The task name with the repo prefix stripped.
-    pub name: String,
-    /// The agent's generated session title, when it reported one.
-    pub session_title: Option<String>,
-    /// The repo namespace, when the task is repo-local.
-    pub repo: Option<String>,
-    /// Elapsed time for a live run, total time for a finished one.
-    pub duration: Option<Duration>,
-    /// Usage cost reported by the task's live agent session, when known. The
-    /// amount keeps its reported unit so a credits value is never shown as USD.
-    pub cost: Option<AgentCost>,
-    /// Creation time, used for the newest-first order.
-    pub created_at: Timestamp,
-}
-
-/// Both groups, already sorted.
+/// The urgency queue, already sorted oldest-first.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct InboxRows {
     /// Oldest waiting first.
     pub needs: Vec<NeedsRow>,
-    /// Newest first, capped at [`RECENT_LIMIT`].
-    pub recent: Vec<RecentRow>,
 }
 
 impl InboxRows {
-    /// True when the daemon returned nothing to show.
-    pub fn is_empty(&self) -> bool {
-        self.needs.is_empty() && self.recent.is_empty()
-    }
-
     /// The Inbox badge count (blocked + recently failed).
     pub fn needs_count(&self) -> u32 {
         u32::try_from(self.needs.len()).unwrap_or(u32::MAX)
-    }
-
-    /// Every selectable row in visual order (Needs you first, then Recent).
-    ///
-    /// Recent rows are always task-backed, so they synthesize [`InboxKey::Task`]
-    /// and participate in the same `↑`/`↓`/`Enter` selection as the top group.
-    pub fn keys(&self) -> Vec<InboxKey> {
-        self.needs
-            .iter()
-            .map(|row| row.key.clone())
-            .chain(self.recent.iter().map(|row| InboxKey::Task(row.task_id)))
-            .collect()
     }
 }
 
@@ -216,7 +171,7 @@ fn request_message(request: &AwaitingInputReason) -> Option<String> {
     (!message.is_empty()).then(|| message.to_string())
 }
 
-/// Build both groups from a `tasks.list` snapshot and the flattened
+/// Build the Needs you queue from a `tasks.list` snapshot and the flattened
 /// `agents.list` sessions, scoped to `active_repo`.
 ///
 /// An awaiting session is authoritative even when its task row still says
@@ -228,7 +183,7 @@ fn request_message(request: &AwaitingInputReason) -> Option<String> {
 ///
 /// `launch_failures` is the unfiltered derivation; `dismissed_launch_failures`
 /// removes the acknowledged ones. A dismissed launch failure no longer keeps its
-/// old row in Needs you, while the run itself still appears in Recent.
+/// old row in Needs you, while the run itself stays in the run history.
 pub fn build(
     tasks: &[Task],
     sessions: &[AgentSessionInfo],
@@ -301,7 +256,7 @@ pub fn build(
                 let since = task.finished_at.unwrap_or(task.created_at);
                 let launch_failure = launch_by_task.get(&task.id).copied();
                 // An acknowledged launch failure no longer forces a Needs you
-                // row; the run stays available in Recent (and in Tasks).
+                // row; the run stays available in the history list.
                 if launch_failure.is_none() && all_launch_by_task.contains_key(&task.id) {
                     continue;
                 }
@@ -432,63 +387,7 @@ pub fn build(
             .then_with(|| left.key.cmp(&right.key))
     });
 
-    let mut costs: HashMap<&str, AgentCost> = HashMap::new();
-    for session in sessions {
-        let (Some(task_id), Some(usage)) = (session.task_id.as_deref(), session.usage.as_ref())
-        else {
-            continue;
-        };
-        if let Some(cost) = usage.reported_cost().filter(|cost| cost.amount.is_finite()) {
-            match costs.entry(task_id) {
-                std::collections::hash_map::Entry::Occupied(mut entry) => {
-                    entry.get_mut().merge(&cost);
-                }
-                std::collections::hash_map::Entry::Vacant(entry) => {
-                    entry.insert(cost);
-                }
-            }
-        }
-    }
-
-    let mut recent: Vec<RecentRow> = tasks
-        .iter()
-        .filter(|task| repo_visible(active_repo, task_repo(&task.name)))
-        .filter(|task| !needs_task_ids.contains(&task.id))
-        .map(|task| RecentRow {
-            task_id: task.id,
-            status: StatusKind::from_task_status(task.status),
-            name: task_display_name(&task.name).to_string(),
-            session_title: titles_by_task
-                .get(task.id.to_string().as_str())
-                .map(String::as_str)
-                .or(task.session_title.as_deref())
-                .and_then(normalized_title),
-            repo: task_repo(&task.name).map(str::to_string),
-            duration: task_duration(task, now),
-            // A live session wins; a finished run falls back to the usage
-            // persisted on its latest attempt so the row keeps its cost after
-            // the session leaves the registry.
-            cost: costs
-                .get(task.id.to_string().as_str())
-                .cloned()
-                .or_else(|| {
-                    task.latest_usage
-                        .as_ref()
-                        .and_then(|usage| usage.reported_cost())
-                        .filter(|cost| cost.amount.is_finite())
-                }),
-            created_at: task.created_at,
-        })
-        .collect();
-    recent.sort_by(|left, right| {
-        right
-            .created_at
-            .cmp(&left.created_at)
-            .then_with(|| right.task_id.cmp(&left.task_id))
-    });
-    recent.truncate(RECENT_LIMIT);
-
-    InboxRows { needs, recent }
+    InboxRows { needs }
 }
 
 /// The repo namespace of a `repo:<name>/<path>` task name.
@@ -565,7 +464,7 @@ pub fn task_duration(task: &Task, now: Timestamp) -> Option<Duration> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use favetto_wire::model::{AgentUsage, AwaitingInputReason, Failure, FailureKind};
+    use favetto_wire::model::{AwaitingInputReason, Failure, FailureKind};
 
     /// The default test path: no launch failure has been dismissed.
     fn build(
@@ -691,19 +590,14 @@ mod tests {
     }
 
     #[test]
-    fn failures_older_than_the_window_are_only_recent() {
+    fn failures_older_than_the_window_are_not_needs_you() {
         let now = at(0);
         let mut old = task(1, "nightly", TaskStatus::Failed, at(-2_000));
         old.finished_at = Some(at(-(FAILED_WINDOW_HOURS * 60 + 1)));
         let fresh = task(2, "fresh", TaskStatus::Succeeded, at(-10));
-        let fresh_id = fresh.id;
-        let old_id = old.id;
 
         let rows = build(&[old, fresh], &[], None, now);
         assert!(rows.needs.is_empty());
-        assert_eq!(rows.recent.len(), 2);
-        assert_eq!(rows.recent[0].task_id, fresh_id);
-        assert_eq!(rows.recent[1].task_id, old_id);
     }
 
     /// A launch failure is a broken workflow, not a transient run failure: it
@@ -746,7 +640,7 @@ mod tests {
     }
 
     /// Once the user acknowledges the banner, the old launch failure stops
-    /// keeping its row in Needs you; the run itself stays in Recent.
+    /// keeping its row in Needs you; the run itself stays in the history.
     #[test]
     fn a_dismissed_launch_failure_leaves_needs_you() {
         let now = at(0);
@@ -779,16 +673,10 @@ mod tests {
                 .any(|row| row.key.task_id() == Some(Uuid::from_u128(2))),
             "dismissed launch failure must leave Needs you"
         );
-        assert!(
-            rows.recent
-                .iter()
-                .any(|row| row.task_id == Uuid::from_u128(2)),
-            "the run itself must remain available"
-        );
     }
 
     /// Even inside the 24-hour window, a dismissed launch failure is not a
-    /// recurring "needs you" obligation; the run stays in Recent.
+    /// recurring "needs you" obligation; the run stays in the history.
     #[test]
     fn a_dismissed_recent_launch_failure_leaves_needs_you() {
         let now = at(0);
@@ -818,38 +706,6 @@ mod tests {
             .needs
             .iter()
             .any(|row| row.key.task_id() == Some(Uuid::from_u128(2))));
-        assert!(rows
-            .recent
-            .iter()
-            .any(|row| row.task_id == Uuid::from_u128(2)));
-    }
-
-    #[test]
-    fn recent_is_newest_first_capped_and_excludes_needs_you() {
-        let now = at(0);
-        let mut awaiting = task(999, "blocked", TaskStatus::AwaitingInput, at(-5));
-        awaiting.started_at = Some(at(-5));
-        let mut tasks = vec![awaiting];
-        for index in 0..(RECENT_LIMIT + 5) {
-            tasks.push(task(
-                100 + index as u128,
-                "run",
-                TaskStatus::Succeeded,
-                at(-(index as i64) - 1),
-            ));
-        }
-
-        let rows = build(&tasks, &[], None, now);
-        assert_eq!(rows.needs.len(), 1);
-        assert_eq!(rows.recent.len(), RECENT_LIMIT);
-        assert!(rows
-            .recent
-            .iter()
-            .all(|row| row.task_id != Uuid::from_u128(999)));
-        assert!(rows
-            .recent
-            .windows(2)
-            .all(|pair| pair[0].created_at >= pair[1].created_at));
     }
 
     #[test]
@@ -902,7 +758,6 @@ mod tests {
         assert_eq!(rows.needs[0].task_name, "live");
         assert_eq!(rows.needs[0].detail.as_deref(), Some("Allow the deploy?"));
         assert!(rows.needs[0].detail_is_permission);
-        assert!(rows.recent.is_empty());
     }
 
     #[test]
@@ -917,71 +772,10 @@ mod tests {
         )];
         let rows = build(&[done], &sessions, None, now);
         assert!(rows.needs.is_empty());
-        assert_eq!(rows.recent.len(), 1);
     }
 
     #[test]
-    fn recent_usage_cost_comes_from_the_matching_session() {
-        let now = at(0);
-        let mut done = task(7, "repo:favetto/costly", TaskStatus::Succeeded, at(-10));
-        done.started_at = Some(at(-9));
-        done.finished_at = Some(at(-2));
-        let mut live = session("s7", Some(done.id), "opencode", None);
-        live.usage = Some(AgentUsage {
-            cost_usd: Some(0.0123),
-            ..AgentUsage::default()
-        });
-
-        let rows = build(&[done], &[live], None, now);
-        let row = rows.recent.first().expect("recent row");
-        assert_eq!(row.repo.as_deref(), Some("favetto"));
-        assert_eq!(row.name, "costly");
-        assert_eq!(row.duration, Some(Duration::from_secs(7 * 60)));
-        assert_eq!(format_cost(row.cost.as_ref()).as_deref(), Some("$0.0123"));
-    }
-
-    #[test]
-    fn recent_cost_falls_back_to_the_task_usage_after_the_session_closes() {
-        let now = at(0);
-        let mut done = task(8, "repo:favetto/finished", TaskStatus::Succeeded, at(-10));
-        done.finished_at = Some(at(-2));
-        done.latest_usage = Some(AgentUsage {
-            input_tokens: 40,
-            output_tokens: 8,
-            cost_usd: Some(0.0312),
-            ..AgentUsage::default()
-        });
-
-        let rows = build(&[done], &[], None, now);
-        let row = rows.recent.first().expect("recent row");
-        assert_eq!(format_cost(row.cost.as_ref()).as_deref(), Some("$0.0312"));
-    }
-
-    #[test]
-    fn running_tasks_use_the_current_time_for_duration() {
-        let now = at(0);
-        let mut running = task(1, "live", TaskStatus::Running, at(-30));
-        running.started_at = Some(at(-30));
-        let rows = build(&[running], &[], None, now);
-        assert_eq!(rows.recent[0].duration, Some(Duration::from_secs(30 * 60)));
-    }
-
-    #[test]
-    fn selectable_keys_cover_both_groups_in_visual_order() {
-        let now = at(0);
-        let mut awaiting = task(1, "blocked", TaskStatus::AwaitingInput, at(-10));
-        awaiting.started_at = Some(at(-10));
-        let done = task(2, "done", TaskStatus::Succeeded, at(-5));
-        let done_id = done.id;
-        let rows = build(&[awaiting, done], &[], None, now);
-        assert_eq!(
-            rows.keys(),
-            vec![InboxKey::Task(Uuid::from_u128(1)), InboxKey::Task(done_id)]
-        );
-    }
-
-    #[test]
-    fn the_active_repo_scopes_needs_you_and_recent_rows() {
+    fn the_active_repo_scopes_needs_you_rows() {
         let now = at(0);
         let mut local = task(1, "repo:favetto/triage", TaskStatus::AwaitingInput, at(-10));
         local.started_at = Some(at(-10));
@@ -992,7 +786,6 @@ mod tests {
         let scoped = build(&[local, failed, global], &[orphan], Some("favetto"), now);
         assert_eq!(scoped.needs.len(), 1);
         assert_eq!(scoped.needs[0].task_name, "triage");
-        assert_eq!(scoped.recent.len(), 0);
 
         let all = build(
             &[
@@ -1010,11 +803,6 @@ mod tests {
             now,
         );
         assert_eq!(all.needs.len(), 1, "the orphan session is visible globally");
-        assert_eq!(
-            all.recent.len(),
-            3,
-            "global rows are visible with no active repo"
-        );
     }
 
     #[test]
@@ -1023,49 +811,11 @@ mod tests {
         let mut awaiting = task(1, "repo:favetto/triage", TaskStatus::AwaitingInput, at(-10));
         awaiting.started_at = Some(at(-10));
         awaiting.session_title = Some("Old persisted title".to_string());
-        let mut done = task(2, "repo:favetto/done", TaskStatus::Succeeded, at(-5));
-        done.session_title = Some("Finished title".to_string());
-
         let mut awaiting_session = session("s1", Some(awaiting.id), "opencode", None);
         awaiting_session.title = Some("  Live triage  ".to_string());
-        let mut done_session = session("s2", Some(done.id), "opencode", None);
-        done_session.title = Some(" Live run ".to_string());
 
-        let rows = build(
-            &[awaiting, done],
-            &[awaiting_session, done_session],
-            None,
-            now,
-        );
+        let rows = build(&[awaiting], &[awaiting_session], None, now);
         assert_eq!(rows.needs[0].session_title.as_deref(), Some("Live triage"));
-        assert_eq!(rows.recent[0].session_title.as_deref(), Some("Live run"));
-    }
-
-    #[test]
-    fn finished_rows_fall_back_to_the_persisted_task_title() {
-        let now = at(0);
-        let mut done = task(1, "repo:favetto/done", TaskStatus::Succeeded, at(-5));
-        done.session_title = Some("Persisted title".to_string());
-
-        let rows = build(&[done], &[], None, now);
-        assert_eq!(
-            rows.recent[0].session_title.as_deref(),
-            Some("Persisted title")
-        );
-    }
-
-    #[test]
-    fn empty_and_whitespace_only_titles_are_ignored() {
-        let now = at(0);
-        let mut done = task(1, "done", TaskStatus::Succeeded, at(-10));
-        done.session_title = Some("   ".to_string());
-        let mut running = task(2, "live", TaskStatus::Running, at(-5));
-        running.started_at = Some(at(-5));
-        let mut live = session("s2", Some(running.id), "opencode", None);
-        live.title = Some("\t \n".to_string());
-
-        let rows = build(&[done, running], &[live], None, now);
-        assert!(rows.recent.iter().all(|row| row.session_title.is_none()));
     }
 
     #[test]

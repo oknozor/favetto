@@ -633,7 +633,7 @@ pub enum TextTarget {
     RepoPicker,
     /// The Ctrl+P quick-launch task picker search field.
     QuickTaskPicker,
-    /// The Tasks search field.
+    /// The merged Inbox search field.
     TasksSearch,
     /// The Agent session panel's title filter.
     AgentSessionSearch,
