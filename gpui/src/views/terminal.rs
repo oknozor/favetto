@@ -70,6 +70,16 @@ struct TerminalCache {
     /// `(configured family, resolved family)` so the font database is only
     /// queried when the preference changes.
     resolved_font: Option<(String, String)>,
+    #[cfg(test)]
+    cursor_probe: Option<CursorProbe>,
+}
+
+/// What the last prepared frame painted for the active cursor.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct CursorProbe {
+    cells: usize,
+    overlays: usize,
 }
 
 /// The resolved font metrics for one render.
@@ -134,6 +144,8 @@ pub struct TerminalView {
     selection_anchor: Option<GridPoint>,
     /// The active drag on the panel's top border, if any.
     resize: Option<ResizeStart>,
+    /// Focus listeners notify the view so the cursor repaints immediately.
+    focus_hooked: bool,
 }
 
 impl TerminalView {
@@ -147,9 +159,23 @@ impl TerminalView {
             marked_text: None,
             selection_anchor: None,
             resize: None,
+            focus_hooked: false,
         };
         view.start_poll(cx);
         view
+    }
+
+    fn hook_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.focus_hooked {
+            return;
+        }
+        self.focus_hooked = true;
+        let focus = self.focus.clone();
+        cx.on_focus(&focus, window, |_this, _window, cx| cx.notify())
+            .detach();
+        let focus = self.focus.clone();
+        cx.on_blur(&focus, window, |_this, _window, cx| cx.notify())
+            .detach();
     }
 
     /// Drain PTY/emulator events without blocking the UI thread.
@@ -868,6 +894,7 @@ pub fn fit_terminal_height(desired: f32, viewport_height: f32) -> f32 {
 
 impl Render for TerminalView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.hook_focus(window, cx);
         let theme = *self.state.read(cx).theme(window.appearance());
         let terminal_config = self.state.read(cx).terminal_config().clone();
         let font = TerminalFont::new(
@@ -877,7 +904,6 @@ impl Render for TerminalView {
             window,
         );
         let line_height = font.line_height;
-        let focused = self.focus.is_focused(window);
         let tab_strip = self.tab_strip(&theme, cx);
         let notice = self.notice_body(&theme, cx);
         let footer = self.finished_footer(&theme, cx);
@@ -950,14 +976,6 @@ impl Render for TerminalView {
                 },
             );
 
-        let focus_ring = focused.then(|| {
-            div()
-                .absolute()
-                .inset(px(1.0))
-                .border_1()
-                .border_color(theme.colors.accent)
-        });
-
         div()
             .id("terminal-panel")
             .debug_selector(|| "terminal-panel".to_string())
@@ -984,8 +1002,11 @@ impl Render for TerminalView {
             .child(tab_strip)
             .child(body)
             .when_some(footer, |panel, footer| panel.child(footer))
-            .when_some(focus_ring, |panel, ring| panel.child(ring))
     }
+}
+
+fn cursor_is_visible(focused: bool, display_offset: usize, shape: CursorShape) -> bool {
+    focused && display_offset == 0 && shape != CursorShape::Hidden
 }
 
 fn prepaint_terminal(
@@ -998,6 +1019,7 @@ fn prepaint_terminal(
     cx: &mut App,
 ) -> TerminalFrame {
     let view = view.read(cx);
+    let focused = view.focus.is_focused(window);
     let Some(tab) = view.panel.active_tab() else {
         return TerminalFrame {
             rows: Vec::new(),
@@ -1031,6 +1053,8 @@ fn prepaint_terminal(
         tab.resize(TerminalSize::new(columns, rows).with_cell_size(cell_width, line_height));
     }
 
+    #[cfg(test)]
+    let mut cursor_cells = 0usize;
     let (cells, screen_lines, display_offset) = {
         let term = term.lock();
         let mut content = term.renderable_content();
@@ -1063,9 +1087,12 @@ fn prepaint_terminal(
                     bg = Hsla::from(theme.terminal.selection).opacity(0.34);
                 }
             }
-            let cursor_here = display_offset == 0
-                && cursor.shape != CursorShape::Hidden
+            let cursor_here = cursor_is_visible(focused, display_offset, cursor.shape)
                 && cursor.point == indexed.point;
+            #[cfg(test)]
+            if cursor_here {
+                cursor_cells += 1;
+            }
             if cursor_here && cursor.shape == CursorShape::Block {
                 bg = Hsla::from(theme.terminal.cursor);
                 fg = Hsla::from(theme.terminal.background);
@@ -1217,6 +1244,13 @@ fn prepaint_terminal(
             display_offset,
             tab: Some(tab.id()),
         });
+        #[cfg(test)]
+        {
+            cache.cursor_probe = Some(CursorProbe {
+                cells: cursor_cells,
+                overlays: frame_rows.iter().map(|row| row.overlays.len()).sum(),
+            });
+        }
     }
 
     TerminalFrame {
@@ -1573,6 +1607,7 @@ impl TerminalView {
 mod tests {
     use super::*;
     use crate::terminal::TERMINAL_PANEL_DEFAULT_HEIGHT;
+    use alacritty_terminal::vte::ansi::{Handler, Processor};
     use gpui::{
         point, size, Bounds, TestAppContext, VisualTestContext, Window, WindowBounds, WindowOptions,
     };
@@ -1614,6 +1649,171 @@ mod tests {
         let cx = VisualTestContext::from_window(*window, cx);
         cx.run_until_parked();
         (view, cx)
+    }
+
+    fn advance_term(cx: &mut VisualTestContext, view: &Entity<TerminalView>, bytes: &[u8]) {
+        cx.update(|_window, cx| {
+            let view = view.read(cx);
+            let term = view
+                .panel
+                .active_tab()
+                .and_then(|tab| tab.term())
+                .expect("active terminal");
+            let mut term = term.lock();
+            let mut processor: Processor = Processor::new();
+            processor.advance(&mut *term, bytes);
+        });
+    }
+
+    fn set_cursor_shape(
+        cx: &mut VisualTestContext,
+        view: &Entity<TerminalView>,
+        shape: CursorShape,
+    ) {
+        cx.update(|_window, cx| {
+            let view = view.read(cx);
+            let term = view
+                .panel
+                .active_tab()
+                .and_then(|tab| tab.term())
+                .expect("active terminal");
+            let mut term = term.lock();
+            term.set_cursor_shape(shape);
+        });
+    }
+
+    fn redraw(cx: &mut VisualTestContext, view: &Entity<TerminalView>) {
+        cx.update(|_window, cx| {
+            view.update(cx, |_view, cx| cx.notify());
+        });
+        cx.run_until_parked();
+    }
+
+    fn cursor_probe(cx: &mut VisualTestContext, view: &Entity<TerminalView>) -> CursorProbe {
+        cx.update(|_window, cx| {
+            view.read(cx)
+                .cache
+                .borrow()
+                .cursor_probe
+                .expect("terminal frame was prepared")
+        })
+    }
+
+    #[test]
+    fn cursor_visibility_follows_focus_history_and_shape() {
+        for shape in [
+            CursorShape::Block,
+            CursorShape::Beam,
+            CursorShape::Underline,
+            CursorShape::HollowBlock,
+        ] {
+            assert!(cursor_is_visible(true, 0, shape), "{shape:?}");
+            assert!(!cursor_is_visible(false, 0, shape), "unfocused {shape:?}");
+            assert!(
+                !cursor_is_visible(true, 1, shape),
+                "scrolled into history {shape:?}"
+            );
+        }
+        assert!(!cursor_is_visible(true, 0, CursorShape::Hidden));
+    }
+
+    #[gpui::test]
+    fn the_cursor_is_shown_only_while_the_terminal_is_focused(cx: &mut TestAppContext) {
+        let dir = std::env::temp_dir().join(format!(
+            "favetto-terminal-cursor-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock after epoch")
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).expect("create temp checkout");
+
+        let (view, mut cx) = open_view(cx, (900.0, 640.0));
+        cx.update(|window, cx| {
+            view.update(cx, |view, cx| {
+                view.toggle(
+                    Some(RepoCheckout {
+                        name: "temp".to_string(),
+                        path: dir.clone(),
+                    }),
+                    cx,
+                );
+                view.focus(window);
+                cx.notify();
+            })
+        });
+        cx.run_until_parked();
+        assert!(cx.update(|window, cx| view.read(cx).is_focused(window)));
+
+        for (shape, overlays) in [
+            (CursorShape::Block, 0),
+            (CursorShape::Beam, 1),
+            (CursorShape::Underline, 1),
+            (CursorShape::HollowBlock, 1),
+        ] {
+            set_cursor_shape(&mut cx, &view, shape);
+            redraw(&mut cx, &view);
+            assert_eq!(
+                cursor_probe(&mut cx, &view),
+                CursorProbe { cells: 1, overlays },
+                "focused {shape:?}"
+            );
+        }
+
+        set_cursor_shape(&mut cx, &view, CursorShape::Hidden);
+        redraw(&mut cx, &view);
+        assert_eq!(
+            cursor_probe(&mut cx, &view),
+            CursorProbe {
+                cells: 0,
+                overlays: 0,
+            }
+        );
+
+        set_cursor_shape(&mut cx, &view, CursorShape::Beam);
+        advance_term(&mut cx, &view, b"\x1b[6 q");
+        redraw(&mut cx, &view);
+        assert_eq!(
+            cursor_probe(&mut cx, &view),
+            CursorProbe {
+                cells: 1,
+                overlays: 1,
+            }
+        );
+
+        cx.update(|window, _cx| window.blur());
+        cx.run_until_parked();
+        assert!(!cx.update(|window, cx| view.read(cx).is_focused(window)));
+        assert_eq!(
+            cursor_probe(&mut cx, &view),
+            CursorProbe {
+                cells: 0,
+                overlays: 0,
+            }
+        );
+
+        cx.update(|window, cx| {
+            view.update(cx, |view, _cx| view.focus(window));
+        });
+        cx.run_until_parked();
+        assert!(cx.update(|window, cx| view.read(cx).is_focused(window)));
+        assert_eq!(
+            cursor_probe(&mut cx, &view),
+            CursorProbe {
+                cells: 1,
+                overlays: 1,
+            }
+        );
+
+        cx.update(|_window, cx| {
+            view.update(cx, |view, cx| {
+                view.close_active();
+                cx.notify();
+            })
+        });
+        cx.run_until_parked();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[gpui::test]
