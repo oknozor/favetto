@@ -3,8 +3,9 @@
 //! Everything that can be decided without a window lives here: grouping and
 //! filtering the discovered targets, choosing the initial base/compare pair,
 //! filtering the file list, summary counts, the selected file, the request
-//! identity that drops stale replies, and the unified-hunk document the shared
-//! text view paints.
+//! identity that drops stale replies, the unified-hunk document (kept for
+//! Copy patch and the optional unified view), and the side-by-side split rows
+//! the Changes surface paints by default.
 //!
 //! No GPUI types are used in this module (docs/design/workspace-ui.md §6), so
 //! the stale-reply and empty/binary/truncated rules are unit-tested without a
@@ -585,9 +586,18 @@ impl DiffState {
     }
 
     /// The unified-hunk document for the selected file, when it has hunks.
+    ///
+    /// Copy patch and the optional unified view keep using this representation;
+    /// the default Changes body paints [`Self::file_split_diff`] instead.
     pub fn file_document(&self) -> Option<Document> {
         let file = self.file.data()?;
         (file_body(file) == DiffFileBody::Hunks).then(|| document_for_file(file))
+    }
+
+    /// The side-by-side split model for the selected file, when it has hunks.
+    pub fn file_split_diff(&self) -> Option<SplitDiff> {
+        let file = self.file.data()?;
+        (file_body(file) == DiffFileBody::Hunks).then(|| split_diff_for_file(file))
     }
 
     /// The patch text for the selected file, used by Copy patch.
@@ -1070,6 +1080,284 @@ pub fn document_for_file(file: &ReposDiffFileResult) -> Document {
     }
     let truncated = file.truncated || file.file.as_ref().is_some_and(|summary| summary.truncated);
     Document::from_lines(lines).with_truncated(truncated)
+}
+
+/// The marker git prints for a line that has no trailing newline.
+pub const NO_NEWLINE_MARKER: &str = "\\ No newline at end of file";
+
+/// One aligned row in the side-by-side (split) diff.
+///
+/// The split model carries no GPUI types; the Changes view paints it directly.
+/// The unified [`Document`] built by [`document_for_file`] stays intact for
+/// Copy patch and the optional unified toggle.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SplitDiffRow {
+    /// A full-width hunk separator, including its optional section text.
+    HunkHeader(String),
+    /// One paired old/new line. `None` is an empty filler on that side; a
+    /// removal with no paired addition leaves `new` empty and an addition with
+    /// no paired removal leaves `old` empty.
+    Line {
+        /// The base/old side cell.
+        old: Option<DocumentLine>,
+        /// The compare/new side cell.
+        new: Option<DocumentLine>,
+    },
+    /// A `\ No newline at end of file` marker row. The flags name the side(s)
+    /// lacking a trailing newline; the row still aligns both columns.
+    NoNewline {
+        /// Whether the old/base line has no trailing newline.
+        old: bool,
+        /// Whether the new/compare line has no trailing newline.
+        new: bool,
+    },
+}
+
+impl SplitDiffRow {
+    /// The text this row contributes to one side's selectable buffer.
+    pub fn side_text(&self, side: DiffSide) -> &str {
+        match self {
+            Self::HunkHeader(header) => header.as_str(),
+            Self::Line { old, new } => match side {
+                DiffSide::Base => old.as_ref().map_or("", |line| line.text.as_str()),
+                DiffSide::Compare => new.as_ref().map_or("", |line| line.text.as_str()),
+            },
+            Self::NoNewline { old, new } => {
+                let marked = match side {
+                    DiffSide::Base => *old,
+                    DiffSide::Compare => *new,
+                };
+                if marked {
+                    NO_NEWLINE_MARKER
+                } else {
+                    ""
+                }
+            }
+        }
+    }
+}
+
+/// The complete two-column row layout for one file's hunks.
+///
+/// Rows are shared vertically, so a row index is the same on both sides.
+/// Horizontal scrolling is shared by both columns in the view; each column
+/// still has its own line-number gutter and diff decoration.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SplitDiff {
+    /// The rows in display order.
+    pub rows: Vec<SplitDiffRow>,
+    /// Whether the file or its summary was truncated by the daemon.
+    pub truncated: bool,
+}
+
+impl SplitDiff {
+    /// Build a split model from its rows.
+    pub fn new(rows: Vec<SplitDiffRow>, truncated: bool) -> Self {
+        Self { rows, truncated }
+    }
+
+    /// Whether there are no diff rows at all.
+    pub fn is_empty(&self) -> bool {
+        self.rows.is_empty()
+    }
+
+    /// The number of shared rows (hunk headers, paired lines and markers).
+    pub fn row_count(&self) -> usize {
+        self.rows.len()
+    }
+
+    /// The row at `index`, if it exists.
+    pub fn row(&self, index: usize) -> Option<&SplitDiffRow> {
+        self.rows.get(index)
+    }
+
+    /// The largest old-side line number in the split rows, or `0`.
+    pub fn max_old_line_number(&self) -> u32 {
+        self.rows
+            .iter()
+            .filter_map(|row| match row {
+                SplitDiffRow::Line { old, .. } => old.as_ref().and_then(|line| line.number),
+                _ => None,
+            })
+            .max()
+            .unwrap_or(0)
+    }
+
+    /// The largest new-side line number in the split rows, or `0`.
+    pub fn max_new_line_number(&self) -> u32 {
+        self.rows
+            .iter()
+            .filter_map(|row| match row {
+                SplitDiffRow::Line { new, .. } => new.as_ref().and_then(|line| line.number),
+                _ => None,
+            })
+            .max()
+            .unwrap_or(0)
+    }
+
+    /// The number of characters in the longest row on either side.
+    pub fn max_line_chars(&self) -> usize {
+        self.rows
+            .iter()
+            .map(|row| {
+                let old = row.side_text(DiffSide::Base).chars().count();
+                let new = row.side_text(DiffSide::Compare).chars().count();
+                old.max(new)
+            })
+            .max()
+            .unwrap_or(0)
+    }
+
+    /// The full height of the rows at `line_height`.
+    pub fn content_height(&self, line_height: f32) -> f32 {
+        self.rows.len() as f32 * line_height.max(0.0)
+    }
+
+    /// The furthest the shared vertical scroll may move.
+    pub fn max_scroll_y(&self, viewport_height: f32, line_height: f32) -> f32 {
+        (self.content_height(line_height) - viewport_height.max(0.0)).max(0.0)
+    }
+
+    /// The row range that needs shaping for a viewport.
+    pub fn visible_range(
+        &self,
+        scroll_y: f32,
+        line_height: f32,
+        viewport_height: f32,
+        overscan: usize,
+    ) -> std::ops::Range<usize> {
+        if self.rows.is_empty() || line_height <= 0.0 {
+            return 0..0;
+        }
+        let line_height = line_height as f64;
+        let max_scroll_y = self.max_scroll_y(viewport_height, line_height as f32) as f64;
+        let scroll_y = (if scroll_y.is_finite() {
+            scroll_y.max(0.0)
+        } else {
+            0.0
+        } as f64)
+            .min(max_scroll_y);
+        let rows = (viewport_height.max(0.0) as f64 / line_height).ceil() as usize;
+        let first = (scroll_y / line_height).floor() as usize;
+        let count = self.row_count();
+        let start = first.saturating_sub(overscan).min(count);
+        let end = first
+            .saturating_add(rows)
+            .saturating_add(overscan)
+            .min(count);
+        start..end
+    }
+
+    /// The one `\n`-joined text of one side, aligned row-for-row with the
+    /// other side. Selection and copy use this buffer.
+    pub fn side_text(&self, side: DiffSide) -> String {
+        let mut text = String::new();
+        for (index, row) in self.rows.iter().enumerate() {
+            if index > 0 {
+                text.push('\n');
+            }
+            text.push_str(row.side_text(side));
+        }
+        text
+    }
+
+    /// The calm footer note shown when the daemon truncated the file.
+    pub fn truncated_note(&self) -> Option<String> {
+        self.truncated.then(|| {
+            format!(
+                "Showing the first {} line{}; the document is larger than the preview limit.",
+                self.rows.len(),
+                if self.rows.len() == 1 { "" } else { "s" }
+            )
+        })
+    }
+}
+
+/// Build the side-by-side rows for one file's hunks.
+///
+/// Context lines occupy one row with both line numbers. Contiguous change runs
+/// pair removals and additions row-by-row in order, padding the shorter side
+/// with empty fillers, so additions and deletions stay aligned. Hunk headers
+/// are full-width rows and no-newline markers get their own aligned row.
+pub fn split_diff_for_file(file: &ReposDiffFileResult) -> SplitDiff {
+    let mut rows = Vec::new();
+    for hunk in &file.hunks {
+        rows.push(SplitDiffRow::HunkHeader(hunk_header(hunk)));
+        let mut index = 0;
+        while index < hunk.lines.len() {
+            let line = &hunk.lines[index];
+            match line.kind {
+                DiffLineKind::Context => {
+                    let old = DocumentLine::new(
+                        line.old_lineno.or(line.new_lineno),
+                        line.text.clone(),
+                        LineDecoration::Context,
+                    );
+                    let new = DocumentLine::new(
+                        line.new_lineno.or(line.old_lineno),
+                        line.text.clone(),
+                        LineDecoration::Context,
+                    );
+                    rows.push(SplitDiffRow::Line {
+                        old: Some(old),
+                        new: Some(new),
+                    });
+                    if line.no_newline {
+                        rows.push(SplitDiffRow::NoNewline {
+                            old: true,
+                            new: true,
+                        });
+                    }
+                    index += 1;
+                }
+                DiffLineKind::Removed | DiffLineKind::Added => {
+                    let mut removed = Vec::new();
+                    let mut added = Vec::new();
+                    while index < hunk.lines.len()
+                        && hunk.lines[index].kind != DiffLineKind::Context
+                    {
+                        let changed = &hunk.lines[index];
+                        match changed.kind {
+                            DiffLineKind::Removed => removed.push(changed),
+                            DiffLineKind::Added => added.push(changed),
+                            DiffLineKind::Context => {}
+                        }
+                        index += 1;
+                    }
+                    let paired = removed.len().max(added.len());
+                    for pair_index in 0..paired {
+                        let old_line = removed.get(pair_index).copied();
+                        let new_line = added.get(pair_index).copied();
+                        let old = old_line.map(|line| {
+                            DocumentLine::new(
+                                line.old_lineno,
+                                line.text.clone(),
+                                LineDecoration::Removed,
+                            )
+                        });
+                        let new = new_line.map(|line| {
+                            DocumentLine::new(
+                                line.new_lineno,
+                                line.text.clone(),
+                                LineDecoration::Added,
+                            )
+                        });
+                        let old_marker = old_line.is_some_and(|line| line.no_newline);
+                        let new_marker = new_line.is_some_and(|line| line.no_newline);
+                        rows.push(SplitDiffRow::Line { old, new });
+                        if old_marker || new_marker {
+                            rows.push(SplitDiffRow::NoNewline {
+                                old: old_marker,
+                                new: new_marker,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let truncated = file.truncated || file.file.as_ref().is_some_and(|summary| summary.truncated);
+    SplitDiff::new(rows, truncated)
 }
 
 /// The unified hunk header, including its optional section text.
@@ -1557,6 +1845,212 @@ mod tests {
         assert_eq!(document.lines[2].decoration, LineDecoration::Removed);
         assert_eq!(document.lines[3].decoration, LineDecoration::Added);
         assert_eq!(document.lines[0].decoration, LineDecoration::HunkHeader);
+    }
+
+    fn diff_line(
+        kind: DiffLineKind,
+        old_lineno: Option<u32>,
+        new_lineno: Option<u32>,
+        text: &str,
+        no_newline: bool,
+    ) -> DiffLine {
+        DiffLine {
+            kind,
+            old_lineno,
+            new_lineno,
+            text: text.to_string(),
+            no_newline,
+        }
+    }
+
+    #[test]
+    fn split_rows_pair_context_and_unequal_change_runs_with_fillers() {
+        let mut file = file_result("r1", "src/main.rs");
+        file.hunks = vec![DiffHunk {
+            old_start: 10,
+            old_len: 3,
+            new_start: 10,
+            new_len: 2,
+            section: Some("fn main()".to_string()),
+            lines: vec![
+                diff_line(
+                    DiffLineKind::Context,
+                    Some(10),
+                    Some(10),
+                    "fn main() {",
+                    false,
+                ),
+                diff_line(DiffLineKind::Removed, Some(11), None, "    old_a();", false),
+                diff_line(DiffLineKind::Removed, Some(12), None, "    old_b();", false),
+                diff_line(DiffLineKind::Added, None, Some(11), "    new();", false),
+                diff_line(DiffLineKind::Context, Some(13), Some(12), "}", false),
+            ],
+        }];
+
+        let split = split_diff_for_file(&file);
+        assert_eq!(split.row_count(), 5);
+        assert_eq!(
+            split.rows[0],
+            SplitDiffRow::HunkHeader("@@ -10,3 +10,2 @@ fn main()".to_string())
+        );
+
+        let SplitDiffRow::Line { old, new } = &split.rows[1] else {
+            panic!("expected a paired context row");
+        };
+        let old = old.as_ref().expect("context old");
+        let new = new.as_ref().expect("context new");
+        assert_eq!((old.number, old.text.as_str()), (Some(10), "fn main() {"));
+        assert_eq!((new.number, new.text.as_str()), (Some(10), "fn main() {"));
+        assert_eq!(old.decoration, LineDecoration::Context);
+        assert_eq!(new.decoration, LineDecoration::Context);
+
+        let SplitDiffRow::Line { old, new } = &split.rows[2] else {
+            panic!("expected a paired change row");
+        };
+        assert_eq!(old.as_ref().map(|line| line.number), Some(Some(11)));
+        assert_eq!(new.as_ref().map(|line| line.number), Some(Some(11)));
+        assert_eq!(
+            old.as_ref().map(|line| line.decoration.clone()),
+            Some(LineDecoration::Removed)
+        );
+        assert_eq!(
+            new.as_ref().map(|line| line.decoration.clone()),
+            Some(LineDecoration::Added)
+        );
+
+        // The extra removal gets an empty filler on the new side.
+        let SplitDiffRow::Line { old, new } = &split.rows[3] else {
+            panic!("expected a padded removal row");
+        };
+        assert_eq!(old.as_ref().and_then(|line| line.number), Some(12));
+        assert!(new.is_none());
+
+        let SplitDiffRow::Line { old, new } = &split.rows[4] else {
+            panic!("expected the trailing context row");
+        };
+        assert_eq!(old.as_ref().and_then(|line| line.number), Some(13));
+        assert_eq!(new.as_ref().and_then(|line| line.number), Some(12));
+    }
+
+    #[test]
+    fn split_handles_pure_additions_deletions_and_zero_context_hunks() {
+        let mut file = file_result("r1", "src/main.rs");
+        file.hunks = vec![
+            DiffHunk {
+                old_start: 1,
+                old_len: 0,
+                new_start: 1,
+                new_len: 2,
+                section: None,
+                lines: vec![
+                    diff_line(DiffLineKind::Added, None, Some(1), "first();", false),
+                    diff_line(DiffLineKind::Added, None, Some(2), "second();", false),
+                ],
+            },
+            DiffHunk {
+                old_start: 20,
+                old_len: 2,
+                new_start: 19,
+                new_len: 0,
+                section: Some("tail".to_string()),
+                lines: vec![
+                    diff_line(DiffLineKind::Removed, Some(20), None, "gone_a();", false),
+                    diff_line(DiffLineKind::Removed, Some(21), None, "gone_b();", false),
+                ],
+            },
+        ];
+
+        let split = split_diff_for_file(&file);
+        assert_eq!(split.row_count(), 6);
+        assert_eq!(
+            split.rows[0],
+            SplitDiffRow::HunkHeader("@@ -1,0 +1,2 @@".to_string())
+        );
+        for (index, expected) in [(1, 1), (2, 2)] {
+            let SplitDiffRow::Line { old, new } = &split.rows[index] else {
+                panic!("expected an addition row");
+            };
+            assert!(old.is_none(), "pure addition has an empty old filler");
+            assert_eq!(new.as_ref().and_then(|line| line.number), Some(expected));
+        }
+        assert_eq!(
+            split.rows[3],
+            SplitDiffRow::HunkHeader("@@ -20,2 +19,0 @@ tail".to_string())
+        );
+        for (index, expected) in [(4, 20), (5, 21)] {
+            let SplitDiffRow::Line { old, new } = &split.rows[index] else {
+                panic!("expected a deletion row");
+            };
+            assert_eq!(old.as_ref().and_then(|line| line.number), Some(expected));
+            assert!(new.is_none(), "pure deletion has an empty new filler");
+        }
+    }
+
+    #[test]
+    fn split_no_newline_markers_and_truncation_stay_aligned() {
+        let mut file = file_result("r1", "src/main.rs");
+        file.hunks = vec![DiffHunk {
+            old_start: 1,
+            old_len: 3,
+            new_start: 1,
+            new_len: 3,
+            section: None,
+            lines: vec![
+                diff_line(DiffLineKind::Context, Some(1), Some(1), "same", true),
+                diff_line(DiffLineKind::Removed, Some(2), None, "old", true),
+                diff_line(DiffLineKind::Added, None, Some(2), "new", false),
+                diff_line(DiffLineKind::Added, None, Some(3), "extra", false),
+            ],
+        }];
+        file.truncated = true;
+
+        let split = split_diff_for_file(&file);
+        assert_eq!(
+            split.rows[1],
+            SplitDiffRow::Line {
+                old: Some(DocumentLine::new(Some(1), "same", LineDecoration::Context)),
+                new: Some(DocumentLine::new(Some(1), "same", LineDecoration::Context)),
+            }
+        );
+        assert_eq!(
+            split.rows[2],
+            SplitDiffRow::NoNewline {
+                old: true,
+                new: true
+            }
+        );
+        assert_eq!(
+            split.rows[4],
+            SplitDiffRow::NoNewline {
+                old: true,
+                new: false
+            }
+        );
+        assert_eq!(
+            split.rows[5].side_text(DiffSide::Base),
+            "",
+            "the extra addition has no base cell"
+        );
+        assert_eq!(split.rows[5].side_text(DiffSide::Compare), "extra");
+        assert!(split.truncated);
+        assert!(split.truncated_note().is_some());
+        assert!(split.side_text(DiffSide::Base).contains(NO_NEWLINE_MARKER));
+        assert_eq!(
+            split
+                .side_text(DiffSide::Compare)
+                .matches(NO_NEWLINE_MARKER)
+                .count(),
+            1,
+            "the marker only appears on the side that lacks a newline"
+        );
+        assert_eq!(split.max_old_line_number(), 2);
+        assert_eq!(split.max_new_line_number(), 3);
+        assert!(!split.is_empty());
+        assert!(split.visible_range(0.0, 18.0, 36.0, 0).end <= split.row_count());
+
+        let mut summary_truncated = file_result("r1", "src/main.rs");
+        summary_truncated.file.as_mut().expect("summary").truncated = true;
+        assert!(split_diff_for_file(&summary_truncated).truncated);
     }
 
     #[test]

@@ -26,6 +26,7 @@ use crate::text_element::state_text_element;
 use crate::text_input::TextTarget;
 use crate::theme::Theme;
 use crate::views::document::DocumentView;
+use crate::views::split_diff::SplitDiffView;
 
 /// The file list's fixed row height.
 const FILE_ROW_HEIGHT: f32 = 34.0;
@@ -121,10 +122,22 @@ impl FileRow {
     }
 }
 
+/// Whether the Changes body paints the split or unified diff layout.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum DiffLayout {
+    /// Side-by-side base/compare columns (the default).
+    #[default]
+    Split,
+    /// The shared single-column unified document.
+    Unified,
+}
+
 /// The Changes surface.
 pub struct DiffView {
     state: Entity<ClientState>,
     document: Entity<DocumentView>,
+    split_view: Entity<SplitDiffView>,
+    layout: DiffLayout,
     file_scroll: UniformListScrollHandle,
     target_scroll: ScrollHandle,
     refresh_focus: FocusHandle,
@@ -135,6 +148,7 @@ pub struct DiffView {
     retry_focus: FocusHandle,
     copy_path_focus: FocusHandle,
     copy_patch_focus: FocusHandle,
+    layout_focus: FocusHandle,
     synced_generation: Option<u64>,
     scrolled_path: Option<String>,
 }
@@ -144,6 +158,7 @@ impl DiffView {
     /// model's accepted file replies.
     pub fn new(state: Entity<ClientState>, cx: &mut Context<Self>) -> Self {
         let document = cx.new(|cx| DocumentView::new(state.clone(), cx));
+        let split_view = cx.new(|cx| SplitDiffView::new(state.clone(), cx));
         cx.observe(&state, |this, _state, cx| {
             this.sync_document(cx);
             cx.notify();
@@ -152,6 +167,8 @@ impl DiffView {
         let mut view = Self {
             state,
             document,
+            split_view,
+            layout: DiffLayout::default(),
             file_scroll: UniformListScrollHandle::new(),
             target_scroll: ScrollHandle::new(),
             refresh_focus: cx.focus_handle().tab_index(21).tab_stop(true),
@@ -162,6 +179,7 @@ impl DiffView {
             retry_focus: cx.focus_handle().tab_index(27).tab_stop(true),
             copy_path_focus: cx.focus_handle().tab_index(28).tab_stop(true),
             copy_patch_focus: cx.focus_handle().tab_index(29).tab_stop(true),
+            layout_focus: cx.focus_handle().tab_index(30).tab_stop(true),
             synced_generation: None,
             scrolled_path: None,
         };
@@ -175,15 +193,30 @@ impl DiffView {
         &self.document
     }
 
-    /// Scroll the diff body by a pixel delta.
+    /// The side-by-side split entity painted by default.
+    #[cfg(test)]
+    pub fn split_diff_view(&self) -> &Entity<SplitDiffView> {
+        &self.split_view
+    }
+
+    /// Scroll the active diff body by a pixel delta.
     pub fn scroll_body(&mut self, dx: f32, dy: f32, cx: &mut Context<Self>) -> bool {
-        self.document.update(cx, |document, cx| {
-            let moved = document.scroll_by(dx, dy);
-            if moved {
-                cx.notify();
-            }
-            moved
-        })
+        match self.layout {
+            DiffLayout::Split => self.split_view.update(cx, |view, cx| {
+                let moved = view.scroll_by(dx, dy);
+                if moved {
+                    cx.notify();
+                }
+                moved
+            }),
+            DiffLayout::Unified => self.document.update(cx, |document, cx| {
+                let moved = document.scroll_by(dx, dy);
+                if moved {
+                    cx.notify();
+                }
+                moved
+            }),
+        }
     }
 
     /// Scroll one page of rows.
@@ -193,9 +226,13 @@ impl DiffView {
     }
 
     fn sync_document(&mut self, cx: &mut Context<Self>) {
-        let (generation, document) = {
+        let (generation, document, split) = {
             let diff = self.state.read(cx).diff();
-            (diff.file_generation(), diff.file_document())
+            (
+                diff.file_generation(),
+                diff.file_document(),
+                diff.file_split_diff(),
+            )
         };
         if self.synced_generation == Some(generation) {
             return;
@@ -204,6 +241,13 @@ impl DiffView {
         self.document.update(cx, |view, cx| {
             match document {
                 Some(document) => view.set_document(document),
+                None => view.set_empty(),
+            }
+            cx.notify();
+        });
+        self.split_view.update(cx, |view, cx| {
+            match split {
+                Some(diff) => view.set_diff(diff),
                 None => view.set_empty(),
             }
             cx.notify();
@@ -658,7 +702,7 @@ impl DiffView {
                 "▤",
                 "DIFF",
                 "Select a file",
-                "Choose a file on the left to load its unified hunks. The previous file stays visible while the next one loads.",
+                "Choose a file on the left to load its hunks. The previous file stays visible while the next one loads.",
                 "Read-only · select and copy",
             )
             .into_any_element();
@@ -693,7 +737,11 @@ impl DiffView {
                         },
                     ));
                 }
-                return wrapper.child(self.document.clone()).into_any_element();
+                let document = match self.layout {
+                    DiffLayout::Split => self.split_view.clone().into_any_element(),
+                    DiffLayout::Unified => self.document.clone().into_any_element(),
+                };
+                return wrapper.child(document).into_any_element();
             }
             DiffFileBody::Binary => (
                 "Binary file — git reports no text hunks for this change.",
@@ -785,7 +833,39 @@ impl DiffView {
                 header = header.child(hint(theme, "diff changed"));
             }
         }
-        header.child(copy_path).child(copy_patch)
+        let layout_label = match self.layout {
+            DiffLayout::Split => "Unified",
+            DiffLayout::Unified => "Split",
+        };
+        let layout_toggle = components::with_focus(
+            div()
+                .id("diff-layout-toggle")
+                .debug_selector(|| "diff-layout-toggle".to_string())
+                .h(px(28.0))
+                .px(px(theme.spacing.s2))
+                .flex()
+                .items_center()
+                .rounded(px(theme.radii.r4))
+                .border_1()
+                .border_color(theme.colors.border)
+                .text_size(px(theme.font.xs))
+                .text_color(theme.colors.text)
+                .cursor_pointer()
+                .track_focus(&self.layout_focus)
+                .child(layout_label)
+                .on_click(cx.listener(|this, _event, _window, cx| {
+                    this.layout = match this.layout {
+                        DiffLayout::Split => DiffLayout::Unified,
+                        DiffLayout::Unified => DiffLayout::Split,
+                    };
+                    cx.notify();
+                })),
+            theme,
+        );
+        header
+            .child(layout_toggle)
+            .child(copy_path)
+            .child(copy_patch)
     }
 
     fn file_explicit_state(
@@ -1862,6 +1942,12 @@ mod tests {
         assert!(cx.debug_bounds("diff-compare-selector").is_some());
         assert!(cx.debug_bounds("diff-file-list").is_some());
         assert!(cx.debug_bounds("diff-document").is_some());
+        assert!(cx.debug_bounds("diff-split-old").is_some());
+        assert!(cx.debug_bounds("diff-split-new").is_some());
+        assert!(cx.debug_bounds("split-diff-view").is_some());
+        let split_rows =
+            cx.update(|_window, cx| view.read(cx).split_diff_view().read(cx).diff().row_count());
+        assert_eq!(split_rows, 3);
         let document =
             cx.update(|_window, cx| view.read(cx).document_view().read(cx).document().clone());
         let numbers: Vec<_> = document
@@ -1906,6 +1992,33 @@ mod tests {
         assert_eq!(size, 17.0);
         assert_eq!(line_height, 24.0);
         assert!((char_width - 10.2).abs() < 0.001);
+    }
+
+    #[gpui::test]
+    fn split_is_the_default_and_the_toggle_shows_the_unified_document(cx: &mut TestAppContext) {
+        let state = state(cx, true);
+        let (view, mut cx) = open_view(cx, state, (1200.0, 700.0));
+        assert!(cx.debug_bounds("split-diff-view").is_some());
+        assert!(cx.debug_bounds("diff-layout-toggle").is_some());
+        assert!(
+            cx.debug_bounds("document-view").is_none(),
+            "the unified document is not painted by default"
+        );
+
+        let toggle = cx
+            .debug_bounds("diff-layout-toggle")
+            .expect("the layout toggle is laid out");
+        let click = point(toggle.left() + px(8.0), toggle.top() + px(8.0));
+        cx.simulate_mouse_down(click, MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_up(click, MouseButton::Left, Modifiers::default());
+        cx.run_until_parked();
+
+        assert_eq!(
+            cx.update(|_window, cx| view.read(cx).layout),
+            DiffLayout::Unified
+        );
+        assert!(cx.debug_bounds("document-view").is_some());
+        let _ = view;
     }
 
     #[gpui::test]

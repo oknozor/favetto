@@ -188,11 +188,21 @@ ignored. Manual Refresh, `r`, the stale banner and route re-entry still work.
 
 The file list shows a status glyph, the status word, the path and
 `+additions/-deletions`; it is virtualized and filterable with `f`. Selecting a
-file loads its unified hunks lazily: the previous file remains visible while the
-next reply is in flight, and replies are dropped when the repository, revision
-or request id no longer match. The body is the shared read-only document view:
-configured monospace text, a line-number gutter, hunk headers, `+`/`-` glyph
-and color, and horizontal scrolling (Shift+wheel). Binary files, truncated files, unavailable
+file loads its hunks lazily: the previous file remains visible while the next
+reply is in flight, and replies are dropped when the repository, revision or
+request id no longer match. The body shows a side-by-side diff by default:
+**Base (old)** on the left and **Compare (new)** on the right. Context lines
+align across both columns, contiguous removed/added runs pair row-by-row with
+empty filler cells on the shorter side, hunk headers span the full width, and
+`\ No newline at end of file` markers keep their own aligned row. Each column
+has its own line-number gutter, diff decoration (`+`/`-`/context glyph and
+color) and added/removed background tone. Text never wraps; vertical scrolling
+is shared and horizontal scrolling (Shift+wheel) is shared across both columns.
+Drag to select and copy text from either side. Both the split and unified views
+use the configured editor/document monospace font and size. The **Unified**
+toggle in the file header switches to the single-column document view;
+**Copy patch** always copies the standard unified patch. Binary files,
+truncated files, unavailable
 worktrees and stale revisions each have an explicit state. `[`/`]` move between
 files, `↑`/`↓` and `PgUp`/`PgDn` scroll, `r` refreshes, `c` copies the selected
 patch and `f` focuses the filter. **Copy path** and **Copy patch** are the only
