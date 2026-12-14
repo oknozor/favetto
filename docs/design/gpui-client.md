@@ -52,7 +52,11 @@ without relearning the product.
   area; a drawer floats over it. Files docks at 280 px (240 px minimum) only
   while the working area, the Detail column, the Catalog preview and the Agent
   conversation keep their minimums; otherwise it becomes a drawer. Two left
-  panels never overflow the window.
+  panels never overflow the window. The terminal docks in the workspace below
+  the route at 280 px (120 px minimum) and leaves at least 160 px of route
+  height; below the narrow breakpoint it keeps the workspace width and scrolls
+  its tabs. Closing a panel or modal returns focus to the surface that owned
+  the keyboard before it opened.
 - **One primary action per view** (**Hick's Law**, **Choice Overload**). Inbox
   rows: *open*. Task detail: *answer permission* when blocked, otherwise
   *cancel* while live and *retry/delete* once terminal. Everything else lives
@@ -75,6 +79,8 @@ without relearning the product.
 |---|---|---|
 | **Inbox** | "What needs me now, and every run" — urgency queue plus searchable history | Open detail; cancel/retry |
 | **Files** | A left-docked navigator for the active checkout's discoverable files | Browse; copy a repo-relative path |
+| **Changes** | A read-only, repo-scoped diff review surface over refs and worktrees | Compare targets; copy path/patch |
+| **Terminal** | A bottom-docked local shell with per-tab PTY/VTE state | Run commands in the active checkout |
 | **Agent** | A free-standing ACP conversation | Start, steer, interrupt, close |
 | **Task detail** | Understand and steer one run | Answer permission, cancel, retry, delete |
 | **Catalog** | Find and launch a definition | Start with variables |

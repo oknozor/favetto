@@ -29,6 +29,31 @@ The test suite covers framing/transport, SSE parsing and reconnection rules,
 URL/token config, Inbox/history/Catalog/detail/workflow/schedule models, status
 derivation, action scoping, theme/density, and the no-window detail feed.
 
+## Shared workspace integration (#651)
+
+Date: 2026-12-14
+
+The Files panel, Changes surface and terminal panel were verified together on
+the shared workspace geometry. The added headless tests render the real
+`RootView` (using `ClientState::test_instance` so no daemon runtime starts) and
+cover:
+
+- Files + Detail, Files + Terminal, Files + Agent Sessions, and Files + Changes
+  + Terminal at wide (1920), normal (1280/1440) and minimum (900x600) windows.
+- The Files dock/drawer thresholds, the terminal height floor (280 px default,
+  120 px minimum, 160 px route floor), and the Detail, Catalog preview and
+  conversation minimums.
+- Focus return after closing Files, the terminal, palette, repository picker
+  and other overlays, including closing a panel while another surface owns the
+  keyboard.
+- Key precedence for focused Files, Changes and terminal surfaces, typed-text
+  suppression (including the Files filter), `!Terminal` exclusions and the
+  terminal palette alias.
+- All shortcut sheet sections and palette commands for the new surfaces.
+
+The pure `workspace::tests` matrix covers the shared geometry combinations and
+the generated remote API/schema stays unchanged (no wire change in this pass).
+
 ## Live smoke run
 
 The client was built and run from `gpui/target/debug/favetto-gpui` against the
@@ -133,6 +158,10 @@ These are framework or current-scope limits, not regressions from this pass:
   the step-10 keyboard pass (`src/detail.rs`, `src/views/detail.rs`).
 
 ## Follow-up work
+
+The headless workspace integration suite above now covers the Files, Changes and
+terminal geometry, focus-return and key-precedence checks; the manual passes
+below remain useful for visual and live-daemon confirmation.
 
 1. **Exercise a real permission reply when one exists.** The model path is
    tested, but a live `awaiting_input` session would confirm the banner, the

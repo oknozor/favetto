@@ -385,6 +385,24 @@ mod tests {
     }
 
     #[test]
+    fn every_new_workspace_surface_has_a_palette_command() {
+        for id in [
+            "nav-changes",
+            "toggle-files",
+            "toggle-terminal",
+            "terminal-new-tab",
+            "terminal-close-tab",
+            "terminal-next-tab",
+            "terminal-prev-tab",
+        ] {
+            assert!(
+                COMMANDS.iter().any(|command| command.id == id),
+                "missing palette command {id}"
+            );
+        }
+    }
+
+    #[test]
     fn keyword_only_matches_are_found() {
         // "offline" is not in any label; it only appears in the reconnect keywords.
         let palette = palette_with("offline");

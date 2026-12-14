@@ -1,6 +1,6 @@
 # Shared GPUI workspace foundation
 
-Status: accepted for implementation (planned by #639).
+Status: implemented and verified end to end (#646, #648, #650, #651).
 Scope: the shared workspace geometry, repository checkout, file-reference,
 read-only document, load-state and repo-read modules used by the Files panel
 (#635), the Changes surface (#633) and the terminal panel (#637).

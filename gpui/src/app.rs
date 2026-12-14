@@ -86,6 +86,19 @@ enum EscapeFallback {
     None,
 }
 
+/// Where keyboard focus should go when a panel or modal closes.
+#[derive(Clone, Debug)]
+enum FocusOwner {
+    /// The route content anchor.
+    Root,
+    /// The focused terminal panel.
+    Terminal,
+    /// The Files tree.
+    Files,
+    /// Any other concrete focus handle (a top-bar control, diff selector, ...).
+    Handle(FocusHandle),
+}
+
 /// Decide the post-overlay Escape fallback.
 ///
 /// The session panel belongs to the Agent surface. Only its narrow drawer is a
@@ -193,7 +206,10 @@ pub struct RootView {
     views: RouteViews,
     detail: Entity<DetailView>,
     terminal: Entity<TerminalView>,
-    terminal_was_focused: bool,
+    modal_return_focus: Option<FocusOwner>,
+    terminal_return_focus: Option<FocusOwner>,
+    files_return_focus: Option<FocusOwner>,
+    repo_picker_return_focus: Option<FocusOwner>,
     terminal_was_open: bool,
     files: Entity<FilesView>,
     palette: CommandPalette,
@@ -242,6 +258,16 @@ impl RootView {
         Self::new_with_state(state, window, cx)
     }
 
+    /// Build the shell around an existing state entity. Tests use this to seed
+    /// the workspace without starting a daemon runtime.
+    #[cfg(test)]
+    fn new_for_test(
+        state: Entity<ClientState>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self::new_with_state(state, window, cx)
+    }
     fn new_with_state(
         state: Entity<ClientState>,
         window: &mut Window,
@@ -298,7 +324,10 @@ impl RootView {
             views,
             detail,
             terminal,
-            terminal_was_focused: false,
+            modal_return_focus: None,
+            terminal_return_focus: None,
+            files_return_focus: None,
+            repo_picker_return_focus: None,
             terminal_was_open: false,
             files,
             palette: CommandPalette::default(),
@@ -343,72 +372,165 @@ impl RootView {
         self.state.read(cx).active_repo_checkout()
     }
 
+    fn capture_focus(&self, window: &Window, cx: &App) -> FocusOwner {
+        if self.terminal.read(cx).is_focused(window) {
+            FocusOwner::Terminal
+        } else if self.files.read(cx).tree_focused(window, cx) {
+            FocusOwner::Files
+        } else if self.root_focus.is_focused(window) {
+            FocusOwner::Root
+        } else if let Some(handle) = window.focused(cx) {
+            FocusOwner::Handle(handle)
+        } else {
+            FocusOwner::Root
+        }
+    }
+
+    fn focus_owner(&self, owner: FocusOwner, window: &mut Window, cx: &App) -> bool {
+        match owner {
+            FocusOwner::Root => {
+                window.focus(&self.root_focus);
+                true
+            }
+            FocusOwner::Terminal if self.terminal.read(cx).is_open() => {
+                self.terminal.read(cx).focus(window);
+                true
+            }
+            FocusOwner::Files if self.state.read(cx).files_panel_open() => {
+                self.files.read(cx).focus_tree(window);
+                true
+            }
+            FocusOwner::Handle(handle) => {
+                window.focus(&handle);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn restore_owner(
+        &self,
+        owner: Option<FocusOwner>,
+        fallback: FocusOwner,
+        window: &mut Window,
+        cx: &App,
+    ) {
+        if let Some(owner) = owner {
+            if self.focus_owner(owner, window, cx) {
+                return;
+            }
+        }
+        if !self.focus_owner(fallback, window, cx) {
+            window.focus(&self.root_focus);
+        }
+    }
+
     fn remember_focus(&mut self, window: &Window, cx: &App) {
-        self.terminal_was_focused = self.terminal.read(cx).is_focused(window);
+        self.modal_return_focus = Some(self.capture_focus(window, cx));
     }
 
     fn restore_shell_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.terminal_was_focused && self.terminal.read(cx).is_open() {
-            self.terminal.read(cx).focus(window);
-        } else {
-            window.focus(&self.root_focus);
-        }
-        self.terminal_was_focused = false;
+        let owner = self.modal_return_focus.take();
+        self.restore_owner(owner, FocusOwner::Root, window, cx);
         cx.notify();
     }
 
+    fn restore_modal_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let owner = self.modal_return_focus.take();
+        self.restore_owner(owner, FocusOwner::Root, window, cx);
+    }
+
     fn toggle_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let checkout = self.active_terminal_checkout(cx);
-        let open = self
-            .terminal
-            .update(cx, |terminal, cx| terminal.toggle(checkout, cx));
-        if open {
-            self.terminal.read(cx).focus(window);
-            self.terminal_was_focused = false;
+        if self.terminal.read(cx).is_open() {
+            let was_focused = self.terminal.read(cx).is_focused(window);
+            self.terminal.update(cx, |terminal, cx| {
+                terminal.toggle(None, cx);
+            });
+            if was_focused {
+                let owner = self.terminal_return_focus.take();
+                self.restore_owner(owner, FocusOwner::Root, window, cx);
+            } else {
+                self.terminal_return_focus = None;
+            }
         } else {
-            self.terminal_was_focused = false;
-            window.focus(&self.root_focus);
+            self.terminal_return_focus = Some(self.capture_focus(window, cx));
+            let checkout = self.active_terminal_checkout(cx);
+            self.terminal.update(cx, |terminal, cx| {
+                terminal.toggle(checkout, cx);
+            });
+            self.terminal.read(cx).focus(window);
         }
         cx.notify();
     }
 
     fn new_terminal_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.terminal.read(cx).is_focused(window) {
+            self.terminal_return_focus = Some(self.capture_focus(window, cx));
+        }
         let checkout = self.active_terminal_checkout(cx);
         self.terminal
             .update(cx, |terminal, cx| terminal.new_tab(checkout, cx));
         self.terminal.read(cx).focus(window);
-        self.terminal_was_focused = false;
         cx.notify();
     }
 
     fn close_terminal_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let was_focused = self.terminal.read(cx).is_focused(window);
         self.terminal
             .update(cx, |terminal, _cx| terminal.close_active());
         if self.terminal.read(cx).is_open() {
             self.terminal.read(cx).focus(window);
+        } else if was_focused {
+            let owner = self.terminal_return_focus.take();
+            self.restore_owner(owner, FocusOwner::Root, window, cx);
         } else {
-            window.focus(&self.root_focus);
-            self.terminal_was_focused = false;
+            self.terminal_return_focus = None;
+        }
+        cx.notify();
+    }
+
+    fn open_files_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.files_return_focus = Some(self.capture_focus(window, cx));
+        self.state.update(cx, |state, cx| {
+            state.open_files_panel(true);
+            cx.notify();
+        });
+        self.files.read(cx).focus_tree(window);
+        cx.notify();
+    }
+
+    fn close_files_panel(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        fallback: FocusOwner,
+    ) {
+        let owned = self.files.read(cx).tree_focused(window, cx)
+            || (self.state.read(cx).files_filter_active() && self.root_focus.is_focused(window));
+        self.state.update(cx, |state, cx| {
+            state.open_files_panel(false);
+            cx.notify();
+        });
+        if owned {
+            let owner = self.files_return_focus.take();
+            self.restore_owner(owner, fallback, window, cx);
+        } else {
+            self.files_return_focus = None;
         }
         cx.notify();
     }
 
     /// Open or close the global Files dock and move focus with it.
     ///
-    /// Opening focuses the tree (or leaves an active filter to own typed text);
-    /// closing returns focus to the route content through the root anchor.
+    /// Opening focuses the tree; closing returns focus to its previous owner
+    /// (or the route content when opened from there). Closing never steals
+    /// focus from another surface such as the terminal.
     fn toggle_files_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let open = self.state.update(cx, |state, cx| {
-            state.toggle_files_panel();
-            cx.notify();
-            state.files_panel_open()
-        });
-        if open {
-            self.files.read(cx).focus_tree(window);
+        if self.state.read(cx).files_panel_open() {
+            self.close_files_panel(window, cx, FocusOwner::Root);
         } else {
-            window.focus(&self.root_focus);
+            self.open_files_panel(window, cx);
         }
-        cx.notify();
     }
 
     fn select_next_terminal_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -491,7 +613,11 @@ impl RootView {
 
     /// Open the searchable repository switcher (the top-bar button or palette).
     fn open_repo_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.remember_focus(window, cx);
+        let owner = self
+            .modal_return_focus
+            .take()
+            .unwrap_or_else(|| self.capture_focus(window, cx));
+        self.repo_picker_return_focus = Some(owner);
         self.palette.close();
         self.shortcuts_open = false;
         self.state.update(cx, |state, cx| {
@@ -509,16 +635,18 @@ impl RootView {
     }
 
     fn close_repo_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.repo_picker_was_open = false;
         self.state.update(cx, |state, cx| {
             state.close_repo_picker();
             cx.notify();
         });
-        if self.terminal_was_focused && self.terminal.read(cx).is_open() {
-            self.terminal.read(cx).focus(window);
-        } else {
-            window.focus(&self.repo_button_focus);
-        }
-        self.terminal_was_focused = false;
+        let owner = self.repo_picker_return_focus.take();
+        self.restore_owner(
+            owner,
+            FocusOwner::Handle(self.repo_button_focus.clone()),
+            window,
+            cx,
+        );
         cx.notify();
     }
 
@@ -591,6 +719,8 @@ impl RootView {
         });
         if opened {
             window.focus(&self.root_focus);
+        } else if !self.state.read(cx).quick_tasks_open() {
+            self.restore_modal_focus(window, cx);
         }
         cx.notify();
     }
@@ -615,6 +745,17 @@ impl RootView {
             self.close_repo_picker(window, cx);
             true
         } else {
+            let (had_dialog, had_catalog_form, had_schedule_sheet) = {
+                let state = self.state.read(cx);
+                (
+                    state.task_confirm().is_some()
+                        || state.workflow_confirm().is_some()
+                        || (state.active_route() == Route::Schedules
+                            && state.schedule_confirm().is_some()),
+                    state.active_route() == Route::Catalog && state.catalog().any_form_open(),
+                    state.active_route() == Route::Schedules && state.schedule_editor_open(),
+                )
+            };
             let consumed = self.state.update(cx, |state, cx| {
                 let consumed = if state.task_confirm().is_some() {
                     state.cancel_task_confirm();
@@ -655,7 +796,22 @@ impl RootView {
                 consumed
             });
             if consumed {
-                window.focus(&self.root_focus);
+                let (dialog_closed, catalog_form_closed, schedule_sheet_closed) = {
+                    let state = self.state.read(cx);
+                    (
+                        had_dialog
+                            && state.task_confirm().is_none()
+                            && state.workflow_confirm().is_none()
+                            && state.schedule_confirm().is_none(),
+                        had_catalog_form && !state.catalog().any_form_open(),
+                        had_schedule_sheet && !state.schedule_editor_open(),
+                    )
+                };
+                if dialog_closed || catalog_form_closed || schedule_sheet_closed {
+                    self.restore_modal_focus(window, cx);
+                } else {
+                    window.focus(&self.root_focus);
+                }
             }
             consumed
         }
@@ -842,10 +998,17 @@ impl RootView {
                     cx.notify();
                 });
             }
-            Route::Catalog => self.state.update(cx, |state, cx| {
-                state.open_catalog_selected();
-                cx.notify();
-            }),
+            Route::Catalog => {
+                let owner = self.capture_focus(window, cx);
+                let opened = self.state.update(cx, |state, cx| {
+                    state.open_catalog_selected();
+                    cx.notify();
+                    state.catalog().launch().is_some()
+                });
+                if opened && self.modal_return_focus.is_none() {
+                    self.modal_return_focus = Some(owner);
+                }
+            }
             Route::Workflows => self.state.update(cx, |state, cx| {
                 state.open_workflow_selected_in_place();
                 cx.notify();
@@ -868,11 +1031,21 @@ impl RootView {
 
     /// `c` / `r`: open the confirmation, explaining when the action cannot
     /// apply (a live run cannot be retried, a finished one cannot be cancelled).
-    fn request_task_action(&mut self, action: TaskCommand, cx: &mut Context<Self>) {
-        self.state.update(cx, |state, cx| {
+    fn request_task_action(
+        &mut self,
+        action: TaskCommand,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let owner = self.capture_focus(window, cx);
+        let opened = self.state.update(cx, |state, cx| {
             state.request_task_action(action, cx);
             cx.notify();
+            state.task_confirm().is_some()
         });
+        if opened && self.modal_return_focus.is_none() {
+            self.modal_return_focus = Some(owner);
+        }
     }
 
     /// Enter/Space on the confirmation: apply optimistically and reconcile.
@@ -882,9 +1055,6 @@ impl RootView {
         if window.focused(cx).as_ref() == Some(&self.confirm_back_focus) {
             return;
         }
-        // The confirmation is about to close (or has been rejected); return the
-        // keyboard to the shell so Tab starts from a predictable place.
-        window.focus(&self.root_focus);
         let route = self.state.read(cx).active_route();
         self.state.update(cx, |state, cx| {
             if route == Route::Workflows {
@@ -896,10 +1066,21 @@ impl RootView {
             }
             cx.notify();
         });
+        let still_open = {
+            let state = self.state.read(cx);
+            state.task_confirm().is_some()
+                || state.workflow_confirm().is_some()
+                || state.schedule_confirm().is_some()
+        };
+        if still_open {
+            window.focus(&self.confirm_back_focus);
+        } else {
+            self.restore_modal_focus(window, cx);
+        }
     }
 
     /// Esc on the confirmation.
-    fn dismiss_task_confirm(&mut self, cx: &mut Context<Self>) {
+    fn dismiss_task_confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let route = self.state.read(cx).active_route();
         self.state.update(cx, |state, cx| {
             if route == Route::Workflows {
@@ -911,6 +1092,7 @@ impl RootView {
             }
             cx.notify();
         });
+        self.restore_modal_focus(window, cx);
     }
 
     fn focus_task_search(&mut self, cx: &mut Context<Self>) {
@@ -927,16 +1109,22 @@ impl RootView {
         });
     }
 
-    fn open_oneshot(&mut self, cx: &mut Context<Self>) {
-        self.state.update(cx, |state, cx| {
+    fn open_oneshot(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let owner = self.capture_focus(window, cx);
+        let opened = self.state.update(cx, |state, cx| {
             state.open_oneshot();
             cx.notify();
+            state.catalog().oneshot().is_some()
         });
+        if opened && self.modal_return_focus.is_none() {
+            self.modal_return_focus = Some(owner);
+        }
     }
 
     /// The sheet's submit chord. Validation stays inline; the action is a
     /// no-op when no sheet is open.
-    fn submit_catalog_form(&mut self, cx: &mut Context<Self>) {
+    fn submit_catalog_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let had_form = self.state.read(cx).catalog().any_form_open();
         self.state.update(cx, |state, cx| {
             if state.catalog().launch().is_some() {
                 state.submit_catalog_launch();
@@ -945,6 +1133,9 @@ impl RootView {
             }
             cx.notify();
         });
+        if had_form && !self.state.read(cx).catalog().any_form_open() {
+            self.restore_modal_focus(window, cx);
+        }
     }
 
     fn cycle_catalog_form_focus(&mut self, delta: isize, cx: &mut Context<Self>) {
@@ -954,25 +1145,40 @@ impl RootView {
         });
     }
 
-    fn new_schedule(&mut self, cx: &mut Context<Self>) {
-        self.state.update(cx, |state, cx| {
+    fn new_schedule(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let owner = self.capture_focus(window, cx);
+        let opened = self.state.update(cx, |state, cx| {
             state.open_schedule_new();
             cx.notify();
+            state.schedule_editor_open()
         });
+        if opened && self.modal_return_focus.is_none() {
+            self.modal_return_focus = Some(owner);
+        }
     }
 
-    fn edit_schedule(&mut self, cx: &mut Context<Self>) {
-        self.state.update(cx, |state, cx| {
+    fn edit_schedule(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let owner = self.capture_focus(window, cx);
+        let opened = self.state.update(cx, |state, cx| {
             state.open_schedule_selected(cx);
             cx.notify();
+            state.schedule_editor_open()
         });
+        if opened && self.modal_return_focus.is_none() {
+            self.modal_return_focus = Some(owner);
+        }
     }
 
-    fn delete_schedule(&mut self, cx: &mut Context<Self>) {
-        self.state.update(cx, |state, cx| {
+    fn delete_schedule(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let owner = self.capture_focus(window, cx);
+        let opened = self.state.update(cx, |state, cx| {
             state.request_schedule_delete_selected(cx);
             cx.notify();
+            state.schedule_confirm().is_some()
         });
+        if opened && self.modal_return_focus.is_none() {
+            self.modal_return_focus = Some(owner);
+        }
     }
 
     fn cycle_schedule_focus(&mut self, delta: isize, cx: &mut Context<Self>) {
@@ -982,11 +1188,15 @@ impl RootView {
         });
     }
 
-    fn submit_schedule(&mut self, cx: &mut Context<Self>) {
+    fn submit_schedule(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let had_sheet = self.state.read(cx).schedule_editor_open();
         self.state.update(cx, |state, cx| {
             state.submit_schedule();
             cx.notify();
         });
+        if had_sheet && !self.state.read(cx).schedule_editor_open() {
+            self.restore_modal_focus(window, cx);
+        }
     }
 
     fn toggle_schedule_enabled(&mut self, cx: &mut Context<Self>) {
@@ -1040,6 +1250,14 @@ impl RootView {
     fn execute(&mut self, kind: CommandKind, window: &mut Window, cx: &mut Context<Self>) {
         self.palette.close();
         self.shortcuts_open = false;
+        if matches!(kind, CommandKind::SwitchRepo) {
+            // The repository picker inherits the focus owner from before the
+            // palette opened, so closing it returns there too.
+            self.open_repo_picker(window, cx);
+            cx.notify();
+            return;
+        }
+        self.modal_return_focus = None;
         window.focus(&self.root_focus);
         match kind {
             CommandKind::Navigate(route) => {
@@ -1060,9 +1278,7 @@ impl RootView {
                     cx.notify();
                 });
             }
-            CommandKind::SwitchRepo => {
-                self.open_repo_picker(window, cx);
-            }
+            CommandKind::SwitchRepo => {}
             CommandKind::ToggleTerminal => {
                 self.toggle_terminal(window, cx);
             }
@@ -1158,7 +1374,13 @@ impl RootView {
                 .child(components::keycap(theme, "⇧⌘E"))
                 .child("Files")
                 .on_click(cx.listener(|this, _event, window, cx| {
-                    this.toggle_files_panel(window, cx);
+                    if this.state.read(cx).files_panel_open() {
+                        let fallback = FocusOwner::Handle(this.files_button_focus.clone());
+                        this.close_files_panel(window, cx, fallback);
+                    } else {
+                        window.focus(&this.files_button_focus);
+                        this.open_files_panel(window, cx);
+                    }
                 })),
             theme,
         );
@@ -1901,6 +2123,7 @@ impl RootView {
             ("Command palette (in terminal)", "⌘⇧P"),
             ("Quick-launch a task", "⌘P"),
             ("Toggle terminal", "Ctrl+` / Ctrl+²"),
+            ("Toggle Files panel", "⇧⌘E"),
         ];
         let navigation: [(&'static str, &'static str); 7] =
             Route::ALL.map(|route| (route.label(), route.shortcut()));
@@ -2125,8 +2348,7 @@ impl RootView {
                 .child("Back")
                 .child(components::keycap(theme, "esc"))
                 .on_click(cx.listener(|this, _event, window, cx| {
-                    this.dismiss_task_confirm(cx);
-                    window.focus(&this.root_focus);
+                    this.dismiss_task_confirm(window, cx);
                 })),
             theme,
         );
@@ -2244,8 +2466,7 @@ impl RootView {
                 .child("Back")
                 .child(components::keycap(theme, "esc"))
                 .on_click(cx.listener(|this, _event, window, cx| {
-                    this.dismiss_task_confirm(cx);
-                    window.focus(&this.root_focus);
+                    this.dismiss_task_confirm(window, cx);
                 })),
             theme,
         );
@@ -2368,8 +2589,7 @@ impl RootView {
                 .child("Back")
                 .child(components::keycap(theme, "esc"))
                 .on_click(cx.listener(|this, _event, window, cx| {
-                    this.dismiss_task_confirm(cx);
-                    window.focus(&this.root_focus);
+                    this.dismiss_task_confirm(window, cx);
                 })),
             theme,
         );
@@ -3266,7 +3486,7 @@ impl Render for RootView {
 
         // Fit the Files panel to the workspace first, then decide whether the
         // Files dock, the Detail column and a usable working area can coexist.
-        let files_fitted = if files_open {
+        let files_fitted = if files_open && mode == LayoutMode::Wide {
             self.state
                 .read(cx)
                 .files_panel_width()
@@ -3274,7 +3494,10 @@ impl Render for RootView {
         } else {
             self.state.read(cx).files_panel_width()
         };
-        if files_open && files_fitted != self.state.read(cx).files_panel_width() {
+        if files_open
+            && mode == LayoutMode::Wide
+            && files_fitted != self.state.read(cx).files_panel_width()
+        {
             self.state
                 .update(cx, |state, _cx| state.set_files_panel_width(files_fitted));
         }
@@ -3324,21 +3547,20 @@ impl Render for RootView {
         // A repos response closes the modal asynchronously once the requested
         // repo is active; return focus once it is gone, unless another overlay
         // already took it.
-        if self.repo_picker_was_open
-            && !repo_picker_open
-            && !palette_open
-            && !shortcuts_open
-            && window.focused(cx).as_ref() != Some(&self.root_focus)
-            && !self.terminal.read(cx).is_focused(window)
-        {
-            if self.terminal_was_focused && self.terminal.read(cx).is_open() {
-                self.terminal.read(cx).focus(window);
-            } else {
-                window.focus(&self.repo_button_focus);
+        if self.repo_picker_was_open && !repo_picker_open && !palette_open && !shortcuts_open {
+            self.repo_picker_was_open = false;
+            if self.repo_picker_focus.is_focused(window) {
+                let owner = self.repo_picker_return_focus.take();
+                self.restore_owner(
+                    owner,
+                    FocusOwner::Handle(self.repo_button_focus.clone()),
+                    window,
+                    cx,
+                );
             }
-            self.terminal_was_focused = false;
+        } else {
+            self.repo_picker_was_open = repo_picker_open;
         }
-        self.repo_picker_was_open = repo_picker_open;
 
         let sidebar = self.sidebar(theme, cx);
         let top_bar = self.top_bar(theme, cx);
@@ -3348,8 +3570,11 @@ impl Render for RootView {
         let terminal = self.terminal.clone();
         let terminal_open = self.terminal.read(cx).is_open();
         if self.terminal_was_open && !terminal_open {
-            window.focus(&self.root_focus);
-            self.terminal_was_focused = false;
+            if let Some(owner) = self.terminal_return_focus.take() {
+                self.restore_owner(Some(owner), FocusOwner::Root, window, cx);
+            } else if window.focused(cx).is_none() {
+                window.focus(&self.root_focus);
+            }
         }
         self.terminal_was_open = terminal_open;
         let terminal_height = if terminal_open {
@@ -3366,6 +3591,7 @@ impl Render for RootView {
             .unwrap_or(files_desired);
         let files_drawer = (files_open && !files_docked).then(|| {
             div()
+                .debug_selector(|| "files-drawer".to_string())
                 .absolute()
                 .left(px(SIDEBAR_WIDTH))
                 .top_0()
@@ -3398,6 +3624,7 @@ impl Render for RootView {
                 .when(files_docked, |body| {
                     body.child(
                         div()
+                            .debug_selector(|| "files-dock".to_string())
                             .relative()
                             .w(px(files_dock_width))
                             .h_full()
@@ -3407,12 +3634,19 @@ impl Render for RootView {
                             .child(files),
                     )
                 })
-                .child(div().flex_1().min_w_0().child(content))
+                .child(
+                    div()
+                        .debug_selector(|| "workspace-route".to_string())
+                        .flex_1()
+                        .min_w_0()
+                        .child(content),
+                )
                 .when(
                     route.shows_detail() && (route.always_reserves_detail_column() || detail_open),
                     |row| {
                         row.child(
                             div()
+                                .debug_selector(|| "detail-column".to_string())
                                 .relative()
                                 .w(px(detail_width))
                                 .flex_shrink_0()
@@ -3423,7 +3657,8 @@ impl Render for RootView {
                         )
                     },
                 ),
-        };
+        }
+        .debug_selector(|| "route-content".to_string());
 
         let body = div()
             .flex()
@@ -3441,6 +3676,7 @@ impl Render for RootView {
                     .when(terminal_open, |workspace| {
                         workspace.child(
                             div()
+                                .debug_selector(|| "terminal-dock".to_string())
                                 .h(px(terminal_height))
                                 .min_h_0()
                                 .flex_shrink_0()
@@ -3588,7 +3824,9 @@ impl Render for RootView {
             self.state.read(cx).active_text_target()
         };
         if text_target.is_some() {
-            key_context.push_str(" TextField");
+            // Any focused editable field, including the Files filter and the
+            // Changes filter, suppresses the shell's single-key shortcuts.
+            key_context.push_str(" Search TextField");
         }
         if text_target.is_some_and(|target| {
             target != TextTarget::Palette && self.state.read(cx).text_target_is_multiline(target)
@@ -3670,11 +3908,8 @@ impl Render for RootView {
                     return;
                 }
                 if files_open && !this.files_panel_docked(window, cx) {
-                    this.state.update(cx, |state, cx| {
-                        state.open_files_panel(false);
-                        cx.notify();
-                    });
-                    window.focus(&this.files_button_focus);
+                    let fallback = FocusOwner::Handle(this.files_button_focus.clone());
+                    this.close_files_panel(window, cx, fallback);
                     cx.stop_propagation();
                     return;
                 }
@@ -3918,11 +4153,11 @@ impl Render for RootView {
             .on_action(cx.listener(|this, _: &CatalogSearch, _window, cx| {
                 this.focus_catalog_search(cx);
             }))
-            .on_action(cx.listener(|this, _: &CatalogNewOneshot, _window, cx| {
-                this.open_oneshot(cx);
+            .on_action(cx.listener(|this, _: &CatalogNewOneshot, window, cx| {
+                this.open_oneshot(window, cx);
             }))
-            .on_action(cx.listener(|this, _: &CatalogLaunchSubmit, _window, cx| {
-                this.submit_catalog_form(cx);
+            .on_action(cx.listener(|this, _: &CatalogLaunchSubmit, window, cx| {
+                this.submit_catalog_form(window, cx);
             }))
             .on_action(cx.listener(|this, _: &CatalogFieldNext, _window, cx| {
                 this.cycle_catalog_form_focus(1, cx);
@@ -3942,14 +4177,14 @@ impl Render for RootView {
                     cx.notify();
                 });
             }))
-            .on_action(cx.listener(|this, _: &ScheduleNew, _window, cx| {
-                this.new_schedule(cx);
+            .on_action(cx.listener(|this, _: &ScheduleNew, window, cx| {
+                this.new_schedule(window, cx);
             }))
-            .on_action(cx.listener(|this, _: &ScheduleEdit, _window, cx| {
-                this.edit_schedule(cx);
+            .on_action(cx.listener(|this, _: &ScheduleEdit, window, cx| {
+                this.edit_schedule(window, cx);
             }))
-            .on_action(cx.listener(|this, _: &ScheduleDelete, _window, cx| {
-                this.delete_schedule(cx);
+            .on_action(cx.listener(|this, _: &ScheduleDelete, window, cx| {
+                this.delete_schedule(window, cx);
             }))
             .on_action(cx.listener(|this, _: &ScheduleFieldNext, _window, cx| {
                 this.cycle_schedule_focus(1, cx);
@@ -3957,8 +4192,8 @@ impl Render for RootView {
             .on_action(cx.listener(|this, _: &ScheduleFieldPrev, _window, cx| {
                 this.cycle_schedule_focus(-1, cx);
             }))
-            .on_action(cx.listener(|this, _: &ScheduleSubmit, _window, cx| {
-                this.submit_schedule(cx);
+            .on_action(cx.listener(|this, _: &ScheduleSubmit, window, cx| {
+                this.submit_schedule(window, cx);
             }))
             .on_action(cx.listener(|this, _: &ScheduleToggleEnabled, _window, cx| {
                 this.toggle_schedule_enabled(cx);
@@ -3984,11 +4219,11 @@ impl Render for RootView {
             .on_action(cx.listener(|this, _: &SettingsSectionPrev, _window, cx| {
                 this.cycle_settings_section(-1, cx);
             }))
-            .on_action(cx.listener(|this, _: &TaskCancel, _window, cx| {
-                this.request_task_action(TaskCommand::Cancel, cx);
+            .on_action(cx.listener(|this, _: &TaskCancel, window, cx| {
+                this.request_task_action(TaskCommand::Cancel, window, cx);
             }))
-            .on_action(cx.listener(|this, _: &TaskRetry, _window, cx| {
-                this.request_task_action(TaskCommand::Retry, cx);
+            .on_action(cx.listener(|this, _: &TaskRetry, window, cx| {
+                this.request_task_action(TaskCommand::Retry, window, cx);
             }))
             .on_action(cx.listener(|this, _: &TaskDismissLaunch, _window, cx| {
                 this.state.update(cx, |state, cx| {
@@ -3998,11 +4233,16 @@ impl Render for RootView {
                     }
                 });
             }))
-            .on_action(cx.listener(|this, _: &WorkflowCancelRoot, _window, cx| {
-                this.state.update(cx, |state, cx| {
+            .on_action(cx.listener(|this, _: &WorkflowCancelRoot, window, cx| {
+                let owner = this.capture_focus(window, cx);
+                let opened = this.state.update(cx, |state, cx| {
                     state.request_workflow_cancel(cx);
                     cx.notify();
+                    state.workflow_confirm().is_some()
                 });
+                if opened && this.modal_return_focus.is_none() {
+                    this.modal_return_focus = Some(owner);
+                }
             }))
             .on_action(cx.listener(|this, _: &WorkflowRetryInstance, _window, cx| {
                 this.state.update(cx, |state, cx| {
@@ -4043,8 +4283,8 @@ impl Render for RootView {
             .on_action(cx.listener(|this, _: &TaskConfirmAccept, window, cx| {
                 this.accept_task_confirm(window, cx);
             }))
-            .on_action(cx.listener(|this, _: &TaskConfirmReject, _window, cx| {
-                this.dismiss_task_confirm(cx);
+            .on_action(cx.listener(|this, _: &TaskConfirmReject, window, cx| {
+                this.dismiss_task_confirm(window, cx);
             }))
             .on_action(cx.listener(|this, _: &Refresh, _window, cx| {
                 this.state.update(cx, |state, cx| {
@@ -4327,8 +4567,11 @@ mod tests {
     use super::*;
     use gpui::{
         point, px, size, Bounds, Pixels, Size, TestAppContext, VisualTestContext, WindowBounds,
-        WindowOptions,
+        WindowHandle, WindowOptions,
     };
+
+    use crate::files::RepoFilesSnapshot;
+    use crate::theme::NARROW_BREAKPOINT;
 
     /// A minimal stand-in for the shell: the same root helper, a fixed sidebar
     /// and a flexible working list. Rendering the real `RootView` would start
@@ -4493,5 +4736,456 @@ mod tests {
         cx.run_until_parked();
         assert!(cx.update(|_window, cx| !root.read(cx).terminal.read(cx).is_open()));
         assert!(cx.debug_bounds("status-toggle-terminal").is_some());
+    }
+
+    fn open_shell(
+        cx: &mut TestAppContext,
+        state: Entity<ClientState>,
+        width: f32,
+        height: f32,
+    ) -> (WindowHandle<RootView>, VisualTestContext) {
+        cx.update(|cx| cx.bind_keys(actions::bindings()));
+        let window_state = state;
+        let window = cx.update(|cx| {
+            cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        point(px(0.0), px(0.0)),
+                        size(px(width), px(height)),
+                    ))),
+                    ..Default::default()
+                },
+                |window, cx| cx.new(|cx| RootView::new_for_test(window_state, window, cx)),
+            )
+            .expect("opening the shell window")
+        });
+        let cx = VisualTestContext::from_window(*window, cx);
+        for _ in 0..3 {
+            cx.run_until_parked();
+        }
+        (window, cx)
+    }
+
+    fn workspace_state(cx: &mut TestAppContext, route: Route) -> Entity<ClientState> {
+        cx.update(|cx| {
+            cx.new(|_| {
+                let mut state = ClientState::test_instance();
+                state.set_repo_files_for_test(RepoFilesSnapshot::new(
+                    "favetto",
+                    "/code/favetto",
+                    vec!["README.md".into(), "src/lib.rs".into()],
+                    false,
+                ));
+                state.set_active_route_for_test(route);
+                if route == Route::Changes {
+                    seed_diff(&mut state);
+                }
+                state
+            })
+        })
+    }
+
+    fn diff_target(kind: favetto_wire::rpc::DiffTargetKind) -> favetto_wire::rpc::DiffTarget {
+        let (name, label) = match kind {
+            favetto_wire::rpc::DiffTargetKind::Worktree => ("main", "main"),
+            _ => ("heads/main", "main"),
+        };
+        favetto_wire::rpc::DiffTarget {
+            id: match kind {
+                favetto_wire::rpc::DiffTargetKind::Worktree => {
+                    favetto_wire::rpc::DiffTargetId::Worktree {
+                        path: "/code/favetto".into(),
+                    }
+                }
+                _ => favetto_wire::rpc::DiffTargetId::Ref {
+                    name: format!("refs/{name}"),
+                },
+            },
+            kind,
+            label: label.to_string(),
+            commit: "1234567".to_string(),
+            short_commit: "1234567".to_string(),
+            branch: (kind == favetto_wire::rpc::DiffTargetKind::Worktree)
+                .then(|| "main".to_string()),
+            path: (kind == favetto_wire::rpc::DiffTargetKind::Worktree)
+                .then(|| "/code/favetto".to_string()),
+            dirty: kind == favetto_wire::rpc::DiffTargetKind::Worktree,
+            unavailable: false,
+            reason: None,
+        }
+    }
+
+    fn seed_diff(state: &mut ClientState) {
+        use favetto_wire::rpc::{
+            DiffFileSummary, DiffHunk, DiffLine, DiffLineKind, DiffStatus, DiffTargetKind,
+            ReposDiffFileResult, ReposDiffResult, ReposDiffTargetsResult,
+        };
+
+        let targets = ReposDiffTargetsResult {
+            repo: "favetto".to_string(),
+            path: "/code/favetto".to_string(),
+            available: true,
+            reason: None,
+            head: Some("1234567".to_string()),
+            branch: Some("main".to_string()),
+            targets: vec![
+                diff_target(DiffTargetKind::Worktree),
+                diff_target(DiffTargetKind::Branch),
+            ],
+        };
+        let summary = ReposDiffResult {
+            repo: "favetto".to_string(),
+            available: true,
+            reason: None,
+            revision: "r1".to_string(),
+            base: Some(diff_target(DiffTargetKind::Branch)),
+            compare: Some(diff_target(DiffTargetKind::Worktree)),
+            files: vec![DiffFileSummary {
+                path: "src/lib.rs".to_string(),
+                old_path: None,
+                status: DiffStatus::Modified,
+                binary: false,
+                additions: 1,
+                deletions: 1,
+                mode_changed: false,
+                non_utf8: false,
+                symlink: false,
+                submodule: false,
+                truncated: false,
+            }],
+            additions: 1,
+            deletions: 1,
+            truncated: false,
+        };
+        let file = ReposDiffFileResult {
+            repo: "favetto".to_string(),
+            revision: "r1".to_string(),
+            path: "src/lib.rs".to_string(),
+            available: true,
+            stale: false,
+            reason: None,
+            file: Some(summary.files[0].clone()),
+            hunks: vec![DiffHunk {
+                old_start: 1,
+                old_len: 1,
+                new_start: 1,
+                new_len: 1,
+                section: None,
+                lines: vec![
+                    DiffLine {
+                        kind: DiffLineKind::Removed,
+                        old_lineno: Some(1),
+                        new_lineno: None,
+                        text: "old".to_string(),
+                        no_newline: false,
+                    },
+                    DiffLine {
+                        kind: DiffLineKind::Added,
+                        old_lineno: None,
+                        new_lineno: Some(1),
+                        text: "new".to_string(),
+                        no_newline: false,
+                    },
+                ],
+            }],
+            crlf: false,
+            truncated: false,
+        };
+
+        let diff = state.diff_mut();
+        diff.set_repo(Some("favetto".to_string()));
+        let request = diff.begin_targets().expect("targets request");
+        assert!(diff.accept_targets(&request, targets));
+        let request = diff.begin_summary().expect("summary request");
+        assert!(diff.accept_summary(&request, summary));
+        let request = diff.begin_file().expect("file request");
+        assert!(diff.accept_file(&request, file));
+    }
+
+    #[gpui::test]
+    fn the_three_new_surfaces_share_wide_narrow_and_minimum_windows(cx: &mut TestAppContext) {
+        for (width, height) in [(1920.0, 1080.0), (1280.0, 800.0), (900.0, 600.0)] {
+            let state = workspace_state(cx, Route::Changes);
+            let (window, mut cx) = open_shell(cx, state, width, height);
+            cx.dispatch_action(ToggleTerminal);
+            for _ in 0..2 {
+                cx.run_until_parked();
+            }
+
+            let route = cx.debug_bounds("route-content").expect("route content");
+            let diff = cx.debug_bounds("diff-surface").expect("Changes surface");
+            let terminal = cx.debug_bounds("terminal-panel").expect("terminal panel");
+            let dock = cx.debug_bounds("terminal-dock").expect("terminal dock");
+            assert_eq!(route.size.width, px(width - SIDEBAR_WIDTH));
+            assert_eq!(dock.size.width, px(width - SIDEBAR_WIDTH));
+            assert!(terminal.size.height > px(0.0));
+            assert_eq!(terminal.size.height, dock.size.height);
+            // 900x600 keeps the terminal floor: 520 - 280 = 240 px for the route.
+            assert_eq!(route.size.height, px(height - 80.0 - 280.0));
+            assert!(route.size.height >= px(crate::theme::WORKING_AREA_MIN_HEIGHT));
+            assert!(diff.size.width > px(0.0));
+            assert!(diff.size.height > px(0.0));
+
+            let files = cx.debug_bounds("files-panel").expect("Files panel");
+            assert!(files.size.width > px(0.0));
+            if width < NARROW_BREAKPOINT {
+                let drawer = cx.debug_bounds("files-drawer").expect("Files drawer");
+                assert!(cx.debug_bounds("files-dock").is_none());
+                assert_eq!(drawer.size.width, px(crate::theme::FILES_PANEL_WIDTH));
+            } else {
+                let dock = cx.debug_bounds("files-dock").expect("Files dock");
+                assert!(cx.debug_bounds("files-drawer").is_none());
+                assert_eq!(dock.size.width, px(crate::theme::FILES_PANEL_WIDTH));
+                let workspace_route = cx
+                    .debug_bounds("workspace-route")
+                    .expect("working route beside Files");
+                assert_eq!(diff.size.width, workspace_route.size.width);
+                assert!(workspace_route.size.width >= px(crate::theme::WORKING_AREA_MIN_WIDTH));
+            }
+            let _ = window;
+        }
+    }
+
+    #[gpui::test]
+    fn files_and_detail_respect_the_detail_minimum(cx: &mut TestAppContext) {
+        for (width, height) in [(1920.0, 900.0), (1280.0, 800.0), (900.0, 600.0)] {
+            let state = workspace_state(cx, Route::Inbox);
+            let (window, mut cx) = open_shell(cx, state, width, height);
+
+            if width >= 1920.0 {
+                let files = cx.debug_bounds("files-dock").expect("Files dock");
+                let detail = cx.debug_bounds("detail-column").expect("Detail column");
+                assert_eq!(files.size.width, px(crate::theme::FILES_PANEL_WIDTH));
+                assert!(detail.size.width >= px(crate::theme::DETAIL_MIN_WIDTH));
+                let route = cx.debug_bounds("workspace-route").expect("working route");
+                assert!(route.size.width >= px(crate::theme::WORKING_AREA_MIN_WIDTH));
+            } else if width >= NARROW_BREAKPOINT {
+                let drawer = cx.debug_bounds("files-drawer").expect("Files drawer");
+                assert_eq!(drawer.size.width, px(crate::theme::FILES_PANEL_WIDTH));
+                let detail = cx.debug_bounds("detail-column").expect("Detail column");
+                assert!(detail.size.width >= px(crate::theme::DETAIL_MIN_WIDTH));
+                let route = cx.debug_bounds("workspace-route").expect("working route");
+                assert!(route.size.width >= px(crate::theme::WORKING_AREA_MIN_WIDTH));
+            } else {
+                let drawer = cx.debug_bounds("files-drawer").expect("Files drawer");
+                assert_eq!(drawer.size.width, px(crate::theme::FILES_PANEL_WIDTH));
+                assert!(cx.debug_bounds("detail-column").is_none());
+                let route = cx.debug_bounds("route-content").expect("route content");
+                assert!(route.size.width >= px(crate::theme::WORKING_AREA_MIN_WIDTH));
+            }
+            let _ = window;
+        }
+    }
+
+    #[gpui::test]
+    fn files_and_terminal_dock_without_squeezing_the_route(cx: &mut TestAppContext) {
+        for (width, height) in [(1920.0, 1080.0), (1440.0, 900.0), (900.0, 600.0)] {
+            let state = workspace_state(cx, Route::Changes);
+            let (window, mut cx) = open_shell(cx, state, width, height);
+            cx.dispatch_action(ToggleTerminal);
+            for _ in 0..2 {
+                cx.run_until_parked();
+            }
+            let route = cx.debug_bounds("route-content").expect("route content");
+            let terminal = cx.debug_bounds("terminal-panel").expect("terminal panel");
+            assert!(terminal.size.height >= px(crate::theme::TERMINAL_PANEL_MIN_HEIGHT));
+            assert!(route.size.height >= px(crate::theme::WORKING_AREA_MIN_HEIGHT));
+            assert_eq!(route.size.height, px(height - 80.0 - 280.0));
+            if width < NARROW_BREAKPOINT {
+                let drawer = cx.debug_bounds("files-drawer").expect("Files drawer");
+                assert_eq!(drawer.size.width, px(crate::theme::FILES_PANEL_WIDTH));
+            } else {
+                let files = cx.debug_bounds("files-dock").expect("Files dock");
+                assert_eq!(files.size.width, px(crate::theme::FILES_PANEL_WIDTH));
+            }
+            let _ = window;
+        }
+    }
+
+    #[gpui::test]
+    fn files_and_agent_sessions_share_the_left_side(cx: &mut TestAppContext) {
+        for (width, height) in [(1440.0, 900.0), (1280.0, 800.0), (900.0, 600.0)] {
+            let state = workspace_state(cx, Route::Agent);
+            let state_for_window = state.clone();
+            let (window, mut cx) = open_shell(cx, state, width, height);
+            state_for_window.update(&mut cx, |state, cx| {
+                state.set_agent_sessions_panel_open(true);
+                cx.notify();
+            });
+            cx.run_until_parked();
+
+            let sessions = cx
+                .debug_bounds("agent-session-panel")
+                .expect("Agent Sessions panel");
+            assert!(sessions.size.width >= px(crate::theme::SESSION_PANEL_MIN_WIDTH));
+            if width < NARROW_BREAKPOINT {
+                let files = cx.debug_bounds("files-drawer").expect("Files drawer");
+                assert_eq!(files.size.width, px(crate::theme::FILES_PANEL_WIDTH));
+                assert_eq!(
+                    sessions.size.width,
+                    px(crate::theme::SESSION_PANEL_WIDTH),
+                    "the narrow Sessions drawer keeps its requested size"
+                );
+            } else if width >= 1440.0 {
+                assert!(cx.debug_bounds("files-dock").is_some());
+                assert_eq!(sessions.size.width, px(crate::theme::SESSION_PANEL_WIDTH));
+            } else {
+                assert!(cx.debug_bounds("files-dock").is_some());
+                assert_eq!(
+                    sessions.size.width,
+                    px(crate::theme::SESSION_PANEL_WIDTH),
+                    "when Files leaves too little room Sessions becomes a sized drawer"
+                );
+            }
+            let _ = window;
+        }
+    }
+
+    #[gpui::test]
+    fn focus_returns_to_the_previous_owner_after_panels_and_modals(cx: &mut TestAppContext) {
+        // Start with Files closed so opening it captures the route content as
+        // its previous owner.
+        let state = workspace_state(cx, Route::Inbox);
+        state.update(cx, |state, _cx| state.open_files_panel(false));
+        let (window, mut cx) = open_shell(cx, state, 1440.0, 900.0);
+
+        let root_focused = |cx: &mut VisualTestContext| {
+            window
+                .update(cx, |root, window, _cx| root.root_focus.is_focused(window))
+                .expect("root view")
+        };
+        let files_focused = |cx: &mut VisualTestContext| {
+            window
+                .update(cx, |root, window, cx| {
+                    root.files.read(cx).tree_focused(window, cx)
+                })
+                .expect("root view")
+        };
+        let terminal_focused = |cx: &mut VisualTestContext| {
+            window
+                .update(cx, |root, window, cx| {
+                    root.terminal.read(cx).is_focused(window)
+                })
+                .expect("root view")
+        };
+
+        // Files open/close returns to the route content.
+        cx.dispatch_action(ToggleFilesPanel);
+        cx.run_until_parked();
+        assert!(files_focused(&mut cx));
+        cx.dispatch_action(ToggleFilesPanel);
+        cx.run_until_parked();
+        assert!(root_focused(&mut cx));
+
+        // Open Files again and focus the terminal; closing the terminal returns
+        // to the Files tree instead of stealing focus for the route.
+        cx.dispatch_action(ToggleFilesPanel);
+        cx.run_until_parked();
+        cx.dispatch_action(ToggleTerminal);
+        cx.run_until_parked();
+        assert!(terminal_focused(&mut cx));
+        cx.dispatch_action(ToggleTerminal);
+        cx.run_until_parked();
+        assert!(files_focused(&mut cx));
+
+        // Closing Files while the terminal owns focus never steals the keyboard.
+        cx.dispatch_action(ToggleTerminal);
+        cx.run_until_parked();
+        assert!(terminal_focused(&mut cx));
+        cx.dispatch_action(ToggleFilesPanel);
+        cx.run_until_parked();
+        assert!(terminal_focused(&mut cx));
+
+        // A modal opened from the Files tree restores the tree on close.
+        cx.dispatch_action(ToggleFilesPanel);
+        cx.run_until_parked();
+        assert!(files_focused(&mut cx));
+        cx.dispatch_action(TogglePalette);
+        cx.run_until_parked();
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(files_focused(&mut cx));
+
+        // Closing Files restores the terminal because it owned focus before
+        // Files opened.
+        cx.dispatch_action(ToggleFilesPanel);
+        cx.run_until_parked();
+        assert!(terminal_focused(&mut cx));
+
+        // A modal opened from the terminal restores the terminal on close.
+        cx.dispatch_action(TogglePalette);
+        cx.run_until_parked();
+        assert!(window
+            .update(&mut cx, |root, _, _| root.palette.is_open())
+            .expect("root view"));
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(terminal_focused(&mut cx));
+
+        cx.dispatch_action(SwitchRepository);
+        cx.run_until_parked();
+        assert!(window
+            .update(&mut cx, |root, _, cx| root
+                .state
+                .read(cx)
+                .repo_picker_open())
+            .expect("root view"));
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(terminal_focused(&mut cx));
+
+        // The terminal accepts shell keys instead of firing app actions.
+        let route_before = window
+            .update(&mut cx, |root, _, cx| root.state.read(cx).active_route())
+            .expect("root view");
+        cx.simulate_keystrokes("g d");
+        cx.run_until_parked();
+        assert_eq!(
+            window
+                .update(&mut cx, |root, _, cx| root.state.read(cx).active_route())
+                .expect("root view"),
+            route_before
+        );
+        cx.simulate_keystrokes("shift-/");
+        cx.run_until_parked();
+        assert!(!window
+            .update(&mut cx, |root, _, _| root.shortcuts_open)
+            .expect("root view"));
+    }
+
+    #[gpui::test]
+    fn typed_text_in_the_files_filter_suppresses_shell_shortcuts(cx: &mut TestAppContext) {
+        let state = workspace_state(cx, Route::Changes);
+        let (window, mut cx) = open_shell(cx, state.clone(), 1280.0, 800.0);
+        state.update(&mut cx, |state, _cx| {
+            state.activate_files_filter();
+        });
+        window
+            .update(&mut cx, |root, window, cx| {
+                root.files.read(cx).focus_tree(window);
+            })
+            .expect("root view");
+        cx.run_until_parked();
+
+        cx.simulate_keystrokes("g i");
+        cx.run_until_parked();
+        assert_eq!(
+            cx.update(|_window, cx| state.read(cx).files_filter_input().value().to_string()),
+            "gi"
+        );
+        assert_eq!(
+            cx.update(|_window, cx| state.read(cx).active_route()),
+            Route::Changes,
+            "typing in the Files filter must not fire the g-i jump"
+        );
+
+        // Escape clears the filter before dismissing anything else.
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert_eq!(
+            cx.update(|_window, cx| state.read(cx).files_filter_input().value().to_string()),
+            ""
+        );
+        assert!(cx.update(|_window, cx| state.read(cx).files_panel_open()));
     }
 }

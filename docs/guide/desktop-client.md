@@ -197,15 +197,6 @@ the same slash-command composer as the task detail. Model, thinking level and
 build/plan mode appear in the shared session strip whenever the agent
 advertises them.
 
-Pick an available agent, optionally type a model override (a bare id or
-`provider/model`), and press **Start session** (`n` also starts a fresh
-session). The header freezes the start cwd; if you switch repositories while a
-session is live, the existing session keeps its original cwd — start a new one
-for the new checkout. **i** interrupts the current turn, **x** closes the
-session through `agents.close`, and **m** focuses the same composer as the task
-detail. Model, thinking level and build/plan mode appear in the shared session
-strip whenever the agent advertises them.
-
 The composer has two context shortcuts in addition to slash commands:
 
 - Type `@` at the start of a token to browse the session checkout's files.
@@ -283,13 +274,15 @@ daemon cwd, the process cwd, a task worktree or `$HOME`. Existing tabs keep the
 cwd they started with when you switch repositories.
 
 While the terminal has focus it owns printable keys, arrows, `Tab`, `Esc`,
-`PageUp`/`PageDown` and `Ctrl+C`; app shortcuts such as `g i`, `r` and `?` do
-not fire. `Ctrl+K`/`Ctrl+P` reach the shell, `Ctrl+Shift+P` still opens the
-command palette, and copy/paste use `Ctrl+Shift+C`/`Ctrl+Shift+V` (`Cmd+C`/`Cmd+V`
-on macOS). New tabs use `Ctrl+~` (or `Ctrl+³` on AZERTY); `Ctrl+PageDown`/`Ctrl+PageUp`
-switch tabs and `Ctrl+Shift+W` closes one. The terminal is local to the desktop process: it does
-not use the daemon RPC, it never logs input/output, and OSC 52 clipboard writes
-stay disabled.
+`PageUp`/`PageDown` and `Ctrl+C`; app shortcuts such as `g i`, `r`, `g d`, `?`
+and Enter do not fire. `Ctrl+K`/`Ctrl+P` reach the shell, `Ctrl+Shift+P` still
+opens the command palette, and copy/paste use `Ctrl+Shift+C`/`Ctrl+Shift+V`
+(`Cmd+C`/`Cmd+V` on macOS). New tabs use `Ctrl+~` (or `Ctrl+³` on AZERTY);
+`Ctrl+PageDown`/`Ctrl+PageUp` switch tabs and `Ctrl+Shift+W` closes one. The
+terminal is local to the desktop process: it does not use the daemon RPC, it
+never logs input/output, and OSC 52 clipboard writes stay disabled. Closing the
+terminal, a Files panel or a modal returns focus to the surface that owned it
+before opening.
 
 Terminal appearance and shell come from `[terminal]` in
 `~/.config/favetto/gpui.toml` (editable under Settings → Appearance → Terminal).
@@ -343,7 +336,9 @@ full path, auto-expands matching ancestors and restores the prior expansion when
 cleared. Expansion, selection and the filter survive closing and reopening the
 panel for the session; switching repositories starts a fresh tree. The
 no-active-repo, empty, unavailable-checkout, error, zero-match and truncated
-states are explicit, and failure offers **Retry** and **Copy error**.
+states are explicit, and failure offers **Retry** and **Copy error**. Closing
+the panel returns focus to the route content or the top-bar control that opened
+it; closing it while the terminal is focused leaves the terminal focused.
 
 ## Development
 

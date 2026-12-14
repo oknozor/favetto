@@ -549,6 +549,7 @@ impl AgentView {
         error: Option<&str>,
         query: &str,
         search_active: bool,
+        panel_width: f32,
         docked: bool,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
@@ -808,6 +809,7 @@ impl AgentView {
 
         let panel = div()
             .id("agent-session-panel")
+            .debug_selector(|| "agent-session-panel".to_string())
             .key_context("Sessions")
             .track_focus(&self.panel_focus)
             .flex()
@@ -819,7 +821,7 @@ impl AgentView {
                 panel
                     .relative()
                     .h_full()
-                    .w(px(self.panel_width))
+                    .w(px(panel_width))
                     .flex_shrink_0()
                     .border_r_1()
             })
@@ -829,7 +831,7 @@ impl AgentView {
                     .left_0()
                     .top_0()
                     .bottom_0()
-                    .w(px(self.panel_width))
+                    .w(px(panel_width))
                     .border_r_1()
                     .shadow_lg()
             })
@@ -1519,22 +1521,28 @@ impl Render for AgentView {
             content_width + SIDEBAR_WIDTH,
             geometry.content_rect().height,
         ));
-        self.panel_width = clamp_session_panel_width(self.panel_width, content_width);
-        let docked_geometry = nested.with_left(PanelSizing::new(
-            self.panel_width,
-            SESSION_PANEL_MIN_WIDTH,
-            f32::MAX,
-        ));
-        let docked = docked_geometry
-            .dock_or_drawer(DockSide::Left, self.panel_width)
-            .is_docked();
+        let requested = self.panel_width;
+        let decision = nested
+            .with_left(PanelSizing::new(
+                requested,
+                SESSION_PANEL_MIN_WIDTH,
+                f32::MAX,
+            ))
+            .dock_or_drawer(DockSide::Left, requested);
+        let docked = decision.is_docked();
+        let panel_width = decision.size();
+        if docked {
+            // Keep the stored width fitted while docked; a later narrow layout
+            // still renders the drawer at its requested size.
+            self.panel_width = panel_width;
+        }
         // The conversation column needs a definite width. Left to `flex_1` in
         // the shell's flexible content region, Taffy can measure the composer's
         // inner row with an indefinite inline size; the field's `flex_1` base
         // is zero, so the shared `TextElement` collapses to 0 px wide and the
         // otherwise editable input paints nothing.
         let main_width = if menu_open && docked {
-            docked_geometry.content_rect().width
+            (content_width - panel_width).max(0.0)
         } else {
             content_width
         };
@@ -1547,6 +1555,7 @@ impl Render for AgentView {
                 menu_error.as_deref(),
                 &menu_query,
                 menu_search_active,
+                panel_width,
                 docked,
                 cx,
             )
