@@ -255,7 +255,8 @@ usual meaning while the panel is visible but unfocused.
 
 The bottom panel is a real local shell (PTY plus a VTE grid), not a log view.
 `Ctrl+backtick` toggles it from every route, with `Ctrl+²` as the AZERTY-friendly
-alternative (and the **>_ Terminal** button at the far right of the status bar).
+alternative (and the icon-only terminal button at the far right of the status bar,
+with a **Toggle terminal** tooltip).
 It sits above the status bar, spans the workspace to the right of the navigation
 rail, shrinks the route content instead of covering it, and drags from its top
 border. Hiding it never kills a running shell. Each tab owns its own process,

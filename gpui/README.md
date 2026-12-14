@@ -60,8 +60,12 @@ cargo run
 The window opens titled **"favetto"** (default 1280×800, minimum 900×600). With
 the daemon running locally, the top bar shows the daemon's active repo
 (`repos.list`, or `repo: global` when none is active) and the connection pill
-(**● Connected**), and the status bar shows the endpoint, ping round-trip and
-live event cursor. Clicking the repo label (or running **Switch repository** in
+(**● Connected**), and the status bar shows the endpoint plus a compact
+ping-status dot whose tooltip carries the round-trip latency and daemon cwd
+(green when the last ping succeeded, warning while waiting, danger on failure).
+The footer's right side holds **Shortcuts**, the vertically centered
+**Reconnect** control, a small separator and an icon-only terminal toggle; the
+event and cursor counts are not shown. Clicking the repo label (or running **Switch repository** in
 the command palette) opens a searchable picker with a leading `global` row, the
 known repos filtered by name or path, the active marker and a `(missing)` suffix
 for unavailable checkouts. Selecting a row calls `repos.activate`, closes the
@@ -143,7 +147,8 @@ editable buffer: paste and editing shortcuts are no-ops.
 
 The **terminal panel** is a local interactive shell in the bottom dock. Press
 `Ctrl+backtick` (or `Ctrl+²` on AZERTY) to show or hide it, or click the
-**>_ Terminal** button at the far right of the status bar; it spans the workspace
+icon-only solid terminal button at the far right of the status bar (with a
+**Toggle terminal** tooltip); it spans the workspace
 beside the navigation rail, shrinks the route content, and resizes by dragging
 its top border. Hiding never kills a running shell, and a completed shell keeps
 its output with **Restart**/**Close**. Every new tab (`Ctrl+~`, or `Ctrl+³` on
@@ -918,10 +923,13 @@ under keyboard-only use, failure, long lists and reduced-motion preferences.
   enforces the 32 px minimum target; primary actions use the 40 px token from
   `theme::Controls`. Compact density never shrinks either value.
 - **Labels are visible, not icon-only.** Search-clear actions say **Clear**,
-  the toast says **Dismiss**, and every error action says **Copy error**. Status
-  remains icon + label + color everywhere (`✓ succeeded`, `✕ failed`,
-  `⚠ awaiting input`, `◐ running`), never color alone. Declared choice lists and
-  the theme/density chips mark the selected value with `✓`.
+  the toast says **Dismiss**, and every error action says **Copy error**. The
+  one deliberate exception is the status-bar terminal toggle: a solid icon with
+  a **Toggle terminal** tooltip, a 32 px target and a non-color open-state
+  underline. Status remains icon + label + color everywhere (`✓ succeeded`,
+  `✕ failed`, `⚠ awaiting input`, `◐ running`), never color alone; the footer
+  ping dot carries an accessible status tooltip instead of footer text. Declared
+  choice lists and the theme/density chips mark the selected value with `✓`.
 - **Focus returns to the shell** after a nav click, a `g` jump and a confirmed
   action, so Tab always starts from a predictable place. `Enter` on a focused
   button belongs to that button (the shell's list-open action checks the focused

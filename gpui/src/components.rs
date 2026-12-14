@@ -17,7 +17,7 @@ use gpui::{
 };
 
 use crate::file_icons::FileIcon;
-use crate::state::ConnectionState;
+use crate::state::{ConnectionState, PingStatus};
 use crate::theme::{
     Theme, CONTENT_RULE_OPACITY, MICRO_GAP, PANEL_FOOTER_HEIGHT, PANEL_HEADER_HEIGHT,
     PANEL_SUBHEADER_HEIGHT, STATUS_BAR_HEIGHT, TOP_BAR_HEIGHT,
@@ -175,6 +175,16 @@ pub fn pulse_dot(color: Rgba, id: impl Into<ElementId>, live: bool) -> AnyElemen
     pulse_element(dot, id, live)
 }
 
+/// The theme color for the compact ping-status dot: success when the last
+/// ping succeeded, warning while waiting, and danger when it failed.
+pub fn ping_status_color(theme: &Theme, status: PingStatus) -> Rgba {
+    match status {
+        PingStatus::Waiting => theme.colors.warning,
+        PingStatus::Ok => theme.colors.success,
+        PingStatus::Failed => theme.colors.danger,
+    }
+}
+
 /// The disclosure triangle for a collapsible namespace, folder or directory.
 ///
 /// Shared by the Catalog tree and the Files panel so the two trees cannot
@@ -245,7 +255,7 @@ pub fn focus_ring(theme: &Theme) -> impl FnOnce(StyleRefinement) -> StyleRefinem
 /// GPUI 0.2.2 has no accessibility tree, so this is the closest label channel
 /// available beside the visible text.
 pub struct TooltipView {
-    text: &'static str,
+    text: gpui::SharedString,
     theme: Theme,
 }
 
@@ -260,17 +270,21 @@ impl Render for TooltipView {
             .bg(self.theme.colors.surface)
             .text_size(px(self.theme.font.xs))
             .text_color(self.theme.colors.text)
-            .child(self.text)
+            .child(self.text.clone())
     }
 }
 
 /// Build a [`TooltipView`] closure for `Div::tooltip`.
 pub fn tooltip(
     theme: &Theme,
-    text: &'static str,
+    text: impl Into<gpui::SharedString>,
 ) -> impl Fn(&mut Window, &mut gpui::App) -> gpui::AnyView {
     let theme = *theme;
-    move |_window, cx| cx.new(|_| TooltipView { text, theme }).into()
+    let text = text.into();
+    move |_window, cx| {
+        let text = text.clone();
+        cx.new(|_| TooltipView { text, theme }).into()
+    }
 }
 
 /// A small keycap used for `⌘K`, `g i`, `↑` and friends.
@@ -1137,6 +1151,29 @@ mod tests {
         assert!(!should_animate(false, true));
         assert!(!should_animate(false, false));
         assert!(should_animate(true, false));
+    }
+
+    #[test]
+    fn ping_status_colors_use_the_theme_status_palette() {
+        let theme = Theme::for_settings(
+            gpui::WindowAppearance::Dark,
+            crate::config::ThemeChoice::Dark,
+            crate::config::Density::Comfortable,
+        );
+        assert_eq!(
+            ping_status_color(theme, PingStatus::Waiting),
+            theme.colors.warning
+        );
+        assert_eq!(
+            ping_status_color(theme, PingStatus::Ok),
+            theme.colors.success
+        );
+        assert_eq!(
+            ping_status_color(theme, PingStatus::Failed),
+            theme.colors.danger
+        );
+        assert_ne!(theme.colors.success, theme.colors.danger);
+        assert_ne!(theme.colors.warning, theme.colors.success);
     }
 
     #[test]

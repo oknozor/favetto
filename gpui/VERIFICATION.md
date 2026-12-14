@@ -71,7 +71,7 @@ At the time of the run `repos.list` reported active repo `favetto`, while
 
 | Check | Observed result |
 |---|---|
-| Connect | Status pill **● Connected**; status bar showed endpoint, `ping ok` and a 0 ms round trip. |
+| Connect | Status pill **● Connected**; status bar showed the endpoint and a green ping-status dot whose tooltip reported a 0 ms round trip and the daemon cwd. |
 | Inbox load | Inbox showed **86 Needs you** rows (recent failures), with the sidebar badge matching. |
 | List runs | `g i` (and legacy `g t`) opened the merged Inbox; the history loaded **500 runs**, with filter counts All 500 / Running 1 / Awaiting input 0 / Failed 99 / Succeeded 397 at capture time. |
 | Open a task | `Enter` (and a row click) opened the highlighted `gpui/11-verify` run. The pinned header showed status `running`, `repo favetto`, `agent opencode`, `attempt 1` and elapsed time. |
@@ -95,7 +95,7 @@ stop/restart check used a disposable daemon on `127.0.0.1:7979` with its own
 |---|---|
 | Wrong token | A temporary `gpui.toml` with `token = "definitely-wrong-token"` produced the pill **● Unauthorized**, the Inbox error panel naming the token file, **Copy error** + **Retry**, and the same Unauthorized label in the status bar. |
 | Daemon stopped | After `SIGTERM` to the disposable daemon, within ~3 s the pill changed to **◌ Reconnecting (2)** and the status bar showed `Reconnecting (attempt 2, retry in 2s)`. The loaded list stayed visible. |
-| Daemon restarted | Restarting the same daemon and data dir recovered automatically: within ~8 s the pill returned to **● Connected**, `ping ok`, and the Inbox loaded again. No manual Reconnect was needed. |
+| Daemon restarted | Restarting the same daemon and data dir recovered automatically: within ~8 s the pill returned to **● Connected**, the status bar returned to the green ping-status dot, and the Inbox loaded again. No manual Reconnect was needed. |
 
 Screenshots were kept only in `/tmp/favetto-gpui-verify/shots/` and were not
 added to the repository.
@@ -104,7 +104,7 @@ added to the repository.
 
 1. Start the daemon and put its token in `~/.local/share/favetto/token`.
 2. From `gpui/`: `cargo build`, then run `./target/debug/favetto-gpui`.
-3. Confirm the connection pill is **● Connected** and the status bar has a ping.
+3. Confirm the connection pill is **● Connected**; the status bar shows the endpoint and a green ping-status dot with a latency/cwd tooltip, no event or cursor counter, a vertically centered **Reconnect**, a small separator and an icon-only terminal toggle with a **Toggle terminal** tooltip.
 4. In Inbox: `↑`/`↓` moves the highlight across Needs you and the history;
    `Enter` or a row click opens the run.
 5. On the same Inbox: `Home`/`End` and `PageUp`/`PageDown` jump; `[`/`]` cycle
@@ -175,7 +175,7 @@ below remain useful for visual and live-daemon confirmation.
    above assume a live local daemon; a future verification step could wrap the
    stop/restart portion in a script under `gpui/` without changing the client.
 4. **Exercise the terminal panel against a real shell.** Press `Ctrl+backtick`
-   (or `Ctrl+²` on AZERTY, or the status-bar **Terminal** button)
+   (or `Ctrl+²` on AZERTY, or the status-bar terminal icon button)
    on every route and confirm the panel sits above the status bar, shrinks the
    route instead of covering it, and restores focus after a modal. Run the user's
    shell (`bash`/`zsh`/`fish`), check prompt/colors/cursor, run `vim`, `less`,

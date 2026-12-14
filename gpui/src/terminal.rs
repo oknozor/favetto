@@ -79,9 +79,11 @@ pub fn resolve_cwd(checkout: Option<&Path>) -> Result<PathBuf, TerminalError> {
     Ok(path.to_path_buf())
 }
 
-/// The compact icon that prefixes a terminal tab title and marks the
-/// status-bar terminal toggle.
+/// The compact glyph that prefixes a terminal tab title.
 pub const TERMINAL_GLYPH: &str = ">_";
+
+/// The bundled solid terminal icon used by the status-bar toggle.
+pub const TERMINAL_ICON_PATH: &str = "icons/terminal.svg";
 
 /// The last path component of `path`, never the absolute path or home prefix.
 ///
