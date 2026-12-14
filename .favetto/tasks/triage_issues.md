@@ -16,7 +16,7 @@ Favetto is the orchestrator that is running you: this task is itself defined in
 improving. That self-referential relationship is normal here — an issue about
 the task catalog, hooks, or scheduler is still an ordinary code issue.
 
-Your job is to read the open issues and pick the five most valuable to address
+Your job is to read the open issues and pick the ten most valuable to address
 next.
 
 ## Repository context
@@ -59,7 +59,7 @@ verify and land without a design debate.
 5. Do not select a blocked issue. This pipeline fans every manifest entry out in
    parallel, so it cannot run a dependency ahead of its dependent; leaving the
    dependent for a later run — once its prerequisite is closed — is the only safe
-   choice. If fewer than five ready issues exist, emit a shorter manifest rather
+   choice. If fewer than ten ready issues exist, emit a shorter manifest rather
    than padding it with blocked work.
 6. Write a human-readable report to `.favetto/triage/{{ task.id }}/report.md`:
    the ranked list, why each was chosen, and the runner-up issues. Say how many
@@ -71,7 +71,7 @@ verify and land without a design debate.
 
 ## Manifest format
 
-A JSON array, highest priority first, with at most five entries. Every entry must
+A JSON array, highest priority first, with at most ten entries. Every entry must
 be **ready** (see step 5):
 
 ```json
