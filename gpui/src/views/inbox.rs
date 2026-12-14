@@ -769,14 +769,14 @@ impl InboxView {
                             )
                             .child(
                                 div()
+                                    .flex_1()
                                     .min_w(px(0.0))
                                     .truncate()
                                     .text_size(px(theme.font.sm))
                                     .font_weight(gpui::FontWeight::MEDIUM)
                                     .text_color(theme.colors.text)
-                                    .child(row.task_name.clone()),
+                                    .child(row_label(&row.task_name, row.session_title.as_deref())),
                             )
-                            .child(div().flex_1())
                             .when_some(row.agent.clone(), |line, agent| {
                                 line.child(meta_chip(theme, format!("agent {agent}")))
                             })
@@ -790,16 +790,6 @@ impl InboxView {
                                     .child(elapsed),
                             ),
                     )
-                    .when_some(row.session_title.clone(), |body, title| {
-                        body.child(
-                            div()
-                                .min_w(px(0.0))
-                                .truncate()
-                                .text_size(px(theme.font.xs))
-                                .text_color(theme.colors.muted)
-                                .child(title),
-                        )
-                    })
                     .when_some(row.detail.clone(), |body, detail| {
                         body.child(
                             div()
@@ -1175,11 +1165,8 @@ fn task_row(
                 .text_size(px(theme.font.sm))
                 .font_weight(gpui::FontWeight::MEDIUM)
                 .text_color(theme.colors.text)
-                .child(row.name.clone()),
+                .child(row_label(&row.name, row.session_title.as_deref())),
         )
-        .when_some(row.session_title.clone(), |line, title| {
-            line.child(meta_chip(theme, title))
-        })
         .when_some(row.repo.clone(), |line, repo| {
             line.child(meta_chip(theme, format!("repo:{repo}")))
         })
@@ -1216,6 +1203,18 @@ fn hint(theme: &Theme, text: &str) -> Div {
         .text_size(px(theme.font.xs))
         .text_color(theme.colors.muted)
         .child(text.to_string())
+}
+
+/// The primary row label: `{task_name} - {session_title}` when the agent
+/// reported a title, otherwise just the task name.
+fn row_label(task_name: &str, session_title: Option<&str>) -> String {
+    match session_title
+        .map(str::trim)
+        .filter(|title| !title.is_empty())
+    {
+        Some(title) => format!("{task_name} - {title}"),
+        None => task_name.to_string(),
+    }
 }
 
 fn meta_chip(theme: &Theme, label: String) -> Div {
@@ -1325,5 +1324,21 @@ fn status_color(theme: &Theme, status: StatusKind) -> gpui::Rgba {
         StatusKind::Running => theme.colors.accent,
         StatusKind::Succeeded => theme.colors.success,
         StatusKind::Pending | StatusKind::Cancelled | StatusKind::Neutral => theme.colors.muted,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn row_label_combines_task_name_and_session_title_inline() {
+        assert_eq!(
+            row_label("triage", Some("Fix the Inbox row")),
+            "triage - Fix the Inbox row"
+        );
+        assert_eq!(row_label("triage", None), "triage");
+        assert_eq!(row_label("triage", Some("")), "triage");
+        assert_eq!(row_label("triage", Some("   ")), "triage");
     }
 }
