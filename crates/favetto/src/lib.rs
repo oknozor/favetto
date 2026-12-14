@@ -52,6 +52,7 @@ mod mcp;
 mod metrics;
 mod notify;
 mod pricing;
+mod repo_read;
 mod repos;
 mod scheduler;
 mod server;
