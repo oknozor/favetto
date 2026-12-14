@@ -22,6 +22,8 @@ pub enum CommandKind {
     Refresh,
     /// Open the searchable repository switcher.
     SwitchRepo,
+    /// Open or close the left-docked Files panel.
+    ToggleFiles,
     /// Show or hide the bottom terminal panel.
     ToggleTerminal,
     /// Open a terminal tab rooted at the active repository.
@@ -50,7 +52,7 @@ pub struct Command {
 }
 
 /// The palette's commands, in canonical (Serial Position) order.
-pub const COMMANDS: [Command; 15] = [
+pub const COMMANDS: [Command; 16] = [
     Command {
         id: "nav-inbox",
         label: "Go to Inbox",
@@ -141,6 +143,13 @@ pub const COMMANDS: [Command; 15] = [
         keywords: "repo repository workspace switch active change",
         shortcut: None,
         kind: CommandKind::SwitchRepo,
+    },
+    Command {
+        id: "toggle-files",
+        label: "Toggle filesystem panel",
+        keywords: "files filesystem panel tree browse checkout paths project",
+        shortcut: Some("⇧⌘E"),
+        kind: CommandKind::ToggleFiles,
     },
     Command {
         id: "reconnect",
@@ -352,6 +361,8 @@ mod tests {
             ("settings", "open-settings"),
             ("repo", "switch-repo"),
             ("switch repo", "switch-repo"),
+            ("files", "toggle-files"),
+            ("filesystem panel", "toggle-files"),
         ] {
             let palette = palette_with(query);
             let first = palette.filtered().first().map(|command| command.id);
@@ -412,8 +423,9 @@ mod tests {
             palette.selected_command().map(|c| c.kind),
             Some(CommandKind::Navigate(Route::Inbox))
         );
+        let matched = palette.filtered().len();
         palette.move_selection(-1);
-        assert_eq!(palette.selected(), 0, "single match wraps to itself");
+        assert_eq!(palette.selected(), matched - 1);
 
         // With every command listed, selection wraps in both directions.
         palette.set_query(String::new());

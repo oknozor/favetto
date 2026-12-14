@@ -1201,17 +1201,9 @@ impl CatalogTreeLevel {
     }
 }
 
-/// The disclosure triangle for a collapsible namespace or folder.
-pub fn disclosure_glyph(collapsed: bool) -> &'static str {
-    if collapsed {
-        "▸"
-    } else {
-        "▾"
-    }
-}
-
-/// The icon that marks a folder row.
-pub const FOLDER_GLYPH: &str = "▣";
+/// The disclosure triangle, folder and entry glyphs live in [`crate::components`]
+/// so the Catalog and Files trees share one vocabulary.
+pub use crate::components::{disclosure_glyph, FOLDER_GLYPH};
 
 /// The icon that marks a task-definition row.
 pub const TASK_GLYPH: &str = "▤";

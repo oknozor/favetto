@@ -9,8 +9,9 @@
 use gpui::{px, Pixels};
 
 use crate::theme::{
-    CATALOG_PREVIEW_MIN_WIDTH, CONVERSATION_MIN_WIDTH, DETAIL_MIN_WIDTH, NARROW_BREAKPOINT,
-    SESSION_PANEL_MIN_WIDTH, SESSION_PANEL_WIDTH,
+    CATALOG_PREVIEW_MIN_WIDTH, CONVERSATION_MIN_WIDTH, DETAIL_MIN_WIDTH, FILES_PANEL_MIN_WIDTH,
+    FILES_PANEL_WIDTH, NARROW_BREAKPOINT, SESSION_PANEL_MIN_WIDTH, SESSION_PANEL_WIDTH,
+    WORKING_AREA_MIN_WIDTH,
 };
 use crate::workspace::{
     clamp_horizontal_panel, clamp_left_docked_panel, DockSide, PanelSizing, Size, WorkspaceGeometry,
@@ -216,6 +217,94 @@ impl CatalogPreviewWidth {
     pub fn dragged_content(self, desired: f32, content_width: f32) -> Self {
         Self {
             width: clamp_catalog_preview_width(desired, content_width),
+            user_set: true,
+        }
+    }
+}
+
+/// Clamp a requested left-docked Files panel width.
+///
+/// `available_width` is the workspace content region beside the navigation
+/// rail. The panel grows from the left edge, so its cap leaves
+/// [`WORKING_AREA_MIN_WIDTH`] for the route plus [`PANE_MIN_GAP`] for the
+/// invisible divider handle.
+pub fn clamp_files_panel_width(desired: f32, available_width: f32) -> f32 {
+    clamp_left_docked_panel(
+        desired,
+        available_width,
+        FILES_PANEL_MIN_WIDTH,
+        WORKING_AREA_MIN_WIDTH,
+    )
+}
+
+/// Whether the Files panel can be docked beside a usable working area.
+///
+/// Below the narrow breakpoint, or when the leftover content would be narrower
+/// than [`WORKING_AREA_MIN_WIDTH`], the shell renders the panel as an overlay
+/// drawer instead.
+#[allow(dead_code)] // Kept as the pure predicate next to the other dock helpers.
+pub fn files_panel_docked(viewport_width: f32) -> bool {
+    let geometry = WorkspaceGeometry::new(Size::new(viewport_width, 0.0)).with_left(
+        PanelSizing::new(FILES_PANEL_WIDTH, FILES_PANEL_MIN_WIDTH, f32::MAX),
+    );
+    geometry
+        .dock_or_drawer(DockSide::Left, FILES_PANEL_WIDTH)
+        .is_docked()
+}
+
+/// The Files panel's width and whether the user has chosen it.
+///
+/// Unlike the reading panes, the Files panel opens at a fixed comfortable width
+/// rather than half the content region; a resize only clamps it. A drag pins
+/// the chosen width for the session.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FilesPanelWidth {
+    width: f32,
+    user_set: bool,
+}
+
+impl Default for FilesPanelWidth {
+    fn default() -> Self {
+        Self::new(FILES_PANEL_WIDTH)
+    }
+}
+
+impl FilesPanelWidth {
+    /// Start at the default width (or a caller-supplied minimum).
+    pub fn new(width: f32) -> Self {
+        Self {
+            width: if width.is_finite() {
+                width.max(FILES_PANEL_MIN_WIDTH)
+            } else {
+                FILES_PANEL_WIDTH
+            },
+            user_set: false,
+        }
+    }
+
+    /// The width to render.
+    pub fn width(self) -> f32 {
+        self.width
+    }
+
+    /// Whether the width came from a divider drag.
+    #[allow(dead_code)] // Exercised by the pure model tests.
+    pub fn user_set(self) -> bool {
+        self.user_set
+    }
+
+    /// Fit the stored width to the current content region.
+    pub fn fit_content(self, available_width: f32) -> Self {
+        Self {
+            width: clamp_files_panel_width(self.width, available_width),
+            ..self
+        }
+    }
+
+    /// Apply a divider drag and remember that the width is user-chosen.
+    pub fn dragged_content(self, desired: f32, available_width: f32) -> Self {
+        Self {
+            width: clamp_files_panel_width(desired, available_width),
             user_set: true,
         }
     }
@@ -525,6 +614,41 @@ mod tests {
         assert!(session_panel_docked(NARROW_BREAKPOINT));
         assert!(!session_panel_docked(NARROW_BREAKPOINT - 1.0));
         assert!(!session_panel_docked(400.0));
+    }
+
+    #[test]
+    fn files_panel_width_clamps_and_keeps_a_dragged_choice() {
+        // The default is the documented 280 px on a normal window.
+        let default = FilesPanelWidth::default();
+        assert_eq!(default.width(), FILES_PANEL_WIDTH);
+        assert!(!default.user_set());
+
+        // The panel never squeezes the working area below its minimum.
+        assert_eq!(
+            clamp_files_panel_width(10_000.0, 1280.0 - SIDEBAR_WIDTH),
+            1280.0 - SIDEBAR_WIDTH - PANE_MIN_GAP - WORKING_AREA_MIN_WIDTH
+        );
+        // A tiny request stays readable.
+        assert_eq!(
+            clamp_files_panel_width(1.0, 1280.0 - SIDEBAR_WIDTH),
+            FILES_PANEL_MIN_WIDTH
+        );
+
+        let dragged = default.dragged_content(320.0, 1280.0 - SIDEBAR_WIDTH);
+        assert_eq!(dragged.width(), 320.0);
+        assert!(dragged.user_set());
+        // A resize only clamps the user's choice; it never replaces it with
+        // the default.
+        assert_eq!(dragged.fit_content(600.0).width(), FILES_PANEL_MIN_WIDTH);
+        assert_eq!(dragged.fit_content(1920.0).width(), 320.0);
+    }
+
+    #[test]
+    fn the_files_panel_docks_only_beside_a_usable_working_area() {
+        assert!(files_panel_docked(1280.0));
+        assert!(files_panel_docked(NARROW_BREAKPOINT));
+        assert!(!files_panel_docked(NARROW_BREAKPOINT - 1.0));
+        assert!(!files_panel_docked(900.0));
     }
 
     #[test]

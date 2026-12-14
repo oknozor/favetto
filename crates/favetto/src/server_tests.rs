@@ -3574,6 +3574,156 @@ async fn repos_dispatch_add_list_activate_remove() {
 }
 
 #[tokio::test]
+async fn repos_files_is_repo_scoped_and_reports_unavailable_checkouts() {
+    let dir = temp_dir("repos-files");
+    let tasks_dir = dir.join("tasks");
+    std::fs::create_dir_all(&tasks_dir).unwrap();
+    let repo = make_repo(&dir, "favetto");
+    let git = |args: &[&str]| {
+        let output = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&repo)
+            .args(args)
+            .output()
+            .expect("run git");
+        assert!(
+            output.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    };
+    git(&["init", "-q"]);
+    std::fs::write(repo.join(".gitignore"), "ignored.txt\ntarget/\n").unwrap();
+    std::fs::create_dir_all(repo.join("src")).unwrap();
+    std::fs::write(repo.join("src/lib.rs"), "lib\n").unwrap();
+    std::fs::write(repo.join("README.md"), "readme\n").unwrap();
+    std::fs::write(repo.join("ignored.txt"), "ignored\n").unwrap();
+    std::fs::create_dir_all(repo.join("target")).unwrap();
+    std::fs::write(repo.join("target/build.txt"), "ignored\n").unwrap();
+
+    let state = test_state(&dir, &tasks_dir).await;
+
+    // No active repo and no explicit name is an invalid request, not a scan of
+    // the daemon cwd.
+    let resp = dispatch(
+        &state,
+        Request {
+            id: 1,
+            method: method::REPOS_FILES.to_string(),
+            params: serde_json::json!({}),
+        },
+    )
+    .await;
+    assert_eq!(resp.error.unwrap().code, error_code::INVALID_PARAMS);
+
+    call_ok(
+        &state,
+        method::REPOS_ADD,
+        serde_json::json!({ "path": repo.to_string_lossy() }),
+    )
+    .await;
+    call_ok(
+        &state,
+        method::REPOS_ACTIVATE,
+        serde_json::json!({ "name": "favetto" }),
+    )
+    .await;
+
+    let active = call_ok(&state, method::REPOS_FILES, serde_json::json!({})).await;
+    assert_eq!(active["repo"], "favetto");
+    assert_eq!(active["cwd"], repo.to_string_lossy().as_ref());
+    assert_eq!(active["available"], true);
+    assert_eq!(active["truncated"], false);
+    let files: Vec<&str> = active["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|file| file.as_str().unwrap())
+        .collect();
+    assert!(files.contains(&"README.md"), "{files:?}");
+    assert!(files.contains(&"src/lib.rs"), "{files:?}");
+    assert!(!files.contains(&"ignored.txt"), "{files:?}");
+    assert!(
+        !files.iter().any(|path| path.starts_with("target/")),
+        "{files:?}"
+    );
+
+    // A named request resolves that repo even while another is active.
+    let beta = make_repo(&dir, "beta");
+    std::fs::create_dir_all(beta.join("docs")).unwrap();
+    let beta_git = std::process::Command::new("git")
+        .arg("-C")
+        .arg(&beta)
+        .args(["init", "-q"])
+        .status()
+        .unwrap();
+    assert!(beta_git.success());
+    std::fs::write(beta.join("docs/guide.md"), "guide\n").unwrap();
+    call_ok(
+        &state,
+        method::REPOS_ADD,
+        serde_json::json!({ "path": beta.to_string_lossy() }),
+    )
+    .await;
+    let named = call_ok(
+        &state,
+        method::REPOS_FILES,
+        serde_json::json!({ "repo": "beta" }),
+    )
+    .await;
+    assert_eq!(named["repo"], "beta");
+    let named_files: Vec<&str> = named["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|file| file.as_str().unwrap())
+        .collect();
+    assert!(named_files.contains(&"docs/guide.md"), "{named_files:?}");
+
+    // Unknown names and paths are rejected: the client never supplies a path.
+    let unknown = dispatch(
+        &state,
+        Request {
+            id: 2,
+            method: method::REPOS_FILES.to_string(),
+            params: serde_json::json!({ "repo": "does-not-exist" }),
+        },
+    )
+    .await;
+    assert_eq!(unknown.error.unwrap().code, error_code::INVALID_PARAMS);
+    let path = dispatch(
+        &state,
+        Request {
+            id: 3,
+            method: method::REPOS_FILES.to_string(),
+            params: serde_json::json!({ "repo": repo.to_string_lossy() }),
+        },
+    )
+    .await;
+    assert_eq!(path.error.unwrap().code, error_code::INVALID_PARAMS);
+
+    // A registered repo whose checkout vanished is a typed unavailable result.
+    let missing = dir.join("gone");
+    state.repos.write().push(crate::repos::KnownRepo {
+        name: "gone".to_string(),
+        path: missing.clone(),
+        source: favetto_core::model::RepoSource::Manual,
+    });
+    let unavailable = call_ok(
+        &state,
+        method::REPOS_FILES,
+        serde_json::json!({ "repo": "gone" }),
+    )
+    .await;
+    assert_eq!(unavailable["repo"], "gone");
+    assert_eq!(unavailable["available"], false);
+    assert_eq!(unavailable["reason"], "checkout directory is missing");
+    assert!(unavailable["files"].as_array().unwrap().is_empty());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
 async fn repos_diff_targets_diff_and_file_dispatch() {
     let dir = temp_dir("repos-diff");
     let tasks_dir = dir.join("tasks");

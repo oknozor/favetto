@@ -37,11 +37,11 @@ use favetto_wire::rpc::{
     ConfigSetResult, EmptyParams, FilesListParams, FilesListResult, PingParams, PingResult,
     ProvidersListParams, ProvidersListResult, ReposActivateParams, ReposDiffFileParams,
     ReposDiffFileResult, ReposDiffParams, ReposDiffResult, ReposDiffTargetsParams,
-    ReposDiffTargetsResult, ReposListResult, ScheduleDeleteParams, ScheduleUpsertParams,
-    SchedulesDeleteResult, SessionIdParams, SkillsListParams, SkillsListResult, StartAgentParams,
-    StartOneshotParams, StartOneshotResult, TaskIdParams, TasksDeleteResult, TasksEventsParams,
-    TasksListParams, TasksSessionResult, TasksStartParams, WorkflowCancelResultBody,
-    WorkflowInspectParams, WorkflowRetryParams,
+    ReposDiffTargetsResult, ReposFilesParams, ReposFilesResult, ReposListResult,
+    ScheduleDeleteParams, ScheduleUpsertParams, SchedulesDeleteResult, SessionIdParams,
+    SkillsListParams, SkillsListResult, StartAgentParams, StartOneshotParams, StartOneshotResult,
+    TaskIdParams, TasksDeleteResult, TasksEventsParams, TasksListParams, TasksSessionResult,
+    TasksStartParams, WorkflowCancelResultBody, WorkflowInspectParams, WorkflowRetryParams,
 };
 use favetto_wire::workflow::WorkflowInspect;
 use uuid::Uuid;
@@ -185,6 +185,8 @@ pub enum Command {
     /// Re-fetch `repos.list` (connect, a manual refresh or a `catalog.updated`
     /// push from another client's add/remove/activate).
     RefreshRepos,
+    /// Fetch the discoverable files for one registered repo (`repos.files`).
+    LoadRepoFiles { repo: String, request_id: u64 },
     /// Activate one repo (`repos.activate`), or clear it for the global view.
     ActivateRepo { name: Option<String> },
     /// Discover the active repo's local diff targets (`repos.diff_targets`).
@@ -435,6 +437,12 @@ pub enum Update {
     DiffFileLoaded {
         request: DiffFileRequest,
         result: Result<ReposDiffFileResult, ClientError>,
+    },
+    /// `repos.files` completed for one active repo switch or refresh.
+    RepoFilesLoaded {
+        repo: String,
+        request_id: u64,
+        result: Result<ReposFilesResult, ClientError>,
     },
     /// A draft-connection ping completed.
     ConnectionTestFinished {
@@ -780,6 +788,12 @@ impl Runtime {
         self.send(Command::RefreshRepos);
     }
 
+    /// Fetch the active (or named) repo's files. Coalesced by the loader so a
+    /// burst of open/switch/refresh requests costs one round trip.
+    pub fn load_repo_files(&self, repo: String, request_id: u64) {
+        self.send(Command::LoadRepoFiles { repo, request_id });
+    }
+
     /// Activate one repo, or clear the active repo for the global view.
     pub fn activate_repo(&self, name: Option<String>) {
         self.send(Command::ActivateRepo { name });
@@ -862,6 +876,8 @@ async fn worker(config: ClientConfig, commands: Receiver<Command>, updates: Send
     spawn_schedule_loader(client.clone(), updates.clone(), schedule_triggers);
     let (repo_trigger, repo_triggers) = async_channel::bounded(1);
     spawn_repo_loader(client.clone(), updates.clone(), repo_triggers);
+    let (files_trigger, files_triggers) = async_channel::unbounded();
+    spawn_repo_files_loader(client.clone(), updates.clone(), files_triggers);
     // Fill the top-bar label as soon as the worker can reach the daemon; the
     // Connected transition also asks, and the queue coalesces the two.
     let _ = repo_trigger.try_send(());
@@ -1075,6 +1091,9 @@ async fn worker(config: ClientConfig, commands: Receiver<Command>, updates: Send
             }
             Command::RefreshRepos => {
                 let _ = repo_trigger.try_send(());
+            }
+            Command::LoadRepoFiles { repo, request_id } => {
+                let _ = files_trigger.try_send((repo, request_id));
             }
             Command::ActivateRepo { name } => {
                 spawn_repo_activate(client.clone(), updates.clone(), name);
@@ -1886,6 +1905,45 @@ fn spawn_repo_loader(client: Arc<RpcClient>, updates: Sender<Update>, triggers: 
             while triggers.try_recv().is_ok() {}
             let result = client.repos_list(EmptyParams {}).await;
             let _ = updates.try_send(Update::ReposLoaded { result });
+        }
+    });
+}
+
+/// Drain `repos.files` triggers into one scan of the newest requested repo.
+///
+/// A burst (open + repo switch + reconnect) keeps only the last target and its
+/// request id, so an obsolete scan never costs a round trip. The daemon scan
+/// shells out to git, so each read carries a bound and runs on the runtime
+/// thread rather than the UI thread.
+fn spawn_repo_files_loader(
+    client: Arc<RpcClient>,
+    updates: Sender<Update>,
+    triggers: Receiver<(String, u64)>,
+) {
+    tokio::spawn(async move {
+        while let Ok((mut repo, mut request_id)) = triggers.recv().await {
+            while let Ok((next_repo, next_request_id)) = triggers.try_recv() {
+                repo = next_repo;
+                request_id = next_request_id;
+            }
+            let result = match tokio::time::timeout(
+                Duration::from_secs(20),
+                client.repos_files(ReposFilesParams {
+                    repo: Some(repo.clone()),
+                }),
+            )
+            .await
+            {
+                Ok(result) => result,
+                Err(_) => Err(ClientError::Network(
+                    "the repository file scan timed out after 20 s".to_string(),
+                )),
+            };
+            let _ = updates.try_send(Update::RepoFilesLoaded {
+                repo,
+                request_id,
+                result,
+            });
         }
     });
 }

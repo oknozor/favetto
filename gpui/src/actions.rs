@@ -48,6 +48,38 @@ actions!(
         TerminalPrevTab,
         /// Open the repository picker from the terminal's empty state.
         TerminalChooseRepo,
+        /// Open or close the left-docked Files panel (`Mod+Shift+E`).
+        ToggleFilesPanel,
+        /// Open the searchable repository switcher (the top-bar button or palette).
+        SwitchRepository,
+        /// Move the Files tree selection up.
+        FilesUp,
+        /// Move the Files tree selection down.
+        FilesDown,
+        /// Jump to the first Files tree row.
+        FilesHome,
+        /// Jump to the last Files tree row.
+        FilesEnd,
+        /// Move the Files tree selection one page up.
+        FilesPageUp,
+        /// Move the Files tree selection one page down.
+        FilesPageDown,
+        /// Expand a directory or move into its first child (→).
+        FilesExpand,
+        /// Collapse a directory or move to its parent (←).
+        FilesCollapse,
+        /// Expand every directory (Mod+→).
+        FilesExpandAll,
+        /// Collapse every directory (Mod+←).
+        FilesCollapseAll,
+        /// Toggle a directory or activate a file (Enter/Space).
+        FilesActivate,
+        /// Copy the highlighted repo-relative path (c).
+        FilesCopyPath,
+        /// Refresh the repository file snapshot (r).
+        FilesRefresh,
+        /// Focus the Files panel filter (/).
+        FilesSearch,
         /// Jump to the Inbox.
         GoInbox,
         /// Legacy `g t` alias for the merged Inbox surface.
@@ -506,6 +538,99 @@ pub fn bindings() -> Vec<KeyBinding> {
             "f5",
             Refresh,
             Some("Root && !Terminal && !Palette && !Shortcuts && !Search && !Confirm"),
+        ),
+        // The Files panel is a global dock. Its chord is available from any
+        // route but never steals a modal's keyboard.
+        KeyBinding::new(
+            "secondary-shift-e",
+            ToggleFilesPanel,
+            Some(
+                "Root && !Palette && !Shortcuts && !Confirm && !RepoPicker && !Launch && !Oneshot && !Sheet && !Elicitation && !QuickTaskPicker",
+            ),
+        ),
+        // The Files tree owns these keys while it is focused. They are
+        // registered after the generic list/route bindings so a same-depth
+        // match resolves to the tree, and `!TextField` keeps typed filter text
+        // from firing them.
+        KeyBinding::new(
+            "up",
+            FilesUp,
+            Some("Files && !Palette && !Shortcuts && !Search && !Confirm && !TextField"),
+        ),
+        KeyBinding::new(
+            "down",
+            FilesDown,
+            Some("Files && !Palette && !Shortcuts && !Search && !Confirm && !TextField"),
+        ),
+        KeyBinding::new(
+            "home",
+            FilesHome,
+            Some("Files && !Palette && !Shortcuts && !Search && !Confirm && !TextField"),
+        ),
+        KeyBinding::new(
+            "end",
+            FilesEnd,
+            Some("Files && !Palette && !Shortcuts && !Search && !Confirm && !TextField"),
+        ),
+        KeyBinding::new(
+            "pageup",
+            FilesPageUp,
+            Some("Files && !Palette && !Shortcuts && !Search && !Confirm && !TextField"),
+        ),
+        KeyBinding::new(
+            "pagedown",
+            FilesPageDown,
+            Some("Files && !Palette && !Shortcuts && !Search && !Confirm && !TextField"),
+        ),
+        KeyBinding::new(
+            "right",
+            FilesExpand,
+            Some("Files && !Palette && !Shortcuts && !Search && !Confirm && !TextField"),
+        ),
+        KeyBinding::new(
+            "left",
+            FilesCollapse,
+            Some("Files && !Palette && !Shortcuts && !Search && !Confirm && !TextField"),
+        ),
+        KeyBinding::new(
+            "secondary-right",
+            FilesExpandAll,
+            Some("Files && !Palette && !Shortcuts && !Search && !Confirm && !TextField"),
+        ),
+        KeyBinding::new(
+            "secondary-left",
+            FilesCollapseAll,
+            Some("Files && !Palette && !Shortcuts && !Search && !Confirm && !TextField"),
+        ),
+        KeyBinding::new(
+            "enter",
+            FilesActivate,
+            Some("Files && !Palette && !Shortcuts && !Search && !Confirm && !TextField"),
+        ),
+        KeyBinding::new(
+            "space",
+            FilesActivate,
+            Some("Files && !Palette && !Shortcuts && !Search && !Confirm && !TextField"),
+        ),
+        KeyBinding::new(
+            "c",
+            FilesCopyPath,
+            Some("Files && !Palette && !Shortcuts && !Search && !Confirm && !TextField"),
+        ),
+        KeyBinding::new(
+            "secondary-shift-c",
+            FilesCopyPath,
+            Some("Files && !Palette && !Shortcuts && !Search && !Confirm && !TextField"),
+        ),
+        KeyBinding::new(
+            "r",
+            FilesRefresh,
+            Some("Files && !Palette && !Shortcuts && !Search && !Confirm && !TextField"),
+        ),
+        KeyBinding::new(
+            "/",
+            FilesSearch,
+            Some("Files && !Palette && !Shortcuts && !Search && !Confirm && !TextField"),
         ),
         KeyBinding::new("up", PaletteUp, Some("Palette")),
         KeyBinding::new("down", PaletteDown, Some("Palette")),
@@ -1338,6 +1463,57 @@ mod tests {
             );
             let mentions_sheet = predicate.contains("Sheet") && !predicate.contains("!Sheet");
             assert_eq!(mentions_sheet, needs_sheet, "{action} sheet scoping");
+        }
+    }
+
+    #[test]
+    fn files_shortcuts_are_scoped_to_the_files_panel() {
+        for (action, key) in [
+            ("FilesUp", "up"),
+            ("FilesDown", "down"),
+            ("FilesHome", "home"),
+            ("FilesEnd", "end"),
+            ("FilesPageUp", "pageup"),
+            ("FilesPageDown", "pagedown"),
+            ("FilesExpand", "right"),
+            ("FilesCollapse", "left"),
+            ("FilesExpandAll", "right"),
+            ("FilesCollapseAll", "left"),
+            ("FilesActivate", "enter"),
+            ("FilesCopyPath", "c"),
+            ("FilesRefresh", "r"),
+            ("FilesSearch", "/"),
+        ] {
+            let matches: Vec<_> = bindings()
+                .into_iter()
+                .filter(|binding| {
+                    binding.action().name().ends_with(action)
+                        && binding
+                            .keystrokes()
+                            .iter()
+                            .any(|stroke| stroke.key() == key)
+                })
+                .collect();
+            assert!(!matches.is_empty(), "{action} has no binding");
+            assert!(
+                matches.iter().all(|binding| {
+                    let predicate = binding.predicate().expect("context").to_string();
+                    predicate.contains("Files") && predicate.contains("!TextField")
+                }),
+                "{action} must only fire while the Files tree owns the keyboard"
+            );
+        }
+
+        let toggle = bindings()
+            .into_iter()
+            .find(|binding| binding.action().name().ends_with("ToggleFilesPanel"))
+            .expect("the Files toggle binding");
+        let predicate = toggle.predicate().expect("context").to_string();
+        for context in ["!Palette", "!Shortcuts", "!Confirm", "!RepoPicker"] {
+            assert!(
+                predicate.contains(context),
+                "the Files toggle must exclude {context}"
+            );
         }
     }
 

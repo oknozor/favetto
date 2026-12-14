@@ -32,7 +32,9 @@ use crate::session_menu::{SessionMenuGroup, SessionMenuRow, SessionMenuState};
 use crate::state::ClientState;
 use crate::text_element::state_text_element;
 use crate::text_input::TextTarget;
-use crate::theme::{Theme, RESIZE_HANDLE, SESSION_PANEL_MIN_WIDTH, SESSION_PANEL_WIDTH};
+use crate::theme::{
+    Theme, RESIZE_HANDLE, SESSION_PANEL_MIN_WIDTH, SESSION_PANEL_WIDTH, SIDEBAR_WIDTH,
+};
 use crate::views::conversation::{
     ConversationPanel, SESSION_SELECT_MAX_HEIGHT, SESSION_SELECT_WIDTH,
 };
@@ -892,9 +894,10 @@ impl AgentView {
                         return;
                     };
                     let pointer_x = f32::from(event.event.position.x);
-                    let content_width = WorkspaceGeometry::new(workspace_size(window))
+                    let base = WorkspaceGeometry::new(workspace_size(window))
                         .content_rect()
                         .width;
+                    let content_width = this.state.read(cx).workspace_content_width(base);
                     let width = clamp_session_panel_width(
                         start.requested_width_left_docked(pointer_x),
                         content_width,
@@ -1504,9 +1507,19 @@ impl Render for AgentView {
         };
 
         let geometry = WorkspaceGeometry::new(workspace_size(window));
-        let content_width = geometry.content_rect().width;
+        let base_content_width = geometry.content_rect().width;
+        // A docked Files panel reduces the Agent's workspace before the
+        // session panel negotiates its own width.
+        let content_width = self
+            .state
+            .read(cx)
+            .workspace_content_width(base_content_width);
+        let nested = WorkspaceGeometry::new(Size::new(
+            content_width + SIDEBAR_WIDTH,
+            geometry.content_rect().height,
+        ));
         self.panel_width = clamp_session_panel_width(self.panel_width, content_width);
-        let docked_geometry = geometry.with_left(PanelSizing::new(
+        let docked_geometry = nested.with_left(PanelSizing::new(
             self.panel_width,
             SESSION_PANEL_MIN_WIDTH,
             f32::MAX,

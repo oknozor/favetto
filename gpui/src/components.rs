@@ -170,6 +170,24 @@ pub fn pulse_dot(color: Rgba, id: impl Into<ElementId>, live: bool) -> AnyElemen
     pulse_element(dot, id, live)
 }
 
+/// The disclosure triangle for a collapsible namespace, folder or directory.
+///
+/// Shared by the Catalog tree and the Files panel so the two trees cannot
+/// drift apart (docs/design/workspace-ui.md §4).
+pub fn disclosure_glyph(collapsed: bool) -> &'static str {
+    if collapsed {
+        "▸"
+    } else {
+        "▾"
+    }
+}
+
+/// The icon that marks a folder or directory row.
+pub const FOLDER_GLYPH: &str = "▣";
+
+/// The icon that marks a file row.
+pub const FILE_GLYPH: &str = "▢";
+
 /// A text glyph that pulses while `live` (the armed Follow dot). The glyph,
 /// color and label stay in place; only the opacity moves.
 pub fn pulse_glyph(

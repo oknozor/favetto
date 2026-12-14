@@ -56,11 +56,39 @@ Reconnect action retries after the token/test daemon is corrected.
 
 Keyboard: `⌘K`/`Ctrl+K` opens the command palette, `g i` (or the legacy `g t`)
 jumps to Inbox, `g d` jumps to Changes, `g a`/`g c`/`g w`/`g s` jump to
-Agent/Catalog/Workflows/Schedules, `⌘,`/`Ctrl+,` opens Settings, `?` opens the shortcut sheet, `Esc`
-closes the topmost overlay or steps back from a pushed detail. **Tab** and
-**Shift+Tab** move real focus through the top bar, sidebar, active surface,
-detail column (Inbox only) and status bar in visual order; **Enter** or
-**Space** activates the focused control.
+Agent/Catalog/Workflows/Schedules, `⌘,`/`Ctrl+,` opens Settings, `⇧⌘E` toggles
+the Files panel, `?` opens the shortcut sheet, `Esc` closes the topmost overlay
+or steps back from a pushed detail. **Tab** and **Shift+Tab** move real focus
+through the top bar, sidebar, Files tree, active surface, detail column (Inbox
+only) and status bar in visual order; **Enter** or **Space** activates the
+focused control.
+
+The **Files** panel is a global left navigator for the active repository's
+checkout. `⇧⌘E`, the top-bar **Files** button and the **Toggle filesystem
+panel** palette command share one action, and the panel survives route changes.
+It is served by the repo-scoped `repos.files` RPC: the client sends the rendered
+repo name, the daemon resolves it through the registry, and the result is a
+bounded, gitignore-aware, repo-relative snapshot with a `truncated` flag. The
+client never sends a path and never reads the `cwd` it receives for display.
+It docks at 280 px (240 px minimum) beside the route with an 8 px grab handle;
+below the narrow breakpoint, or when docking would squeeze the route, Detail,
+Catalog preview or Agent conversation, it floats as a drawer dismissed with
+`Esc` or the toggle. Rows are 32 px, directories first in case-insensitive
+natural order (`file2` before `file10`), and a 20,000-path snapshot stays
+virtualized. The repository root is expanded, deeper directories start
+collapsed: `↑`/`↓`, Home/End and PgUp/PgDn move, `→` expands or enters a child,
+`←` collapses or returns to the parent, `⌘→`/`⌘←` expand/collapse all, and
+Enter/Space toggles a directory or copies a file's repo-relative path (with the
+standard **Copied to clipboard.** toast). `/` focuses an inline filter over the
+full path; matching ancestors auto-expand, the match count is shown, a
+zero-match query offers **Clear search**, and clearing restores the previous
+expansion. `c` copies the highlighted path, `r` refreshes, and `Esc` clears the
+filter before dismissing only a drawer. Expansion, selection and the filter
+survive closing/reopening for the session; a repo switch starts a fresh tree.
+The empty, no-active-repo, unavailable-checkout, error (Retry/Copy error),
+zero-match and truncated states are explicit. The panel is a navigator only: it
+never reads the client filesystem, accepts no path, previews nothing and mutates
+nothing.
 
 The **terminal panel** is a local interactive shell in the bottom dock. Press
 `Ctrl+backtick` to show or hide it; it spans the workspace beside the navigation
@@ -397,6 +425,20 @@ field blank keeps the shared token file.
   the confirmation dialog and the toast. Inbox derivations are memoized on a
   snapshot revision and shared with `Rc`; action errors use one `copy_text`
   clipboard path.
+- `src/repos.rs` — the pure repo model: `repos.list` registry, active-repo
+  label, Inbox vs Catalog scoping, the searchable picker (global row, active
+  marker, `(missing)` repos, keyboard selection) and the `RepoCheckout`
+  resolver used by Files, Changes and the terminal. Unit-tested without a
+  window.
+- `src/files.rs` — the pure Files tree model: derived directories, directories-
+  first natural sorting, case-insensitive path filtering with auto-expanded
+  ancestors, session expansion, the virtualized visible-row flattening and the
+  selection clamp. Unit-tested without a window.
+- `src/views/files.rs` — the left-docked navigator: header/footer, filter field,
+  32 px virtualized rows, resize handle and the explicit loading, no-repo,
+  unavailable, empty, zero-match and truncated states.
+- `src/load.rs` — `Loadable<T>` with monotonic request ids, stale-reply
+  rejection and refresh-without-flicker for repo-scoped reads.
 - `src/conversation.rs` — the task-neutral conversation model: feed cursor,
   plan/command snapshots, prompt draft and slash completion, permission and
   elicitation correlation; wrapped by `TaskDetail` and `StandaloneAgent`.

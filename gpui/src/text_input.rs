@@ -633,6 +633,8 @@ pub enum TextTarget {
     RepoPicker,
     /// The Ctrl+P quick-launch task picker search field.
     QuickTaskPicker,
+    /// The Files panel's path filter.
+    FilesFilter,
     /// The merged Inbox search field.
     TasksSearch,
     /// The Agent session panel's title filter.

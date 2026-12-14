@@ -30,15 +30,15 @@ use crate::actions::{
     RepoPickerDown, RepoPickerUp, RevealFile, ScheduleDelete, ScheduleEdit, ScheduleFieldNext,
     ScheduleFieldPrev, ScheduleNew, ScheduleSubmit, ScheduleToggleEnabled, SettingsActivate,
     SettingsFieldNext, SettingsFieldPrev, SettingsSave, SettingsSectionNext, SettingsSectionPrev,
-    SettingsTest, TaskCancel, TaskConfirmAccept, TaskConfirmReject, TaskDismissLaunch,
-    TaskFilterNext, TaskFilterPrev, TaskRetry, TaskSearch, TerminalChooseRepo, TerminalCloseTab,
-    TerminalNewTab, TerminalNextTab, TerminalPrevTab, TextBackspace, TextCopy, TextCut, TextDelete,
-    TextDeleteWordBackward, TextDeleteWordForward, TextMoveDown, TextMoveEnd, TextMoveHome,
-    TextMoveLeft, TextMoveRight, TextMoveUp, TextMoveWordLeft, TextMoveWordRight, TextNewline,
-    TextPaste, TextSelectAll, TextSelectDown, TextSelectEnd, TextSelectHome, TextSelectLeft,
-    TextSelectRight, TextSelectUp, TextSelectWordLeft, TextSelectWordRight, TogglePalette,
-    ToggleShortcuts, ToggleTerminal, WorkflowCancelRoot, WorkflowOpenInInbox,
-    WorkflowRetryInstance, WorkflowRootNext, WorkflowRootPrev,
+    SettingsTest, SwitchRepository, TaskCancel, TaskConfirmAccept, TaskConfirmReject,
+    TaskDismissLaunch, TaskFilterNext, TaskFilterPrev, TaskRetry, TaskSearch, TerminalChooseRepo,
+    TerminalCloseTab, TerminalNewTab, TerminalNextTab, TerminalPrevTab, TextBackspace, TextCopy,
+    TextCut, TextDelete, TextDeleteWordBackward, TextDeleteWordForward, TextMoveDown, TextMoveEnd,
+    TextMoveHome, TextMoveLeft, TextMoveRight, TextMoveUp, TextMoveWordLeft, TextMoveWordRight,
+    TextNewline, TextPaste, TextSelectAll, TextSelectDown, TextSelectEnd, TextSelectHome,
+    TextSelectLeft, TextSelectRight, TextSelectUp, TextSelectWordLeft, TextSelectWordRight,
+    ToggleFilesPanel, TogglePalette, ToggleShortcuts, ToggleTerminal, WorkflowCancelRoot,
+    WorkflowOpenInInbox, WorkflowRetryInstance, WorkflowRootNext, WorkflowRootPrev,
 };
 use crate::catalog::{CatalogStatus, OneShotFocus};
 use crate::components;
@@ -52,13 +52,16 @@ use crate::state::{ClientState, TaskConfirm, Toast, ToastKind};
 use crate::tasks::TaskCommand;
 use crate::text_element::{TextEditState, TextElement, TextHost};
 use crate::text_input::{TextInput, TextTarget};
-use crate::theme::{Theme, RESIZE_HANDLE, SIDEBAR_WIDTH, STATUS_BAR_HEIGHT, TOP_BAR_HEIGHT};
+use crate::theme::{
+    Theme, DETAIL_MIN_WIDTH, FILES_PANEL_MIN_WIDTH, RESIZE_HANDLE, SIDEBAR_WIDTH,
+    STATUS_BAR_HEIGHT, TOP_BAR_HEIGHT,
+};
 use crate::views::{
-    AgentView, CatalogView, DetailView, DiffView, InboxView, SchedulesView, SettingsView,
-    TerminalView, WorkflowsView,
+    AgentView, CatalogView, DetailView, DiffView, FilesView, InboxView, SchedulesView,
+    SettingsView, TerminalView, WorkflowsView,
 };
 use crate::workflow::WorkflowCancelConfirm;
-use crate::workspace::WorkspaceGeometry;
+use crate::workspace::{DockSide, PanelSizing, WorkspaceGeometry};
 
 /// A Home/End/Page key, routed to the active list.
 enum ListJump {
@@ -193,6 +196,7 @@ pub struct RootView {
     terminal: Entity<TerminalView>,
     terminal_was_focused: bool,
     terminal_was_open: bool,
+    files: Entity<FilesView>,
     palette: CommandPalette,
     shortcuts_open: bool,
     root_focus: FocusHandle,
@@ -200,6 +204,7 @@ pub struct RootView {
     palette_focus: FocusHandle,
     palette_button_focus: FocusHandle,
     repo_button_focus: FocusHandle,
+    files_button_focus: FocusHandle,
     repo_picker_focus: FocusHandle,
     repo_picker_was_open: bool,
     quick_task_focus: FocusHandle,
@@ -249,11 +254,13 @@ impl RootView {
         let terminal = cx.new(|cx| TerminalView::new(state.clone(), cx));
         cx.observe(&terminal, |_this, _terminal, cx| cx.notify())
             .detach();
+        let files = cx.new(|cx| FilesView::new(state.clone(), cx));
 
         let root_focus = cx.focus_handle();
         let palette_focus = cx.focus_handle().tab_index(100).tab_stop(true);
         let palette_button_focus = cx.focus_handle().tab_index(1).tab_stop(true);
         let repo_button_focus = cx.focus_handle().tab_index(2).tab_stop(true);
+        let files_button_focus = cx.focus_handle().tab_index(4).tab_stop(true);
         let repo_picker_focus = cx.focus_handle().tab_index(100).tab_stop(true);
         let quick_task_focus = cx.focus_handle().tab_index(100).tab_stop(true);
         let settings_button_focus = cx.focus_handle().tab_index(3).tab_stop(true);
@@ -284,6 +291,7 @@ impl RootView {
             terminal,
             terminal_was_focused: false,
             terminal_was_open: false,
+            files,
             palette: CommandPalette::default(),
             shortcuts_open: false,
             root_focus,
@@ -291,6 +299,7 @@ impl RootView {
             palette_focus,
             palette_button_focus,
             repo_button_focus,
+            files_button_focus,
             repo_picker_focus,
             repo_picker_was_open: false,
             quick_task_focus,
@@ -374,6 +383,24 @@ impl RootView {
         cx.notify();
     }
 
+    /// Open or close the global Files dock and move focus with it.
+    ///
+    /// Opening focuses the tree (or leaves an active filter to own typed text);
+    /// closing returns focus to the route content through the root anchor.
+    fn toggle_files_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let open = self.state.update(cx, |state, cx| {
+            state.toggle_files_panel();
+            cx.notify();
+            state.files_panel_open()
+        });
+        if open {
+            self.files.read(cx).focus_tree(window);
+        } else {
+            window.focus(&self.root_focus);
+        }
+        cx.notify();
+    }
+
     fn select_next_terminal_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.terminal
             .update(cx, |terminal, _cx| terminal.select_next());
@@ -390,6 +417,27 @@ impl RootView {
             self.terminal.read(cx).focus(window);
         }
         cx.notify();
+    }
+
+    /// Whether the Files panel currently docks rather than floating.
+    fn files_panel_docked(&self, window: &Window, cx: &gpui::App) -> bool {
+        let state = self.state.read(cx);
+        let route = state.active_route();
+        let detail_open = state.is_detail_open() && route.shows_detail();
+        let width = state.files_panel_width().width();
+        let mut probe = WorkspaceGeometry::new(window.viewport_size().into())
+            .with_left(PanelSizing::new(width, FILES_PANEL_MIN_WIDTH, f32::MAX));
+        if container_query(window.viewport_size().width) == LayoutMode::Wide
+            && route.shows_detail()
+            && (route.always_reserves_detail_column() || detail_open)
+        {
+            probe = probe.with_right(PanelSizing::new(
+                self.detail_width.width(),
+                DETAIL_MIN_WIDTH,
+                f32::MAX,
+            ));
+        }
+        probe.dock_or_drawer(DockSide::Left, width).is_docked()
     }
 
     fn open_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1020,6 +1068,9 @@ impl RootView {
             CommandKind::TerminalPrevTab => {
                 self.select_prev_terminal_tab(window, cx);
             }
+            CommandKind::ToggleFiles => {
+                self.toggle_files_panel(window, cx);
+            }
         }
         cx.notify();
     }
@@ -1048,6 +1099,7 @@ impl RootView {
             let state = self.state.read(cx);
             (state.repo_label(), state.connection().clone())
         };
+        let files_open = self.state.read(cx).files_panel_open();
 
         let repo_button = components::with_focus(
             div()
@@ -1067,6 +1119,36 @@ impl RootView {
                 .child(div().text_color(theme.colors.muted).child("▾"))
                 .on_click(cx.listener(|this, _event, window, cx| {
                     this.open_repo_picker(window, cx);
+                })),
+            theme,
+        );
+
+        let files_button = components::with_focus(
+            div()
+                .id("toggle-files")
+                .h(px(32.0))
+                .px(px(theme.spacing.s2))
+                .flex()
+                .items_center()
+                .gap(px(theme.spacing.s2))
+                .rounded(px(theme.radii.r4))
+                .bg(if files_open {
+                    Hsla::from(theme.colors.accent).opacity(0.14)
+                } else {
+                    Hsla::from(theme.colors.surface)
+                })
+                .text_color(if files_open {
+                    theme.colors.accent
+                } else {
+                    theme.colors.text
+                })
+                .text_size(px(theme.font.xs))
+                .cursor_pointer()
+                .track_focus(&self.files_button_focus)
+                .child(components::keycap(theme, "⇧⌘E"))
+                .child("Files")
+                .on_click(cx.listener(|this, _event, window, cx| {
+                    this.toggle_files_panel(window, cx);
                 })),
             theme,
         );
@@ -1140,7 +1222,8 @@ impl RootView {
                             .child("favetto"),
                     )
                     .child(div().w(px(1.0)).h(px(20.0)).bg(theme.colors.border))
-                    .child(repo_button),
+                    .child(repo_button)
+                    .child(files_button),
             )
             .child(
                 div()
@@ -1889,6 +1972,19 @@ impl RootView {
             ("Select all", "⌘A"),
             ("Newline (multiline)", "⇧↵"),
         ];
+        let files_keys = [
+            ("Toggle the Files panel", "⇧⌘E"),
+            ("Move the row", "↑ ↓"),
+            ("First / last row", "Home End"),
+            ("Page up / down", "PgUp PgDn"),
+            ("Expand / collapse", "→ ←"),
+            ("Expand / collapse all", "⌘→ ⌘←"),
+            ("Toggle / copy the path", "↵"),
+            ("Copy the path", "c"),
+            ("Focus the filter", "/"),
+            ("Refresh", "r"),
+            ("Dismiss the drawer", "Esc"),
+        ];
 
         let body = div()
             .id("shortcut-sheet-body")
@@ -1929,7 +2025,12 @@ impl RootView {
                 shortcut_section(theme, "DETAIL", &detail),
             ))
             .child(shortcut_section(theme, "ANYWHERE", &anywhere))
-            .child(shortcut_section(theme, "TEXT FIELDS", &text_fields));
+            .child(shortcut_group(
+                theme,
+                layout.columns,
+                shortcut_section(theme, "FILES", &files_keys),
+                shortcut_section(theme, "TEXT FIELDS", &text_fields),
+            ));
 
         let panel = div()
             .w(px(layout.width))
@@ -3145,17 +3246,68 @@ impl Render for RootView {
         let theme = self.state.read(cx).theme(window.appearance());
         let mode = container_query(window.viewport_size().width);
         let route = self.state.read(cx).active_route();
-        let content_width = WorkspaceGeometry::new(window.viewport_size().into())
-            .content_rect()
-            .width;
-        let detail_width = if mode == LayoutMode::Wide {
-            self.detail_width = self.detail_width.fit_content(content_width);
-            self.detail_width.width()
-        } else {
-            self.detail_width.width()
-        };
-        // Only the run lists have a detail page to push or a column to fill.
         let detail_open = self.state.read(cx).is_detail_open() && route.shows_detail();
+        let detail_reserved = mode == LayoutMode::Wide
+            && route.shows_detail()
+            && (route.always_reserves_detail_column() || detail_open);
+        let files_open = self.state.read(cx).files_panel_open();
+        let base_geometry = WorkspaceGeometry::new(window.viewport_size().into());
+        let base_content_width = base_geometry.content_rect().width;
+
+        // Fit the Files panel to the workspace first, then decide whether the
+        // Files dock, the Detail column and a usable working area can coexist.
+        let files_fitted = if files_open {
+            self.state
+                .read(cx)
+                .files_panel_width()
+                .fit_content(base_content_width)
+        } else {
+            self.state.read(cx).files_panel_width()
+        };
+        if files_open && files_fitted != self.state.read(cx).files_panel_width() {
+            self.state
+                .update(cx, |state, _cx| state.set_files_panel_width(files_fitted));
+        }
+        let files_desired = files_fitted.width();
+        let mut probe = base_geometry;
+        if files_open {
+            probe = probe.with_left(PanelSizing::new(
+                files_desired,
+                FILES_PANEL_MIN_WIDTH,
+                f32::MAX,
+            ));
+        }
+        if detail_reserved {
+            probe = probe.with_right(PanelSizing::new(
+                self.detail_width.width(),
+                DETAIL_MIN_WIDTH,
+                f32::MAX,
+            ));
+        }
+        let files_decision = if files_open {
+            Some(probe.dock_or_drawer(DockSide::Left, files_desired))
+        } else {
+            None
+        };
+        let files_docked = files_decision.is_some_and(|decision| decision.is_docked());
+        let files_dock_width = if files_docked {
+            files_decision
+                .map(|decision| decision.size())
+                .unwrap_or(0.0)
+        } else {
+            0.0
+        };
+        let content_width = (base_content_width - files_dock_width).max(0.0);
+        if detail_reserved {
+            self.detail_width = self.detail_width.fit_content(content_width);
+        }
+        let detail_width = self.detail_width.width();
+        let docked_left = files_dock_width.max(0.0);
+        if (self.state.read(cx).workspace_left_dock() - docked_left).abs() > f32::EPSILON {
+            self.state
+                .update(cx, |state, _cx| state.set_workspace_left_dock(docked_left));
+        }
+        // Only the run lists have a detail page to push or a column to fill.
         let palette_open = self.palette.is_open();
         let shortcuts_open = self.shortcuts_open;
         let repo_picker_open = self.state.read(cx).repo_picker_open();
@@ -3198,6 +3350,22 @@ impl Render for RootView {
         } else {
             0.0
         };
+        let files = self.files.clone();
+        let files_drawer_width = files_decision
+            .map(|decision| decision.size())
+            .unwrap_or(files_desired);
+        let files_drawer = (files_open && !files_docked).then(|| {
+            div()
+                .absolute()
+                .left(px(SIDEBAR_WIDTH))
+                .top_0()
+                .bottom_0()
+                .w(px(files_drawer_width))
+                .border_r_1()
+                .border_color(theme.colors.border)
+                .shadow_lg()
+                .child(files.clone())
+        });
 
         let route_content = match (mode, detail_open) {
             (LayoutMode::Narrow, true) => div()
@@ -3217,6 +3385,18 @@ impl Render for RootView {
                 .flex_1()
                 .min_h_0()
                 .min_w_0()
+                .when(files_docked, |body| {
+                    body.child(
+                        div()
+                            .relative()
+                            .w(px(files_dock_width))
+                            .h_full()
+                            .flex_shrink_0()
+                            .border_r_1()
+                            .border_color(theme.colors.border)
+                            .child(files),
+                    )
+                })
                 .child(div().flex_1().min_w_0().child(content))
                 .when(
                     route.shows_detail() && (route.always_reserves_detail_column() || detail_open),
@@ -3235,24 +3415,31 @@ impl Render for RootView {
                 ),
         };
 
-        let body = div().flex().flex_1().min_h_0().child(sidebar).child(
-            div()
-                .flex()
-                .flex_1()
-                .min_w_0()
-                .min_h_0()
-                .flex_col()
-                .child(route_content)
-                .when(terminal_open, |workspace| {
-                    workspace.child(
-                        div()
-                            .h(px(terminal_height))
-                            .min_h_0()
-                            .flex_shrink_0()
-                            .child(terminal),
-                    )
-                }),
-        );
+        let body = div()
+            .flex()
+            .flex_1()
+            .min_h_0()
+            .child(sidebar)
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_w_0()
+                    .min_h_0()
+                    .flex_col()
+                    .child(route_content)
+                    .when(terminal_open, |workspace| {
+                        workspace.child(
+                            div()
+                                .h(px(terminal_height))
+                                .min_h_0()
+                                .flex_shrink_0()
+                                .child(terminal),
+                        )
+                    }),
+            )
+            .relative()
+            .when_some(files_drawer, |body, drawer| body.child(drawer));
 
         let (
             route,
@@ -3445,6 +3632,46 @@ impl Render for RootView {
                 if this.close_overlay(window, cx) {
                     return;
                 }
+                // The Files dock/filter is persistent across routes. Escape
+                // clears a non-empty filter, leaves filter mode on the next
+                // press, and only dismisses a floating drawer; a wide dock
+                // stays open until its toggle closes it.
+                let (files_open, filter_active, filter_text) = {
+                    let state = this.state.read(cx);
+                    (
+                        state.files_panel_open(),
+                        state.files_filter_active(),
+                        state.files_filter_has_text(),
+                    )
+                };
+                if files_open && filter_active {
+                    this.state.update(cx, |state, cx| {
+                        if filter_text {
+                            state.clear_files_filter();
+                        } else {
+                            state.deactivate_files_filter();
+                        }
+                        cx.notify();
+                    });
+                    if !filter_text {
+                        this.files.read(cx).focus_tree(window);
+                    }
+                    cx.stop_propagation();
+                    return;
+                }
+                if files_open && !this.files_panel_docked(window, cx) {
+                    this.state.update(cx, |state, cx| {
+                        state.open_files_panel(false);
+                        cx.notify();
+                    });
+                    window.focus(&this.files_button_focus);
+                    cx.stop_propagation();
+                    return;
+                }
+                if files_open && this.files.read(cx).tree_focused(window, cx) {
+                    cx.stop_propagation();
+                    return;
+                }
                 let (route, panel_open, composer_active, detail_open) = {
                     let state = this.state.read(cx);
                     (
@@ -3533,6 +3760,12 @@ impl Render for RootView {
                 this.select_prev_terminal_tab(window, cx);
             }))
             .on_action(cx.listener(|this, _: &TerminalChooseRepo, window, cx| {
+                this.open_repo_picker(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ToggleFilesPanel, window, cx| {
+                this.toggle_files_panel(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SwitchRepository, window, cx| {
                 this.open_repo_picker(window, cx);
             }))
             .on_action(cx.listener(|this, action: &GoInbox, window, cx| {

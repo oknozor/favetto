@@ -13,6 +13,7 @@ pub mod diff;
 // constructor and selection accessor is consumed yet.
 #[allow(dead_code)]
 pub mod document;
+pub mod files;
 pub mod inbox;
 pub(crate) mod markdown;
 pub mod schedules;
@@ -24,6 +25,9 @@ pub use agent::AgentView;
 pub use catalog::CatalogView;
 pub use detail::DetailView;
 pub use diff::DiffView;
+#[allow(unused_imports)] // Consumed by the Changes surface (#633).
+pub use document::DocumentView;
+pub use files::FilesView;
 pub use inbox::InboxView;
 pub use schedules::SchedulesView;
 pub use settings::SettingsView;
