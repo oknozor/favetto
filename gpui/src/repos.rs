@@ -6,10 +6,56 @@
 //! same way. It is free of GPUI types, so filtering, availability and the
 //! picker selection are unit-tested without a window.
 
+use std::path::PathBuf;
+
 use favetto_wire::model::RepoInfo;
 
 use crate::search::{self, SearchField, SearchQuery};
 use crate::text_input::TextInput;
+
+/// The active repository's daemon-side main checkout.
+///
+/// This is the one resolver used by Files, Changes and the terminal. It is
+/// deliberately not gated on [`RepoInfo::available`]: that flag only reports
+/// whether `<repo>/.favetto/tasks/` exists, which is a catalog concern, not
+/// whether the checkout can be read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RepoCheckout {
+    /// The registered repository name. File references stay repo-qualified.
+    pub name: String,
+    /// The daemon-host absolute checkout path.
+    pub path: PathBuf,
+}
+
+impl RepoCheckout {
+    /// Whether the checkout exists on *this* host.
+    ///
+    /// Files and Changes send the repo name to the daemon and never read this
+    /// path. The local terminal is the one consumer that needs a real
+    /// directory; it must report a typed "not local" state rather than fall
+    /// back to the process cwd or `$HOME`.
+    #[allow(dead_code)] // Consumed by the terminal panel in C2.
+    pub fn is_local(&self) -> bool {
+        self.path.is_dir()
+    }
+}
+
+/// Resolve `active` through the known-repos registry.
+///
+/// Returns `None` for the global view, an unknown repo and an empty path. It
+/// never falls back to the daemon cwd, the GPUI process cwd, a task worktree or
+/// `$HOME`. `RepoInfo.available` is intentionally ignored.
+pub fn repo_checkout(repos: &[RepoInfo], active: Option<&str>) -> Option<RepoCheckout> {
+    let name = active?;
+    let repo = repos.iter().find(|repo| repo.name == name)?;
+    if repo.path.is_empty() {
+        return None;
+    }
+    Some(RepoCheckout {
+        name: repo.name.clone(),
+        path: PathBuf::from(&repo.path),
+    })
+}
 
 /// One row of the repo picker.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -285,6 +331,55 @@ mod tests {
         assert!(catalog_visible(Some("a"), Some("a")));
         assert!(catalog_visible(Some("a"), None));
         assert!(!catalog_visible(Some("a"), Some("b")));
+    }
+
+    #[test]
+    fn the_checkout_resolver_ignores_catalog_availability_and_never_falls_back() {
+        let repos = vec![
+            repo("favetto", "/code/favetto", false, true),
+            repo("web", "/srv/web", true, false),
+            repo("empty", "", true, false),
+        ];
+
+        // The catalog flag only says `.favetto/tasks/` exists; a browsable
+        // checkout without a task catalog is still the active checkout.
+        assert_eq!(
+            repo_checkout(&repos, Some("favetto")),
+            Some(RepoCheckout {
+                name: "favetto".to_string(),
+                path: PathBuf::from("/code/favetto"),
+            })
+        );
+        assert_eq!(
+            repo_checkout(&repos, Some("web")).map(|checkout| checkout.path),
+            Some(PathBuf::from("/srv/web")),
+            "a named repo resolves even when it is not the active row"
+        );
+        assert_eq!(repo_checkout(&repos, None), None, "global has no checkout");
+        assert_eq!(repo_checkout(&repos, Some("unknown")), None);
+        assert_eq!(
+            repo_checkout(&repos, Some("empty")),
+            None,
+            "an empty path is not a usable checkout"
+        );
+    }
+
+    #[test]
+    fn local_path_validation_is_separate_from_resolution() {
+        let checkout = RepoCheckout {
+            name: "favetto".to_string(),
+            path: std::env::temp_dir(),
+        };
+        assert!(checkout.is_local(), "the temp directory exists locally");
+
+        let checkout = RepoCheckout {
+            name: "remote".to_string(),
+            path: PathBuf::from("/definitely/not/a/local/favetto/checkout"),
+        };
+        assert!(
+            !checkout.is_local(),
+            "a daemon-host path that is absent here is not local"
+        );
     }
 
     #[test]

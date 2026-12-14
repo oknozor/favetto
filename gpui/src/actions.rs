@@ -12,6 +12,7 @@
 
 use gpui::{actions, Action, KeyBinding};
 
+use crate::file_ref::{OpenFileRequest, RevealFileRequest};
 use crate::routes::Route;
 
 actions!(
@@ -255,6 +256,26 @@ actions!(
         TextNewline,
     ]
 );
+
+/// Activate a repo-qualified file in the default surface.
+///
+/// The payload is a [`OpenFileRequest`] rather than a bare path so the repo
+/// name survives routing. The action is registered without JSON because the
+/// client does not load it from a keymap file; panels raise it in code.
+#[derive(Clone, Debug, PartialEq, gpui::Action)]
+#[action(namespace = favetto, no_json)]
+pub struct OpenFile {
+    /// The file to open or fall back to copying.
+    pub request: OpenFileRequest,
+}
+
+/// Show a repo-qualified file in the Files panel.
+#[derive(Clone, Debug, PartialEq, gpui::Action)]
+#[action(namespace = favetto, no_json)]
+pub struct RevealFile {
+    /// The file to reveal or fall back to copying.
+    pub request: RevealFileRequest,
+}
 
 /// The shell keymap. `secondary` is Command on macOS and Control elsewhere, so
 /// `⌘K`/`Ctrl+K` and `⌘,`/`Ctrl+,` are one binding each (Jakob's Law, docs §2).
