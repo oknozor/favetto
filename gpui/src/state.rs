@@ -36,6 +36,7 @@ use crate::config::{self, ClientConfig, Density, ThemeChoice, Thinking};
 use crate::conversation::{Conversation, ConversationTarget};
 use crate::daemon_config::{DaemonConfigState, DaemonConfigStatus};
 use crate::detail::{DetailTab, PendingElicitation, PendingRequest, TaskDetail};
+use crate::diff::{DiffSide, DiffState};
 use crate::file_ref::{OpenFileRequest, RepoPath, RevealFileRequest};
 use crate::inbox::{self, InboxKey, InboxRows};
 use crate::launch::{self, LaunchFailure};
@@ -332,6 +333,9 @@ pub struct ClientState {
     repos_loaded: bool,
     /// The searchable switcher's transient state.
     repo_picker: RepoPicker,
+    /// The Changes surface: target list, selected endpoints, file list and the
+    /// lazily loaded unified hunks.
+    diff: DiffState,
     /// The Ctrl+P quick-launch picker, independent of the Catalog surface.
     quick_tasks: QuickTaskPicker,
     /// The focus handle the shell keeps while a route-level text field is
@@ -430,6 +434,7 @@ impl ClientState {
             active_repo: None,
             repos_loaded: false,
             repo_picker: RepoPicker::default(),
+            diff: DiffState::default(),
             quick_tasks: QuickTaskPicker::default(),
             shell_focus: None,
             text_edit: TextEditState::default(),
@@ -460,6 +465,9 @@ impl ClientState {
                     self.refresh_schedules();
                     self.refresh_repos();
                     self.refresh_daemon_config();
+                    if self.active_route == Route::Changes {
+                        self.refresh_diff();
+                    }
                 } else if !self.connection.is_connected()
                     && !self.has_snapshot_data()
                     && matches!(
@@ -1862,6 +1870,58 @@ impl ClientState {
                     }
                     self.repo_picker
                         .fail(format!("The daemon rejected the switch: {error}."));
+                }
+            },
+            Update::DiffTargetsLoaded { request, result } => match result {
+                Ok(result) => {
+                    if self.diff.accept_targets(&request, result) {
+                        self.start_diff_summary();
+                    }
+                }
+                Err(error) => {
+                    if error.is_unauthorized() {
+                        self.connection = ConnectionState::Unauthorized {
+                            token_path: self.config.token_source.label(),
+                        };
+                    }
+                    self.diff.fail_targets(
+                        &request,
+                        format!("Could not read the repository's diff targets: {error}."),
+                    );
+                }
+            },
+            Update::DiffSummaryLoaded { request, result } => match result {
+                Ok(result) => {
+                    if self.diff.accept_summary(&request, *result) {
+                        self.start_diff_file();
+                    }
+                }
+                Err(error) => {
+                    if error.is_unauthorized() {
+                        self.connection = ConnectionState::Unauthorized {
+                            token_path: self.config.token_source.label(),
+                        };
+                    }
+                    self.diff.fail_summary(
+                        &request,
+                        format!("Could not compare the selected targets: {error}."),
+                    );
+                }
+            },
+            Update::DiffFileLoaded { request, result } => match result {
+                Ok(result) => {
+                    self.diff.accept_file(&request, result);
+                }
+                Err(error) => {
+                    if error.is_unauthorized() {
+                        self.connection = ConnectionState::Unauthorized {
+                            token_path: self.config.token_source.label(),
+                        };
+                    }
+                    self.diff.fail_file(
+                        &request,
+                        format!("Could not load {}: {error}.", request.path),
+                    );
                 }
             },
             Update::ConnectionTestFinished {
@@ -4064,6 +4124,7 @@ impl ClientState {
     pub fn refresh_active(&mut self) {
         match self.active_route {
             Route::Inbox => self.refresh_snapshot(),
+            Route::Changes => self.refresh_diff(),
             Route::Agent => {
                 self.refresh_snapshot();
                 self.refresh_agent_session_history();
@@ -4123,6 +4184,10 @@ impl ClientState {
         if self.active_route == Route::Settings && route != Route::Settings {
             self.settings.blur();
         }
+        if self.active_route == Route::Changes && route != Route::Changes {
+            self.diff.close_picker();
+            self.diff.deactivate_filter();
+        }
         // A confirmation is about one row on one surface; leaving the surface
         // must not leave a hidden dialog targeting it.
         self.task_confirm = None;
@@ -4134,6 +4199,10 @@ impl ClientState {
             // missed; later visits keep the current rows until the new
             // snapshot lands.
             self.refresh_snapshot();
+        } else if route == Route::Changes {
+            // Re-listing targets also re-runs the comparison, so switching back
+            // to the route never shows a mutation from another client as fresh.
+            self.refresh_diff();
         } else if route == Route::Catalog {
             self.refresh_catalog();
         } else if route == Route::Workflows {
@@ -4215,6 +4284,12 @@ impl ClientState {
             // The in-scope selection may have moved; fetch its preview without
             // waiting for a catalog reload.
             self.ensure_catalog_preview();
+            // The Changes surface is repo-scoped: a switch invalidates every
+            // target, selection, revision and hunk.
+            self.diff.set_repo(self.active_repo.clone());
+            if self.active_route == Route::Changes {
+                self.refresh_diff();
+            }
         }
     }
 
@@ -4319,6 +4394,181 @@ impl ClientState {
             None => self.repo_picker.fail(
                 "The transport is not running, so the repository was not switched.".to_string(),
             ),
+        }
+    }
+
+    /// The Changes surface's pure model.
+    pub fn diff(&self) -> &DiffState {
+        &self.diff
+    }
+
+    /// Mutable model access for the Changes view tests.
+    #[cfg(test)]
+    pub(crate) fn diff_mut(&mut self) -> &mut DiffState {
+        &mut self.diff
+    }
+
+    /// Set the route without triggering a load, for view tests.
+    #[cfg(test)]
+    pub(crate) fn set_active_route_for_test(&mut self, route: Route) {
+        self.active_route = route;
+    }
+
+    /// Scope Changes to the active repo and reload its targets.
+    ///
+    /// A refresh keeps the previous list and hunks visible while the new
+    /// targets are read; re-listing also re-runs the comparison so the surface
+    /// never mixes revisions from different worktree states.
+    pub fn refresh_diff(&mut self) {
+        self.diff.set_repo(self.active_repo.clone());
+        if self.diff.repo().is_none() {
+            return;
+        }
+        self.start_diff_targets();
+    }
+
+    fn start_diff_targets(&mut self) {
+        let Some(request) = self.diff.begin_targets() else {
+            return;
+        };
+        match &self.runtime {
+            Some(runtime) => runtime.load_diff_targets(request),
+            None => {
+                self.diff.fail_targets(
+                    &request,
+                    "The transport is not running, so the diff targets were not loaded.",
+                );
+            }
+        }
+    }
+
+    fn start_diff_summary(&mut self) {
+        let Some(request) = self.diff.begin_summary() else {
+            return;
+        };
+        match &self.runtime {
+            Some(runtime) => runtime.load_repo_diff(request),
+            None => {
+                self.diff.fail_summary(
+                    &request,
+                    "The transport is not running, so the comparison was not loaded.",
+                );
+            }
+        }
+    }
+
+    fn start_diff_file(&mut self) {
+        let Some(request) = self.diff.begin_file() else {
+            return;
+        };
+        match &self.runtime {
+            Some(runtime) => runtime.load_repo_diff_file(request),
+            None => {
+                self.diff.fail_file(
+                    &request,
+                    "The transport is not running, so the file was not loaded.",
+                );
+            }
+        }
+    }
+
+    /// Open the target picker on one side.
+    pub fn open_diff_picker(&mut self, side: DiffSide) {
+        self.diff.open_picker(side);
+    }
+
+    /// Close the target picker.
+    pub fn close_diff_picker(&mut self) {
+        self.diff.close_picker();
+    }
+
+    /// Move the target picker highlight.
+    pub fn move_diff_picker(&mut self, delta: isize) {
+        self.diff.move_picker(delta);
+    }
+
+    /// Apply the highlighted target and reload the comparison.
+    pub fn confirm_diff_picker(&mut self) {
+        if self.diff.choose_picker_target().is_some() {
+            self.start_diff_summary();
+        }
+    }
+
+    /// Pick one target from a row click.
+    pub fn select_diff_target(&mut self, side: DiffSide, id: favetto_wire::rpc::DiffTargetId) {
+        if self.diff.set_target(side, id) {
+            self.diff.close_picker();
+            self.start_diff_summary();
+        }
+    }
+
+    /// Swap the two endpoints and reload.
+    pub fn swap_diff_targets(&mut self) {
+        if self.diff.swap_targets() {
+            self.start_diff_summary();
+        }
+    }
+
+    /// Select one file from the list and load its hunks lazily.
+    pub fn select_diff_file(&mut self, path: impl Into<String>) {
+        if let Some(request) = self.diff.select_file(path) {
+            match &self.runtime {
+                Some(runtime) => runtime.load_repo_diff_file(request),
+                None => {
+                    self.diff.fail_file(
+                        &request,
+                        "The transport is not running, so the file was not loaded.",
+                    );
+                }
+            }
+        }
+    }
+
+    /// Move to the previous/next file in the filtered list.
+    pub fn move_diff_file(&mut self, delta: isize) {
+        if let Some(path) = self.diff.adjacent_file(delta) {
+            self.select_diff_file(path);
+        }
+    }
+
+    /// Focus the file filter (`f`).
+    pub fn focus_diff_filter(&mut self) {
+        self.diff.activate_filter();
+    }
+
+    /// Leave the file filter.
+    pub fn blur_diff_filter(&mut self) -> bool {
+        let active = self.diff.is_filter_active();
+        self.diff.deactivate_filter();
+        active
+    }
+
+    /// Re-clamp after the shared text element edits the filter.
+    pub fn after_diff_filter_edit(&mut self) {
+        self.diff.after_filter_edit();
+    }
+
+    /// Close the picker, then the filter. Returns whether a layer consumed Esc.
+    pub fn close_diff_overlay(&mut self) -> bool {
+        if self.diff.is_picker_open() {
+            self.diff.close_picker();
+            true
+        } else {
+            self.blur_diff_filter()
+        }
+    }
+
+    /// Copy the selected file's repo-relative path.
+    pub fn copy_diff_path(&mut self, cx: &mut Context<Self>) {
+        if let Some(path) = self.diff.selected_path().map(str::to_string) {
+            self.copy_text(path, cx);
+        }
+    }
+
+    /// Copy the selected file's unified patch.
+    pub fn copy_diff_patch(&mut self, cx: &mut Context<Self>) {
+        if let Some(patch) = self.diff.patch_text() {
+            self.copy_text(patch, cx);
         }
     }
 
@@ -4742,6 +4992,15 @@ impl ClientState {
                     None
                 }
             }
+            Route::Changes => {
+                if self.diff.is_picker_open() {
+                    Some(TextTarget::DiffTargetFilter)
+                } else if self.diff.is_filter_active() {
+                    Some(TextTarget::DiffFileFilter)
+                } else {
+                    None
+                }
+            }
             Route::Catalog => {
                 if let Some(form) = self.catalog.launch() {
                     return form.focused_text_target();
@@ -4804,6 +5063,8 @@ impl ClientState {
                 self.catalog.launch_text_input(target)
             }
             TextTarget::CatalogOneShotCwd => self.catalog.oneshot_cwd_input(),
+            TextTarget::DiffFileFilter => Some(self.diff.file_filter()),
+            TextTarget::DiffTargetFilter => Some(self.diff.picker_filter()),
             TextTarget::ScheduleCron => self
                 .schedules
                 .editor()
@@ -4838,6 +5099,8 @@ impl ClientState {
                 self.catalog.launch_text_input_mut(target)
             }
             TextTarget::CatalogOneShotCwd => self.catalog.oneshot_cwd_input_mut(),
+            TextTarget::DiffFileFilter => Some(self.diff.file_filter_mut()),
+            TextTarget::DiffTargetFilter => Some(self.diff.picker_filter_mut()),
             TextTarget::ScheduleCron => self
                 .schedules
                 .editor_mut()
@@ -4874,6 +5137,8 @@ impl ClientState {
             TextTarget::CatalogOneShotCwd => {
                 self.catalog.set_oneshot_focus(OneShotFocus::Cwd);
             }
+            TextTarget::DiffFileFilter => self.diff.activate_filter(),
+            TextTarget::DiffTargetFilter => {}
             TextTarget::ScheduleCron => self.focus_schedule_field(ScheduleField::Cron),
             TextTarget::SettingsEndpoint => {
                 self.settings.set_focus(Some(SettingsFocus::Endpoint));
@@ -4934,6 +5199,8 @@ impl ClientState {
                     form.server_error = None;
                 }
             }
+            TextTarget::DiffFileFilter => self.diff.after_filter_edit(),
+            TextTarget::DiffTargetFilter => self.diff.after_picker_edit(),
             TextTarget::ScheduleCron => {
                 if let Some(editor) = self.schedules.editor_mut() {
                     editor.after_edit();
@@ -6570,6 +6837,7 @@ impl ClientState {
             active_repo: None,
             repos_loaded: false,
             repo_picker: RepoPicker::default(),
+            diff: DiffState::default(),
             quick_tasks: QuickTaskPicker::default(),
             shell_focus: None,
             text_edit: TextEditState::default(),
@@ -7749,5 +8017,291 @@ mod tests {
         state.toggle_needs_lens();
         assert!(!state.needs_lens());
         assert_eq!(state.inbox_visible_keys().len(), 4);
+    }
+
+    fn diff_target(
+        kind: favetto_wire::rpc::DiffTargetKind,
+        name: &str,
+        label: &str,
+    ) -> favetto_wire::rpc::DiffTarget {
+        let id = match kind {
+            favetto_wire::rpc::DiffTargetKind::Worktree => {
+                favetto_wire::rpc::DiffTargetId::Worktree {
+                    path: format!("/code/{name}"),
+                }
+            }
+            _ => favetto_wire::rpc::DiffTargetId::Ref {
+                name: format!("refs/{name}"),
+            },
+        };
+        favetto_wire::rpc::DiffTarget {
+            id,
+            kind,
+            label: label.to_string(),
+            commit: name.to_string(),
+            short_commit: name.chars().take(7).collect(),
+            branch: (kind == favetto_wire::rpc::DiffTargetKind::Worktree)
+                .then(|| "main".to_string()),
+            path: (kind == favetto_wire::rpc::DiffTargetKind::Worktree)
+                .then(|| format!("/code/{name}")),
+            dirty: kind == favetto_wire::rpc::DiffTargetKind::Worktree,
+            unavailable: false,
+            reason: None,
+        }
+    }
+
+    fn diff_targets() -> favetto_wire::rpc::ReposDiffTargetsResult {
+        favetto_wire::rpc::ReposDiffTargetsResult {
+            repo: "favetto".to_string(),
+            path: "/code/favetto".to_string(),
+            available: true,
+            reason: None,
+            head: Some("1234567".to_string()),
+            branch: Some("main".to_string()),
+            targets: vec![
+                diff_target(favetto_wire::rpc::DiffTargetKind::Worktree, "main", "main"),
+                diff_target(
+                    favetto_wire::rpc::DiffTargetKind::Branch,
+                    "heads/main",
+                    "main",
+                ),
+            ],
+        }
+    }
+
+    fn diff_summary(revision: &str) -> favetto_wire::rpc::ReposDiffResult {
+        favetto_wire::rpc::ReposDiffResult {
+            repo: "favetto".to_string(),
+            available: true,
+            reason: None,
+            revision: revision.to_string(),
+            base: Some(diff_target(
+                favetto_wire::rpc::DiffTargetKind::Branch,
+                "heads/main",
+                "main",
+            )),
+            compare: Some(diff_target(
+                favetto_wire::rpc::DiffTargetKind::Worktree,
+                "main",
+                "main",
+            )),
+            files: vec![favetto_wire::rpc::DiffFileSummary {
+                path: "src/main.rs".to_string(),
+                old_path: None,
+                status: favetto_wire::rpc::DiffStatus::Modified,
+                binary: false,
+                additions: 1,
+                deletions: 1,
+                mode_changed: false,
+                non_utf8: false,
+                symlink: false,
+                submodule: false,
+                truncated: false,
+            }],
+            additions: 1,
+            deletions: 1,
+            truncated: false,
+        }
+    }
+
+    fn diff_file(
+        revision: &str,
+        added_lineno: u32,
+        text: &str,
+    ) -> favetto_wire::rpc::ReposDiffFileResult {
+        favetto_wire::rpc::ReposDiffFileResult {
+            repo: "favetto".to_string(),
+            revision: revision.to_string(),
+            path: "src/main.rs".to_string(),
+            available: true,
+            stale: false,
+            reason: None,
+            file: Some(favetto_wire::rpc::DiffFileSummary {
+                path: "src/main.rs".to_string(),
+                old_path: None,
+                status: favetto_wire::rpc::DiffStatus::Modified,
+                binary: false,
+                additions: 1,
+                deletions: 1,
+                mode_changed: false,
+                non_utf8: false,
+                symlink: false,
+                submodule: false,
+                truncated: false,
+            }),
+            hunks: vec![favetto_wire::rpc::DiffHunk {
+                old_start: 10,
+                old_len: 2,
+                new_start: 10,
+                new_len: 3,
+                section: None,
+                lines: vec![
+                    favetto_wire::rpc::DiffLine {
+                        kind: favetto_wire::rpc::DiffLineKind::Context,
+                        old_lineno: Some(10),
+                        new_lineno: Some(10),
+                        text: "fn main() {".to_string(),
+                        no_newline: false,
+                    },
+                    favetto_wire::rpc::DiffLine {
+                        kind: favetto_wire::rpc::DiffLineKind::Added,
+                        old_lineno: None,
+                        new_lineno: Some(added_lineno),
+                        text: text.to_string(),
+                        no_newline: false,
+                    },
+                ],
+            }],
+            crlf: false,
+            truncated: false,
+        }
+    }
+
+    #[gpui::test]
+    fn changes_loads_targets_the_summary_and_a_file_then_refreshes_the_revision(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::runtime::Update;
+
+        let (runtime, commands) = Runtime::test_handle();
+        let state = cx.update(|cx| {
+            cx.new(|_| {
+                let mut state = test_state();
+                state.runtime = Some(runtime);
+                state.repos = vec![repo("favetto", true)];
+                state.active_repo = Some("favetto".to_string());
+                state.navigate(Route::Changes);
+                state
+            })
+        });
+
+        let Command::LoadDiffTargets { request } = commands.try_recv().expect("targets command")
+        else {
+            panic!("expected the target discovery command");
+        };
+        assert_eq!(request.repo, "favetto");
+        state.update(cx, |state, cx| {
+            state.apply(
+                Update::DiffTargetsLoaded {
+                    request,
+                    result: Ok(diff_targets()),
+                },
+                cx,
+            );
+        });
+
+        let Command::LoadRepoDiff { request, .. } = commands.try_recv().expect("summary command")
+        else {
+            panic!("expected the comparison command");
+        };
+        assert_eq!(
+            request.selection.base,
+            favetto_wire::rpc::DiffTargetId::Ref {
+                name: "refs/heads/main".to_string()
+            }
+        );
+        state.update(cx, |state, cx| {
+            state.apply(
+                Update::DiffSummaryLoaded {
+                    request,
+                    result: Ok(Box::new(diff_summary("r1"))),
+                },
+                cx,
+            );
+        });
+
+        let Command::LoadRepoDiffFile { request, .. } = commands.try_recv().expect("file command")
+        else {
+            panic!("expected the lazy file command");
+        };
+        assert_eq!(request.path, "src/main.rs");
+        state.update(cx, |state, cx| {
+            state.apply(
+                Update::DiffFileLoaded {
+                    request,
+                    result: Ok(diff_file("r1", 11, "    let x = 1;")),
+                },
+                cx,
+            );
+        });
+
+        let (revision, numbers) = cx.update(|cx| {
+            let state = state.read(cx);
+            let document = state.diff().file_document().expect("document");
+            (
+                state.diff().revision().map(str::to_string),
+                document
+                    .lines
+                    .iter()
+                    .filter_map(|line| line.number)
+                    .collect::<Vec<_>>(),
+            )
+        });
+        assert_eq!(revision.as_deref(), Some("r1"));
+        assert_eq!(numbers, vec![10, 11]);
+
+        // A worktree edit changes the revision; Refresh re-lists targets and
+        // loads the new file instead of mixing hunks from the old state.
+        state.update(cx, |state, cx| {
+            state.refresh_diff();
+            cx.notify();
+        });
+        let Command::LoadDiffTargets { request } = commands.try_recv().expect("refresh targets")
+        else {
+            panic!("expected a refreshed target discovery");
+        };
+        state.update(cx, |state, cx| {
+            state.apply(
+                Update::DiffTargetsLoaded {
+                    request,
+                    result: Ok(diff_targets()),
+                },
+                cx,
+            );
+        });
+        let Command::LoadRepoDiff { request, .. } = commands.try_recv().expect("refresh summary")
+        else {
+            panic!("expected a refreshed comparison");
+        };
+        state.update(cx, |state, cx| {
+            state.apply(
+                Update::DiffSummaryLoaded {
+                    request,
+                    result: Ok(Box::new(diff_summary("r2"))),
+                },
+                cx,
+            );
+        });
+        let Command::LoadRepoDiffFile { request, .. } = commands.try_recv().expect("refresh file")
+        else {
+            panic!("expected a refreshed file read");
+        };
+        state.update(cx, |state, cx| {
+            state.apply(
+                Update::DiffFileLoaded {
+                    request,
+                    result: Ok(diff_file("r2", 12, "    let x = 2;")),
+                },
+                cx,
+            );
+        });
+        let (revision, numbers) = cx.update(|cx| {
+            let state = state.read(cx);
+            let document = state.diff().file_document().expect("document");
+            (
+                state.diff().revision().map(str::to_string),
+                document
+                    .lines
+                    .iter()
+                    .filter_map(|line| line.number)
+                    .collect::<Vec<_>>(),
+            )
+        });
+        assert_eq!(revision.as_deref(), Some("r2"));
+        assert_eq!(
+            numbers,
+            vec![10, 12],
+            "the refreshed hunks carry the new worktree line number"
+        );
     }
 }

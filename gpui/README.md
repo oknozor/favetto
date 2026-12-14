@@ -13,9 +13,9 @@ reduced-motion setting. The plans live in `docs/design/gpui-client.md`.
 
 A native desktop client for a running favetto daemon. GPUI is the GPU
 accelerated Rust UI framework the Zed editor is built on. The client mirrors the
-daemon's vocabulary (`Inbox → Agent → Catalog → Workflows → Schedules →
-Settings`) so users can move between the TUI and this app without relearning
-anything (docs/design/gpui-client.md §2).
+daemon's vocabulary (`Inbox → Changes → Agent → Catalog → Workflows →
+Schedules → Settings`) so users can move between the TUI and this app without
+relearning anything (docs/design/gpui-client.md §2).
 
 ## Prerequisites
 
@@ -55,8 +55,8 @@ shows **● Unauthorized** together with the token file path to fix, and the
 Reconnect action retries after the token/test daemon is corrected.
 
 Keyboard: `⌘K`/`Ctrl+K` opens the command palette, `g i` (or the legacy `g t`)
-jumps to Inbox, `g a`/`g c`/`g w`/`g s` jump to Agent/Catalog/Workflows/
-Schedules, `⌘,`/`Ctrl+,` opens Settings, `?` opens the shortcut sheet, `Esc`
+jumps to Inbox, `g d` jumps to Changes, `g a`/`g c`/`g w`/`g s` jump to
+Agent/Catalog/Workflows/Schedules, `⌘,`/`Ctrl+,` opens Settings, `?` opens the shortcut sheet, `Esc`
 closes the topmost overlay or steps back from a pushed detail. **Tab** and
 **Shift+Tab** move real focus through the top bar, sidebar, active surface,
 detail column (Inbox only) and status bar in visual order; **Enter** or
@@ -83,6 +83,22 @@ confirm first, then update the row immediately), `/` focuses the search field,
 `Esc` clears it, and `[`/`]` step the five status segments. A **Needs you**
 lens isolates the urgency queue; `F5` refreshes the surface so `r` stays
 reserved for retry.
+
+On the Changes surface (`g d`), review the active repository without leaving
+the client. Pick a base and a compare target from the grouped worktree, local
+branch, remote-branch and tag lists (or press the swap button); the default
+base is `origin/HEAD`, `main`, `master` or the main worktree's branch, and the
+compare default is the main worktree. The header shows both short SHAs, a
+`dirty` marker for worktrees and `N files, +A -D`. The file list is virtualized
+and filterable (`f`; matching is a case-insensitive path substring), while
+selecting a file loads its unified hunks lazily through the shared read-only
+document view. `[`/`]` move between files, `↑`/`↓` and `PgUp`/`PgDn` scroll,
+`r` re-lists targets and re-runs the comparison, and `c` copies the selected
+patch. The previous file stays visible while the next one loads, and replies
+from an older repository, revision or request id are dropped. No-active-repo,
+non-git/missing, unavailable-worktree, loading, error, no-changes, binary,
+truncated and stale-revision states are explicit; nothing is staged, reverted,
+committed or checked out.
 
 On the Agent surface (`g a`), pick an available agent and press `Enter` or `n`
 to start a free-standing `agents.start` session in the active repo's main

@@ -52,6 +52,34 @@ actions!(
         GoInbox,
         /// Legacy `g t` alias for the merged Inbox surface.
         GoTasks,
+        /// Jump to the Changes diff review surface.
+        GoChanges,
+        /// Show the previous file in the Changes file list (`[`).
+        DiffPrevFile,
+        /// Show the next file in the Changes file list (`]`).
+        DiffNextFile,
+        /// Scroll the diff body up one row.
+        DiffScrollUp,
+        /// Scroll the diff body down one row.
+        DiffScrollDown,
+        /// Scroll the diff body up one page.
+        DiffScrollPageUp,
+        /// Scroll the diff body down one page.
+        DiffScrollPageDown,
+        /// Refresh the Changes target list and diff (`r`).
+        DiffRefresh,
+        /// Copy the selected file's unified patch (`c`).
+        DiffCopyPatch,
+        /// Focus the Changes file filter (`f`).
+        DiffFilter,
+        /// Move the target picker highlight up.
+        DiffTargetUp,
+        /// Move the target picker highlight down.
+        DiffTargetDown,
+        /// Choose the highlighted target.
+        DiffTargetConfirm,
+        /// Close the target picker without choosing.
+        DiffTargetCancel,
         /// Jump to the free-standing Agent panel.
         GoAgent,
         /// Start a fresh standalone agent session (`n` on the Agent surface).
@@ -367,6 +395,11 @@ pub fn bindings() -> Vec<KeyBinding> {
             "g t",
             GoTasks,
             Some("Root && !Terminal && !Palette && !Shortcuts && !Search && !Confirm"),
+        ),
+        KeyBinding::new(
+            "g d",
+            GoChanges,
+            Some("Root && !Palette && !Shortcuts && !Search && !Confirm"),
         ),
         KeyBinding::new(
             "g a",
@@ -720,6 +753,70 @@ pub fn bindings() -> Vec<KeyBinding> {
         KeyBinding::new("tab", RepoPickerDown, Some("RepoPicker")),
         KeyBinding::new("shift-tab", RepoPickerUp, Some("RepoPicker")),
         KeyBinding::new("enter", RepoPickerConfirm, Some("RepoPicker")),
+        // Changes owns `[`/`]`, the scrolling keys, `r`, `c` and `f` on its
+        // own surface. Registered after the shell bindings so it wins there;
+        // `Search` and `TargetPicker` keep typed text and picker navigation
+        // from triggering them.
+        KeyBinding::new(
+            "[",
+            DiffPrevFile,
+            Some("Root && Changes && !Search && !TargetPicker && !Palette && !Shortcuts"),
+        ),
+        KeyBinding::new(
+            "]",
+            DiffNextFile,
+            Some("Root && Changes && !Search && !TargetPicker && !Palette && !Shortcuts"),
+        ),
+        KeyBinding::new(
+            "up",
+            DiffScrollUp,
+            Some("Root && Changes && !Search && !TargetPicker && !Palette && !Shortcuts"),
+        ),
+        KeyBinding::new(
+            "down",
+            DiffScrollDown,
+            Some("Root && Changes && !Search && !TargetPicker && !Palette && !Shortcuts"),
+        ),
+        KeyBinding::new(
+            "pageup",
+            DiffScrollPageUp,
+            Some("Root && Changes && !Search && !TargetPicker && !Palette && !Shortcuts"),
+        ),
+        KeyBinding::new(
+            "pagedown",
+            DiffScrollPageDown,
+            Some("Root && Changes && !Search && !TargetPicker && !Palette && !Shortcuts"),
+        ),
+        KeyBinding::new(
+            "r",
+            DiffRefresh,
+            Some("Root && Changes && !Search && !TargetPicker && !Palette && !Shortcuts"),
+        ),
+        KeyBinding::new(
+            "c",
+            DiffCopyPatch,
+            Some("Root && Changes && !Search && !TargetPicker && !Palette && !Shortcuts"),
+        ),
+        KeyBinding::new(
+            "f",
+            DiffFilter,
+            Some("Root && Changes && !Search && !TargetPicker && !Palette && !Shortcuts"),
+        ),
+        // The target picker is a modal list inside Changes.
+        KeyBinding::new("up", DiffTargetUp, Some("Changes && TargetPicker")),
+        KeyBinding::new("down", DiffTargetDown, Some("Changes && TargetPicker")),
+        KeyBinding::new("tab", DiffTargetDown, Some("Changes && TargetPicker")),
+        KeyBinding::new("shift-tab", DiffTargetUp, Some("Changes && TargetPicker")),
+        KeyBinding::new(
+            "enter",
+            DiffTargetConfirm,
+            Some("Changes && TargetPicker"),
+        ),
+        KeyBinding::new(
+            "escape",
+            DiffTargetCancel,
+            Some("Changes && TargetPicker"),
+        ),
         // The Ctrl+P quick-launch picker owns the keyboard while it is open.
         // These are registered after the generic list bindings so Enter and
         // the arrows win inside the overlay; the second `secondary-p` binding
@@ -889,6 +986,8 @@ pub fn route_for_action(action: &dyn Action) -> Option<Route> {
     } else if action.partial_eq(&GoTasks) {
         // `g t` predates the merge; keep the muscle memory, land on Inbox.
         Some(Route::Inbox)
+    } else if action.partial_eq(&GoChanges) {
+        Some(Route::Changes)
     } else if action.partial_eq(&GoAgent) {
         Some(Route::Agent)
     } else if action.partial_eq(&GoCatalog) {
@@ -931,6 +1030,7 @@ mod tests {
         assert_eq!(route_for_action(&GoInbox), Some(Route::Inbox));
         // The legacy `g t` action lands on the merged Inbox surface.
         assert_eq!(route_for_action(&GoTasks), Some(Route::Inbox));
+        assert_eq!(route_for_action(&GoChanges), Some(Route::Changes));
         assert_eq!(route_for_action(&GoAgent), Some(Route::Agent));
         assert_eq!(route_for_action(&GoCatalog), Some(Route::Catalog));
         assert_eq!(route_for_action(&GoWorkflows), Some(Route::Workflows));

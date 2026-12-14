@@ -15,8 +15,9 @@ mod conversation;
 mod daemon_config;
 mod daemon_form;
 mod detail;
-// The read-only document model ships before its Changes consumer; unused
-// constructors and future decorations are intentional.
+mod diff;
+// The document model also serves a future Files preview; not every decoration
+// constructor is consumed yet.
 #[allow(dead_code)]
 mod document;
 mod elicitation;
