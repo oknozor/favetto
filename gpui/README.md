@@ -96,7 +96,16 @@ below the narrow breakpoint, or when docking would squeeze the route, Detail,
 Catalog preview or Agent conversation, it floats as a drawer dismissed with
 `Esc` or the toggle. Rows are 32 px, directories first in case-insensitive
 natural order (`file2` before `file10`), and a 20,000-path snapshot stays
-virtualized. The repository root is expanded, deeper directories start
+virtualized. Every row carries a 16 px monochrome SVG icon from the bundled
+`assets/icons/file_icons/` pack, served through `AssetSource`/`with_assets` and
+tinted with the active theme: distinct collapsed/expanded and named directory
+icons (`node_modules`, `.git`, `.github`, `src`, `tests`), exact filename/stem
+icons (`Dockerfile`, `Cargo.toml`, `Cargo.lock`, `package.json`, `.gitignore`,
+`LICENSE`, `README`, `docker-compose.yml`), case-insensitive extension icons
+(`.rs`, `.rs.in`, `.ts`/`.tsx`, `.js`, `.json`, `.toml`, `.yaml`/`.yml`, `.md`,
+`.go`, C/C++, `.sh`, `.sql`, images, archives), a MIME-family fallback and the
+generic file icon. Resolution is deterministic from the repo-relative path
+alone — no file bytes, no client filesystem access and no RPC change. The repository root is expanded, deeper directories start
 collapsed: `↑`/`↓`, Home/End and PgUp/PgDn move, `→` expands or enters a child,
 `←` collapses or returns to the parent, `⌘→`/`⌘←` expand/collapse all, and
 Enter/Space toggles a directory or copies a file's repo-relative path (with the
@@ -480,11 +489,19 @@ field blank keeps the shared token file.
   window.
 - `src/files.rs` — the pure Files tree model: derived directories, directories-
   first natural sorting, case-insensitive path filtering with auto-expanded
-  ancestors, session expansion, the virtualized visible-row flattening and the
-  selection clamp. Unit-tested without a window.
+  ancestors, session expansion, the virtualized visible-row flattening, the
+  selection clamp and each row's resolved icon/MIME. Unit-tested without a
+  window.
+- `src/file_icons.rs` — the pure deterministic path-to-icon/MIME resolver:
+  exact filename/stem matches, compound and case-insensitive extension lookup,
+  MIME-family fallback, collapsed/expanded and named directory icons. No GPUI,
+  filesystem or content access; unit-tested without a window.
+- `src/assets.rs` and `assets/icons/file_icons/` — the embedded monochrome
+  16 px SVG file-icon pack served through `gpui::AssetSource` and registered in
+  `main.rs` via `Application::with_assets`.
 - `src/views/files.rs` — the left-docked navigator: header/footer, filter field,
-  32 px virtualized rows, resize handle and the explicit loading, no-repo,
-  unavailable, empty, zero-match and truncated states.
+  32 px virtualized rows with SVG file icons, resize handle and the explicit
+  loading, no-repo, unavailable, empty, zero-match and truncated states.
 - `src/load.rs` — `Loadable<T>` with monotonic request ids, stale-reply
   rejection and refresh-without-flicker for repo-scoped reads.
 - `src/conversation.rs` — the task-neutral conversation model: feed cursor,
@@ -552,9 +569,11 @@ field blank keeps the shared token file.
   progress, live-follow and retry states; everything else changes state
   immediately.
 - `src/components.rs` — focus ring, keycaps, connection pill, empty state,
-  copy-error action, shortcut rows and the shared spinner/pulse primitives
-  (`animated_icon`, `pulse_dot`, `pulse_glyph`) used by the shell and route
-  views. The focus helper enforces the 32 px minimum target.
+  copy-error action, shortcut rows, the shared `file_icon` SVG wrapper and the
+  shared spinner/pulse primitives (`animated_icon`, `pulse_dot`, `pulse_glyph`)
+  used by the shell and route views. The focus helper enforces the 32 px
+  minimum target; `FOLDER_GLYPH`/`FILE_GLYPH` remain fallback text glyphs for
+  surfaces that do not render the SVG pack yet.
 - `src/views/` — one entity per route plus the shared conversation panel and the
   contextual detail view. The Inbox history and the detail Output feed are
   virtualized.

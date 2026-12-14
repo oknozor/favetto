@@ -17,7 +17,7 @@ use crate::actions::{
     FilesExpand, FilesExpandAll, FilesHome, FilesPageDown, FilesPageUp, FilesRefresh, FilesSearch,
     FilesUp, SwitchRepository, ToggleFilesPanel,
 };
-use crate::components::{self, disclosure_glyph, FILE_GLYPH, FOLDER_GLYPH};
+use crate::components::{self, disclosure_glyph};
 use crate::files::{FileRow, FILES_INDENT, FILES_MAX_INDENT_DEPTH, FILES_ROW_HEIGHT};
 use crate::resize::{ResizeDrag, ResizePreview, ResizeStart};
 use crate::state::ClientState;
@@ -548,7 +548,11 @@ impl FilesView {
                     } else {
                         String::new()
                     };
-                    let glyph = if row.is_dir { FOLDER_GLYPH } else { FILE_GLYPH };
+                    let icon_color = if row.is_dir {
+                        list_theme.colors.text
+                    } else {
+                        list_theme.colors.muted
+                    };
                     Some(
                         div()
                             .id(("files-row", index))
@@ -573,16 +577,7 @@ impl FilesView {
                                     .text_color(list_theme.colors.muted)
                                     .child(disclosure),
                             )
-                            .child(
-                                div()
-                                    .text_size(px(list_theme.font.sm))
-                                    .text_color(if row.is_dir {
-                                        list_theme.colors.text
-                                    } else {
-                                        list_theme.colors.muted
-                                    })
-                                    .child(glyph),
-                            )
+                            .child(components::file_icon(row.icon, icon_color))
                             .child(
                                 div()
                                     .flex_1()

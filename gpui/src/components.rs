@@ -10,11 +10,13 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::{
-    canvas, div, point, prelude::*, px, transparent_black, Animation, AnimationExt, AnyElement,
-    App, Div, DragMoveEvent, ElementId, FocusHandle, Hsla, ListState, MouseButton, MouseDownEvent,
-    PathBuilder, Render, Rgba, ScrollHandle, Stateful, StyleRefinement, Window,
+    canvas, div, point, prelude::*, px, svg, transparent_black, Animation, AnimationExt,
+    AnyElement, App, Div, DragMoveEvent, ElementId, FocusHandle, Hsla, ListState, MouseButton,
+    MouseDownEvent, PathBuilder, Render, Rgba, ScrollHandle, Stateful, StyleRefinement, Svg,
+    Window,
 };
 
+use crate::file_icons::FileIcon;
 use crate::state::ConnectionState;
 use crate::theme::{
     Theme, CONTENT_RULE_OPACITY, MICRO_GAP, PANEL_FOOTER_HEIGHT, PANEL_HEADER_HEIGHT,
@@ -188,8 +190,20 @@ pub fn disclosure_glyph(collapsed: bool) -> &'static str {
 /// The icon that marks a folder or directory row.
 pub const FOLDER_GLYPH: &str = "▣";
 
-/// The icon that marks a file row.
+/// The icon that marks a file row in places that do not render the SVG pack.
+#[allow(dead_code)] // Retained fallback glyph for non-SVG surfaces.
 pub const FILE_GLYPH: &str = "▢";
+
+/// A 16 px monochrome SVG icon from the bundled file-icon pack, tinted with
+/// the active theme's text color. The fixed size and `flex_shrink_0` keep row
+/// height, indentation and label truncation stable.
+pub fn file_icon(icon: FileIcon, color: Rgba) -> Svg {
+    svg()
+        .path(icon.asset_path())
+        .size(px(16.0))
+        .flex_shrink_0()
+        .text_color(color)
+}
 
 /// A text glyph that pulses while `live` (the armed Follow dot). The glyph,
 /// color and label stay in place; only the opacity moves.
