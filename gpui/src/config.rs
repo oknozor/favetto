@@ -277,6 +277,120 @@ pub fn resolve_terminal_font_family(configured: &str, available: &[String]) -> S
     DEFAULT_TERMINAL_FONT_FAMILY.to_string()
 }
 
+/// Default editor/document font settings stored in `gpui.toml`.
+pub const DEFAULT_EDITOR_FONT_FAMILY: &str = "monospace";
+/// The editor/document font size in pixels when none is configured.
+pub const DEFAULT_EDITOR_FONT_SIZE: f32 = 13.0;
+/// The smallest editor/document font size Settings accepts, in pixels.
+pub const MIN_EDITOR_FONT_SIZE: f32 = 8.0;
+/// The largest editor/document font size Settings accepts, in pixels.
+pub const MAX_EDITOR_FONT_SIZE: f32 = 32.0;
+/// Line height as a fraction of the font size. 13 px stays at 18 px.
+const EDITOR_LINE_HEIGHT_FACTOR: f32 = 1.4;
+/// Estimated advance as a fraction of the font size for horizontal bounds.
+const EDITOR_CHAR_WIDTH_FACTOR: f32 = 0.6;
+
+/// Editor/document typography stored under `[editor]` in `gpui.toml`.
+///
+/// The shared read-only document view uses this for both the file viewer and
+/// the Changes git diff. Defaults match the historical 13 px `monospace` rows.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct EditorConfig {
+    /// Monospace family used to shape document rows.
+    pub font_family: String,
+    /// Font size in pixels; line height, gutter and scroll metrics follow it.
+    pub font_size: f32,
+}
+
+impl Default for EditorConfig {
+    fn default() -> Self {
+        Self {
+            font_family: DEFAULT_EDITOR_FONT_FAMILY.to_string(),
+            font_size: DEFAULT_EDITOR_FONT_SIZE,
+        }
+    }
+}
+
+/// Why a font size cannot be used by the editor/document view or Settings.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum EditorFontSizeError {
+    /// The input was blank or not a number.
+    #[error("Enter an editor font size in pixels, for example 13.")]
+    NotANumber,
+    /// The number was outside the safe range (or not finite).
+    #[error("Editor font size must be between 8 and 32 px (got {0}).")]
+    OutOfRange(String),
+}
+
+/// Validate a numeric editor/document font size (finite, within the safe range).
+pub fn validate_editor_font_size(size: f32) -> Result<f32, EditorFontSizeError> {
+    if !size.is_finite() || !(MIN_EDITOR_FONT_SIZE..=MAX_EDITOR_FONT_SIZE).contains(&size) {
+        Err(EditorFontSizeError::OutOfRange(size.to_string()))
+    } else {
+        Ok(size)
+    }
+}
+
+/// Parse the Settings text field into a validated editor/document pixel size.
+pub fn parse_editor_font_size(input: &str) -> Result<f32, EditorFontSizeError> {
+    let trimmed = input.trim();
+    if trimmed.is_empty() {
+        return Err(EditorFontSizeError::NotANumber);
+    }
+    let value: f32 = trimmed
+        .parse()
+        .map_err(|_| EditorFontSizeError::NotANumber)?;
+    validate_editor_font_size(value)
+        .map_err(|_| EditorFontSizeError::OutOfRange(trimmed.to_string()))
+}
+
+/// Format an editor/document font size for the Settings text field.
+pub fn format_editor_font_size(size: f32) -> String {
+    if size.fract().abs() < f32::EPSILON {
+        format!("{}", size as i64)
+    } else {
+        format!("{size}")
+    }
+}
+
+/// Line height in pixels derived from the configured document font size.
+pub fn editor_line_height(font_size: f32) -> f32 {
+    let size = validate_editor_font_size(font_size).unwrap_or(DEFAULT_EDITOR_FONT_SIZE);
+    (size * EDITOR_LINE_HEIGHT_FACTOR).round().max(size + 2.0)
+}
+
+/// Estimated monospace character advance for document horizontal geometry.
+pub fn editor_char_width(font_size: f32) -> f32 {
+    let size = validate_editor_font_size(font_size).unwrap_or(DEFAULT_EDITOR_FONT_SIZE);
+    size * EDITOR_CHAR_WIDTH_FACTOR
+}
+
+fn normalize_editor(
+    mut editor: EditorConfig,
+    config_path: &Path,
+    warnings: &mut Vec<String>,
+) -> EditorConfig {
+    let family = editor.font_family.trim();
+    if family.is_empty() {
+        warnings.push(format!(
+            "{}: editor.font_family is empty; using {DEFAULT_EDITOR_FONT_FAMILY:?}",
+            config_path.display()
+        ));
+        editor.font_family = DEFAULT_EDITOR_FONT_FAMILY.to_string();
+    } else {
+        editor.font_family = family.to_string();
+    }
+    if let Err(error) = validate_editor_font_size(editor.font_size) {
+        warnings.push(format!(
+            "{}: editor.font_size: {error}; using {DEFAULT_EDITOR_FONT_SIZE}",
+            config_path.display()
+        ));
+        editor.font_size = DEFAULT_EDITOR_FONT_SIZE;
+    }
+    editor
+}
+
 /// Why a configured shell cannot be launched.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ShellError {
@@ -561,6 +675,8 @@ pub struct ClientConfig {
     pub thinking: Thinking,
     /// The local terminal preferences saved in `gpui.toml`.
     pub terminal: TerminalConfig,
+    /// The editor/document typography saved in `gpui.toml`.
+    pub editor: EditorConfig,
     /// Non-fatal problems found while loading (a malformed config or token
     /// file). The connection still starts with defaults.
     pub warnings: Vec<String>,
@@ -606,6 +722,8 @@ struct FileConfig {
     thinking: Thinking,
     #[serde(default)]
     terminal: TerminalConfig,
+    #[serde(default, alias = "document")]
+    editor: EditorConfig,
 }
 
 /// `~/.config/favetto/gpui.toml` (respecting `XDG_CONFIG_HOME` via `dirs`).
@@ -697,6 +815,7 @@ pub fn load_from(config_path: &Path, token_path: &Path) -> ClientConfig {
     };
 
     let terminal = normalize_terminal(file.terminal.clone(), config_path, &mut warnings);
+    let editor = normalize_editor(file.editor.clone(), config_path, &mut warnings);
 
     ClientConfig {
         endpoint,
@@ -707,6 +826,7 @@ pub fn load_from(config_path: &Path, token_path: &Path) -> ClientConfig {
         density: file.density,
         thinking: file.thinking,
         terminal,
+        editor,
         warnings,
     }
 }
@@ -729,6 +849,10 @@ pub fn save_to(config_path: &Path, endpoint: &str, token: Option<&str>) -> std::
 }
 
 /// Persist the complete settings file: connection plus appearance.
+///
+/// Keeps the historical signature (editor typography resets to its default);
+/// Settings uses [`save_settings_with_editor_to`] so both font groups survive
+/// every save.
 pub fn save_settings_to(
     config_path: &Path,
     endpoint: &str,
@@ -737,6 +861,30 @@ pub fn save_settings_to(
     density: Density,
     thinking: Thinking,
     terminal: &TerminalConfig,
+) -> std::io::Result<()> {
+    save_settings_with_editor_to(
+        config_path,
+        endpoint,
+        token,
+        theme,
+        density,
+        thinking,
+        terminal,
+        &EditorConfig::default(),
+    )
+}
+
+/// Persist the complete settings file including editor/document typography.
+#[allow(clippy::too_many_arguments)]
+pub fn save_settings_with_editor_to(
+    config_path: &Path,
+    endpoint: &str,
+    token: Option<&str>,
+    theme: ThemeChoice,
+    density: Density,
+    thinking: Thinking,
+    terminal: &TerminalConfig,
+    editor: &EditorConfig,
 ) -> std::io::Result<()> {
     let file = FileConfig {
         endpoint: Some(normalize_endpoint(endpoint)),
@@ -748,6 +896,7 @@ pub fn save_settings_to(
         density,
         thinking,
         terminal: terminal.clone(),
+        editor: editor.clone(),
     };
     let text = toml::to_string(&file).unwrap_or_default();
     if let Some(parent) = config_path.parent() {
@@ -948,6 +1097,7 @@ mod tests {
             density: Density::Comfortable,
             thinking: Thinking::Expanded,
             terminal: TerminalConfig::default(),
+            editor: EditorConfig::default(),
             warnings: Vec::new(),
         };
         assert_eq!(config.rpc_url(), "http://host:7878/rpc");
@@ -1302,6 +1452,115 @@ mod tests {
             Err(ShellError::NotFound(_))
         ));
         let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn editor_settings_round_trip_through_the_config_file() {
+        let dir = temp_dir("editor-roundtrip");
+        let config_path = dir.join("gpui.toml");
+        let editor = EditorConfig {
+            font_family: "Liberation Mono".to_string(),
+            font_size: 17.0,
+        };
+        save_settings_with_editor_to(
+            &config_path,
+            "127.0.0.1:7878",
+            None,
+            ThemeChoice::System,
+            Density::Comfortable,
+            Thinking::Expanded,
+            &TerminalConfig::default(),
+            &editor,
+        )
+        .expect("save");
+
+        let text = fs::read_to_string(&config_path).expect("read config");
+        assert!(text.contains("[editor]"));
+        assert!(text.contains("[terminal]"));
+        let config = load_from(&config_path, &dir.join("missing-token"));
+        assert_eq!(config.editor, editor);
+        assert!(!config.warnings.iter().any(|w| w.contains("editor")));
+
+        // `[document]` is accepted as an alias for the same table.
+        let mut config = config;
+        config.editor = EditorConfig {
+            font_family: "DejaVu Sans Mono".to_string(),
+            font_size: 15.0,
+        };
+        save_settings_with_editor_to(
+            &config_path,
+            "127.0.0.1:7878",
+            None,
+            config.theme,
+            config.density,
+            config.thinking,
+            &config.terminal,
+            &config.editor,
+        )
+        .expect("save");
+        let aliased = fs::read_to_string(&config_path)
+            .expect("read config")
+            .replace("[editor]", "[document]");
+        fs::write(&config_path, aliased).expect("write alias");
+        let loaded = load_from(&config_path, &dir.join("missing-token"));
+        assert_eq!(loaded.editor.font_family, "DejaVu Sans Mono");
+        assert_eq!(loaded.editor.font_size, 15.0);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn editor_settings_warn_and_fall_back_on_invalid_values() {
+        let dir = temp_dir("editor-invalid");
+        let config_path = dir.join("gpui.toml");
+        fs::write(
+            &config_path,
+            "[editor]\nfont_family = \"  \"\nfont_size = 999\n",
+        )
+        .expect("write config");
+        let config = load_from(&config_path, &dir.join("missing-token"));
+        assert_eq!(
+            config.editor.font_family,
+            DEFAULT_EDITOR_FONT_FAMILY.to_string()
+        );
+        assert_eq!(config.editor.font_size, DEFAULT_EDITOR_FONT_SIZE);
+        assert_eq!(config.warnings.len(), 2);
+        assert!(config
+            .warnings
+            .iter()
+            .any(|w| w.contains("editor.font_family")));
+        assert!(config
+            .warnings
+            .iter()
+            .any(|w| w.contains("editor.font_size")));
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn editor_font_size_validation_and_metrics_scale() {
+        assert_eq!(parse_editor_font_size(" 13 "), Ok(13.0));
+        assert_eq!(parse_editor_font_size("16.5"), Ok(16.5));
+        assert_eq!(
+            parse_editor_font_size(""),
+            Err(EditorFontSizeError::NotANumber)
+        );
+        assert_eq!(
+            parse_editor_font_size("large"),
+            Err(EditorFontSizeError::NotANumber)
+        );
+        assert!(matches!(
+            parse_editor_font_size("7"),
+            Err(EditorFontSizeError::OutOfRange(_))
+        ));
+        assert!(matches!(
+            parse_editor_font_size("33"),
+            Err(EditorFontSizeError::OutOfRange(_))
+        ));
+        assert_eq!(format_editor_font_size(13.0), "13");
+        assert_eq!(format_editor_font_size(13.5), "13.5");
+        assert_eq!(editor_line_height(13.0), 18.0);
+        assert_eq!(editor_line_height(20.0), 28.0);
+        assert_eq!(editor_char_width(13.0), 7.8);
+        assert_eq!(editor_char_width(20.0), 12.0);
     }
 
     #[test]

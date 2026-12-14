@@ -16,7 +16,8 @@ use crate::config;
 use crate::daemon_config::DaemonConfigStatus;
 use crate::layout::{container_query, LayoutMode};
 use crate::settings::{
-    latency_label, ConnectionTest, SettingsFocus, SettingsSection, TerminalField, DOCS_URL,
+    latency_label, ConnectionTest, EditorField, SettingsFocus, SettingsSection, TerminalField,
+    DOCS_URL,
 };
 use crate::state::{ClientState, ConnectionState, SnapshotStatus};
 use crate::text_element::state_text_element;
@@ -48,6 +49,7 @@ pub struct SettingsView {
     daemon_save_focus: FocusHandle,
     daemon_reload_focus: FocusHandle,
     daemon_reset_focus: FocusHandle,
+    editor_save_focus: FocusHandle,
     terminal_save_focus: FocusHandle,
 }
 
@@ -68,7 +70,8 @@ impl SettingsView {
             daemon_save_focus: cx.focus_handle().tab_index(27).tab_stop(true),
             daemon_reload_focus: cx.focus_handle().tab_index(28).tab_stop(true),
             daemon_reset_focus: cx.focus_handle().tab_index(29).tab_stop(true),
-            terminal_save_focus: cx.focus_handle().tab_index(30).tab_stop(true),
+            editor_save_focus: cx.focus_handle().tab_index(30).tab_stop(true),
+            terminal_save_focus: cx.focus_handle().tab_index(31).tab_stop(true),
         }
     }
 
@@ -2062,6 +2065,8 @@ impl SettingsView {
             theme_choice,
             density,
             thinking,
+            editor_family,
+            editor_error,
             terminal_family,
             terminal_shell,
             terminal_shell_args,
@@ -2074,6 +2079,11 @@ impl SettingsView {
                 state.theme_choice(),
                 state.density(),
                 state.thinking(),
+                settings
+                    .editor_text_input(EditorField::FontFamily)
+                    .value()
+                    .to_string(),
+                settings.editor_error().map(str::to_string),
                 settings
                     .terminal_text_input(TerminalField::FontFamily)
                     .value()
@@ -2095,24 +2105,13 @@ impl SettingsView {
         let thinking_focus = focus == Some(SettingsFocus::Thinking);
 
         let available_fonts = window.text_system().all_font_names();
-        let requested_family = terminal_family.trim();
-        let resolved_family =
-            config::resolve_terminal_font_family(requested_family, &available_fonts);
-        let mut terminal_warnings = Vec::new();
-        if !available_fonts.is_empty()
-            && !requested_family.is_empty()
-            && !requested_family.eq_ignore_ascii_case("monospace")
-            && !config::terminal_font_family_installed(requested_family, &available_fonts)
-        {
-            terminal_warnings.push(format!(
-                "⚠ {requested_family:?} is not installed; the terminal uses {resolved_family}."
-            ));
-        }
-        if terminal_font_monospaced(window, &resolved_family, &available_fonts) == Some(false) {
-            terminal_warnings.push(format!(
-                "⚠ {resolved_family:?} does not look monospaced; terminal columns may misalign."
-            ));
-        }
+        let mut terminal_warnings = font_family_warnings(
+            window,
+            &available_fonts,
+            terminal_family.trim(),
+            "terminal",
+            "terminal columns may misalign",
+        );
         if !terminal_shell.trim().is_empty() {
             let path_env = std::env::var("PATH").ok();
             if let Err(error) =
@@ -2124,6 +2123,67 @@ impl SettingsView {
             terminal_warnings
                 .push("⚠ Shell arguments only apply when a shell path is configured.".to_string());
         }
+        let editor_warnings = font_family_warnings(
+            window,
+            &available_fonts,
+            editor_family.trim(),
+            "editor",
+            "document text may misalign",
+        );
+
+        let editor_fields = [
+            self.text_field(
+                theme,
+                TextFieldSpec {
+                    id: "settings-editor-font-family",
+                    label: "Font family",
+                    placeholder: "monospace",
+                    focused: focus == Some(SettingsFocus::EditorFontFamily),
+                    focus: SettingsFocus::EditorFontFamily,
+                    target: TextTarget::SettingsEditorFontFamily,
+                },
+                cx,
+            ),
+            self.text_field(
+                theme,
+                TextFieldSpec {
+                    id: "settings-editor-font-size",
+                    label: "Font size (px)",
+                    placeholder: "13",
+                    focused: focus == Some(SettingsFocus::EditorFontSize),
+                    focus: SettingsFocus::EditorFontSize,
+                    target: TextTarget::SettingsEditorFontSize,
+                },
+                cx,
+            ),
+        ];
+
+        let save_editor = components::with_focus(
+            div()
+                .id("settings-editor-save")
+                .h(px(36.0))
+                .px(px(theme.spacing.s3))
+                .flex()
+                .items_center()
+                .gap(px(theme.spacing.s2))
+                .rounded(px(theme.radii.r4))
+                .bg(Hsla::from(theme.colors.accent).opacity(0.20))
+                .text_size(px(theme.font.sm))
+                .font_weight(gpui::FontWeight::MEDIUM)
+                .text_color(theme.colors.accent)
+                .cursor_pointer()
+                .track_focus(&self.editor_save_focus)
+                .child("Save editor")
+                .child(components::keycap(theme, "⌘↵"))
+                .on_click(cx.listener(|this, _event, _window, cx| {
+                    this.state.update(cx, |state, cx| {
+                        state.focus_settings(Some(SettingsFocus::EditorSave));
+                        state.save_editor_settings(cx);
+                        cx.notify();
+                    });
+                })),
+            theme,
+        );
 
         let terminal_fields = [
             self.text_field(
@@ -2425,6 +2485,53 @@ impl SettingsView {
                     .border_t_1()
                     .border_color(theme.colors.border),
             )
+            .child(components::section_label(theme, "EDITOR / DOCUMENT"))
+            .child(hint(
+                theme,
+                "Shared by the read-only file viewer and the Changes diff. Font changes apply to open views at save; \
+                 an unavailable face falls back to an installed monospace family. Size is 8–32 px, default 13.",
+            ))
+            .children(editor_fields)
+            .when(!editor_warnings.is_empty(), |card| {
+                card.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(theme.spacing.s1))
+                        .children(editor_warnings.iter().map(|warning| {
+                            div()
+                                .text_size(px(theme.font.xs))
+                                .text_color(theme.colors.warning)
+                                .child(warning.clone())
+                        })),
+                )
+            })
+            .when_some(editor_error, |card, error| {
+                card.child(
+                    div()
+                        .flex()
+                        .items_start()
+                        .gap(px(theme.spacing.s1))
+                        .text_size(px(theme.font.xs))
+                        .text_color(theme.colors.danger)
+                        .child("⚠")
+                        .child(error),
+                )
+            })
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(theme.spacing.s2))
+                    .justify_end()
+                    .child(save_editor),
+            )
+            .child(
+                div()
+                    .pt(px(theme.spacing.s2))
+                    .border_t_1()
+                    .border_color(theme.colors.border),
+            )
             .child(components::section_label(theme, "TERMINAL"))
             .child(hint(
                 theme,
@@ -2610,9 +2717,38 @@ impl Render for SettingsView {
     }
 }
 
+/// Warnings for a missing or proportional font face. The same installed-font
+/// fallback and monospace check is shared by the editor and terminal rows.
+fn font_family_warnings(
+    window: &Window,
+    available: &[String],
+    requested_family: &str,
+    surface: &str,
+    consequence: &str,
+) -> Vec<String> {
+    let requested_family = requested_family.trim();
+    let resolved_family = config::resolve_terminal_font_family(requested_family, available);
+    let mut warnings = Vec::new();
+    if !available.is_empty()
+        && !requested_family.is_empty()
+        && !requested_family.eq_ignore_ascii_case("monospace")
+        && !config::terminal_font_family_installed(requested_family, available)
+    {
+        warnings.push(format!(
+            "⚠ {requested_family:?} is not installed; the {surface} uses {resolved_family}."
+        ));
+    }
+    if font_monospaced(window, &resolved_family, available) == Some(false) {
+        warnings.push(format!(
+            "⚠ {resolved_family:?} does not look monospaced; {consequence}."
+        ));
+    }
+    warnings
+}
+
 /// Detect a proportional face by comparing glyph advances. Returns `None`
 /// when no usable text system/font is available (headless tests).
-fn terminal_font_monospaced(window: &Window, family: &str, available: &[String]) -> Option<bool> {
+fn font_monospaced(window: &Window, family: &str, available: &[String]) -> Option<bool> {
     if available.is_empty() || !config::terminal_font_family_installed(family, available) {
         return None;
     }

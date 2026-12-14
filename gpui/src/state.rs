@@ -32,7 +32,9 @@ use gpui::{ClipboardItem, Context, FocusHandle, Task as GpuiTask, WindowAppearan
 use crate::agent::AgentModelSelection;
 use crate::agent::{AgentProviderCatalog, StandaloneAgent};
 use crate::catalog::{AgentChoice, CatalogState, OneShotFocus};
-use crate::config::{self, ClientConfig, Density, TerminalConfig, ThemeChoice, Thinking};
+use crate::config::{
+    self, ClientConfig, Density, EditorConfig, TerminalConfig, ThemeChoice, Thinking,
+};
 use crate::conversation::{Conversation, ConversationTarget};
 use crate::daemon_config::{DaemonConfigState, DaemonConfigStatus};
 use crate::detail::{DetailTab, PendingElicitation, PendingRequest, TaskDetail};
@@ -55,7 +57,7 @@ use crate::selectable_text::SelectableTextLayout;
 use crate::selection::{SelectionStore, TextSelection};
 use crate::session_menu::{self, SessionMenu, SessionMenuAction, SessionMenuRow};
 use crate::settings::{
-    SettingsActivate, SettingsFocus, SettingsSection, SettingsState, TerminalField,
+    EditorField, SettingsActivate, SettingsFocus, SettingsSection, SettingsState, TerminalField,
 };
 use crate::sse::Push;
 use crate::tasks::{self, TaskAction, TaskCommand, TaskFilter, TaskList, TaskRow};
@@ -381,6 +383,7 @@ impl ClientState {
         let mut last_error = config.warnings.first().cloned();
         let mut snapshot_status = SnapshotStatus::Loading;
         let mut settings = SettingsState::new(&config.endpoint, config.token_override());
+        settings.set_editor(&config.editor);
         settings.set_terminal(&config.terminal);
 
         let (runtime, connection, drain) = match Runtime::spawn(config.clone()) {
@@ -2887,6 +2890,7 @@ impl ClientState {
                 let next = self.config.thinking.toggled();
                 self.set_thinking(next, cx);
             }
+            SettingsActivate::EditorSave => self.save_editor_settings(cx),
             SettingsActivate::TerminalSave => self.save_terminal_settings(cx),
             SettingsActivate::Test => self.test_connection(cx),
             SettingsActivate::Save => self.save_connection_settings(cx),
@@ -3014,6 +3018,9 @@ impl ClientState {
         {
             self.save_daemon_config(cx);
         } else if self.settings.section() == SettingsSection::Appearance {
+            // Appearance has two independent save groups; keep both drafts
+            // consistent with the shortcut without requiring two clicks.
+            self.save_editor_settings(cx);
             self.save_terminal_settings(cx);
         } else {
             self.save_connection_settings(cx);
@@ -3071,6 +3078,36 @@ impl ClientState {
         }
     }
 
+    /// Validate, persist and apply the editor/document typography. Invalid
+    /// values keep the live document views and the file untouched and report
+    /// the reason in the Editor rows.
+    pub fn save_editor_settings(&mut self, cx: &mut Context<Self>) {
+        let editor = match self.settings.validated_editor() {
+            Ok(editor) => editor,
+            Err(message) => {
+                self.settings.set_editor_error(Some(message));
+                return;
+            }
+        };
+        if self.config.editor == editor {
+            self.settings.set_editor(&self.config.editor);
+            self.settings.set_editor_error(None);
+            return;
+        }
+        let previous = self.config.editor.clone();
+        self.config.editor = editor;
+        if let Err(error) = self.persist_appearance() {
+            self.config.editor = previous;
+            let message = format!("Could not save editor settings: {error}.");
+            self.settings.set_editor_error(Some(message.clone()));
+            self.show_toast(ToastKind::Error, message, cx);
+            return;
+        }
+        self.settings.set_editor(&self.config.editor);
+        self.settings.set_editor_error(None);
+        self.show_toast(ToastKind::Success, "Saved editor settings.".to_string(), cx);
+    }
+
     /// Validate, persist and apply the terminal preferences. Invalid values
     /// keep the live terminal and the file untouched and report the reason in
     /// the Terminal rows.
@@ -3107,7 +3144,7 @@ impl ClientState {
 
     fn persist_appearance(&self) -> std::io::Result<()> {
         let token = self.config.token_override().map(str::to_string);
-        config::save_settings_to(
+        config::save_settings_with_editor_to(
             &self.config.config_path,
             &self.config.endpoint,
             token.as_deref(),
@@ -3115,6 +3152,7 @@ impl ClientState {
             self.config.density,
             self.config.thinking,
             &self.config.terminal,
+            &self.config.editor,
         )
     }
 
@@ -3177,7 +3215,7 @@ impl ClientState {
         message: impl FnOnce(&str) -> String,
     ) {
         let path = self.config.config_path.clone();
-        if let Err(error) = config::save_settings_to(
+        if let Err(error) = config::save_settings_with_editor_to(
             &path,
             endpoint,
             token,
@@ -3185,6 +3223,7 @@ impl ClientState {
             self.config.density,
             self.config.thinking,
             &self.config.terminal,
+            &self.config.editor,
         ) {
             self.settings
                 .set_save_error(Some(format!("Could not write {}: {error}", path.display())));
@@ -3195,6 +3234,7 @@ impl ClientState {
         let endpoint = self.config.endpoint.clone();
         let token = self.config.token_override().map(str::to_string);
         self.settings.set_draft(&endpoint, token.as_deref());
+        self.settings.set_editor(&self.config.editor);
         self.settings.set_terminal(&self.config.terminal);
         self.settings.set_save_error(None);
         self.start_runtime(cx);
@@ -4416,6 +4456,11 @@ impl ClientState {
         &self.config.terminal
     }
 
+    /// The saved editor/document typography used by both document surfaces.
+    pub fn editor_config(&self) -> &EditorConfig {
+        &self.config.editor
+    }
+
     /// The active top-level surface.
     pub fn active_route(&self) -> Route {
         self.active_route
@@ -5466,6 +5511,8 @@ impl ClientState {
             Route::Settings => match self.settings.focus() {
                 Some(SettingsFocus::Endpoint) => Some(TextTarget::SettingsEndpoint),
                 Some(SettingsFocus::Token) => Some(TextTarget::SettingsToken),
+                Some(SettingsFocus::EditorFontFamily) => Some(TextTarget::SettingsEditorFontFamily),
+                Some(SettingsFocus::EditorFontSize) => Some(TextTarget::SettingsEditorFontSize),
                 Some(SettingsFocus::TerminalFontFamily) => {
                     Some(TextTarget::SettingsTerminalFontFamily)
                 }
@@ -5532,6 +5579,12 @@ impl ClientState {
                 .and_then(|editor| editor.text_input()),
             TextTarget::SettingsEndpoint => self.settings.text_input(true),
             TextTarget::SettingsToken => self.settings.text_input(false),
+            TextTarget::SettingsEditorFontFamily => {
+                Some(self.settings.editor_text_input(EditorField::FontFamily))
+            }
+            TextTarget::SettingsEditorFontSize => {
+                Some(self.settings.editor_text_input(EditorField::FontSize))
+            }
             TextTarget::SettingsTerminalFontFamily => {
                 Some(self.settings.terminal_text_input(TerminalField::FontFamily))
             }
@@ -5581,6 +5634,12 @@ impl ClientState {
                 .and_then(|editor| editor.text_input_mut()),
             TextTarget::SettingsEndpoint => self.settings.text_input_mut(true),
             TextTarget::SettingsToken => self.settings.text_input_mut(false),
+            TextTarget::SettingsEditorFontFamily => {
+                Some(self.settings.editor_text_input_mut(EditorField::FontFamily))
+            }
+            TextTarget::SettingsEditorFontSize => {
+                Some(self.settings.editor_text_input_mut(EditorField::FontSize))
+            }
             TextTarget::SettingsTerminalFontFamily => Some(
                 self.settings
                     .terminal_text_input_mut(TerminalField::FontFamily),
@@ -5634,6 +5693,13 @@ impl ClientState {
             }
             TextTarget::SettingsToken => {
                 self.settings.set_focus(Some(SettingsFocus::Token));
+            }
+            TextTarget::SettingsEditorFontFamily => {
+                self.settings
+                    .set_focus(Some(SettingsFocus::EditorFontFamily));
+            }
+            TextTarget::SettingsEditorFontSize => {
+                self.settings.set_focus(Some(SettingsFocus::EditorFontSize));
             }
             TextTarget::SettingsTerminalFontFamily => {
                 self.settings
@@ -5716,6 +5782,9 @@ impl ClientState {
             }
             TextTarget::SettingsEndpoint | TextTarget::SettingsToken => {
                 self.settings.after_edit();
+            }
+            TextTarget::SettingsEditorFontFamily | TextTarget::SettingsEditorFontSize => {
+                self.settings.after_editor_edit()
             }
             TextTarget::SettingsTerminalFontFamily
             | TextTarget::SettingsTerminalFontSize
@@ -7306,6 +7375,7 @@ impl ClientState {
                 density: Density::default(),
                 thinking: Thinking::default(),
                 terminal: TerminalConfig::default(),
+                editor: EditorConfig::default(),
                 warnings: Vec::new(),
             },
             last_ping: None,
@@ -7367,6 +7437,12 @@ impl ClientState {
             drain: None,
             runtime: None,
         }
+    }
+
+    /// Install editor typography without writing `gpui.toml` in view tests.
+    pub(crate) fn set_editor_config_for_test(&mut self, editor: EditorConfig) {
+        self.config.editor = editor.clone();
+        self.settings.set_editor(&editor);
     }
 
     /// Install a loaded `repos.files` snapshot without a runtime.
@@ -9107,6 +9183,66 @@ mod tests {
             "the refreshed hunks carry the new worktree line number"
         );
     }
+    #[gpui::test]
+    fn editor_settings_save_to_gpui_toml_and_invalid_values_keep_the_live_config(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let dir = std::env::temp_dir().join(format!(
+            "favetto-gpui-editor-settings-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock after epoch")
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        let config_path = dir.join("gpui.toml");
+        let state = cx.update(|cx| cx.new(|_| ClientState::test_instance()));
+
+        cx.update(|cx| {
+            state.update(cx, |state, cx| {
+                state.config.config_path = config_path.clone();
+                let editor = crate::config::EditorConfig {
+                    font_family: "DejaVu Sans Mono".to_string(),
+                    font_size: 16.0,
+                };
+                state.config.editor = editor.clone();
+                state.settings.set_editor(&editor);
+                state
+                    .settings
+                    .editor_text_input_mut(crate::settings::EditorField::FontSize)
+                    .set_value("18".to_string());
+                state
+                    .settings
+                    .editor_text_input_mut(crate::settings::EditorField::FontFamily)
+                    .set_value("Liberation Mono".to_string());
+                state.save_editor_settings(cx);
+            });
+        });
+        let loaded = crate::config::load_from(&config_path, &dir.join("missing-token"));
+        assert_eq!(loaded.editor.font_family, "Liberation Mono");
+        assert_eq!(loaded.editor.font_size, 18.0);
+
+        cx.update(|cx| {
+            state.update(cx, |state, cx| {
+                state
+                    .settings
+                    .editor_text_input_mut(crate::settings::EditorField::FontSize)
+                    .set_value("999".to_string());
+                state.save_editor_settings(cx);
+                assert_eq!(state.editor_config().font_size, 18.0);
+                assert_eq!(state.editor_config().font_family, "Liberation Mono");
+                assert!(state
+                    .settings()
+                    .editor_error()
+                    .is_some_and(|error| error.contains("between 8 and 32")));
+            });
+        });
+        let loaded = crate::config::load_from(&config_path, &dir.join("missing-token"));
+        assert_eq!(loaded.editor.font_size, 18.0);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[gpui::test]
     fn terminal_settings_save_to_gpui_toml_and_invalid_values_keep_the_live_config(
         cx: &mut gpui::TestAppContext,

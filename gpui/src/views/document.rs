@@ -21,6 +21,7 @@ use gpui::{
 };
 
 use crate::components;
+use crate::config::{self, EditorConfig};
 use crate::document::{
     Document, DocumentLine, DocumentPoint, DocumentState, LineDecoration, Selection,
 };
@@ -28,12 +29,6 @@ use crate::selection::{TextSelection, SELECTION_SCOPE_STRIDE};
 use crate::state::ClientState;
 use crate::syntax::SyntaxClass;
 use crate::theme::Theme;
-
-/// The monospace font size used by the document rows.
-pub const DOCUMENT_FONT_SIZE: f32 = 13.0;
-
-/// The fixed row height. Text is never wrapped, so one row is always one line.
-pub const DOCUMENT_LINE_HEIGHT: f32 = 18.0;
 
 /// Left/right padding inside the gutter.
 const GUTTER_PADDING: f32 = 8.0;
@@ -47,9 +42,33 @@ const TEXT_PADDING: f32 = 8.0;
 /// Rows shaped beyond each edge of the viewport.
 const OVERSCAN_ROWS: usize = 3;
 
-/// The estimated monospace advance, used only to size the horizontal scroll
-/// range without shaping every row.
-const CHAR_WIDTH: f32 = DOCUMENT_FONT_SIZE * 0.6;
+/// The metrics derived from the saved editor/document typography.
+#[derive(Clone, Debug, PartialEq)]
+struct DocumentTypography {
+    configured_family: String,
+    font_size: f32,
+    line_height: f32,
+    char_width: f32,
+}
+
+impl DocumentTypography {
+    fn from_editor(editor: &EditorConfig) -> Self {
+        let family = editor.font_family.trim();
+        let configured_family = if family.is_empty() {
+            config::DEFAULT_EDITOR_FONT_FAMILY.to_string()
+        } else {
+            family.to_string()
+        };
+        let font_size = config::validate_editor_font_size(editor.font_size)
+            .unwrap_or(config::DEFAULT_EDITOR_FONT_SIZE);
+        Self {
+            configured_family,
+            font_size,
+            line_height: config::editor_line_height(font_size),
+            char_width: config::editor_char_width(font_size),
+        }
+    }
+}
 
 /// The status of the document surface.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -77,22 +96,82 @@ pub struct DocumentView {
     cache: Rc<RefCell<RowCache>>,
     selection_key: u64,
     max_line_chars: usize,
+    typography: DocumentTypography,
     error_copy_focus: FocusHandle,
 }
 
 impl DocumentView {
     /// An empty document surface.
     pub fn new(state: Entity<ClientState>, cx: &mut Context<Self>) -> Self {
-        Self {
-            state,
+        let typography = DocumentTypography::from_editor(state.read(cx).editor_config());
+        let view = Self {
+            state: state.clone(),
             document: Document::default(),
             status: DocumentStatus::Empty,
             view: DocumentState::default(),
             cache: Rc::new(RefCell::new(RowCache::default())),
             selection_key: selection_key_for(cx),
             max_line_chars: 0,
+            typography,
             error_copy_focus: cx.focus_handle().tab_index(20).tab_stop(true),
+        };
+        cx.observe(&state, |this, _state, cx| {
+            if this.sync_typography(cx) {
+                let (max_x, max_y) = this.scroll_bounds();
+                this.view.clamp(max_x, max_y);
+                cx.notify();
+            }
+        })
+        .detach();
+        view
+    }
+
+    /// Re-read the configured editor typography and invalidate the shaped-row
+    /// cache when it changed. Returns whether the metrics changed.
+    fn sync_typography(&mut self, cx: &mut Context<Self>) -> bool {
+        let editor = self.state.read(cx).editor_config().clone();
+        let typography = DocumentTypography::from_editor(&editor);
+        if self.typography == typography {
+            return false;
         }
+        self.typography = typography;
+        self.cache.borrow_mut().clear();
+        true
+    }
+
+    /// The configured editor/document font family.
+    pub fn font_family(&self) -> &str {
+        &self.typography.configured_family
+    }
+
+    /// The configured editor/document font size in pixels.
+    pub fn font_size(&self) -> f32 {
+        self.typography.font_size
+    }
+
+    /// The row height derived from the configured font size.
+    pub fn line_height(&self) -> f32 {
+        self.typography.line_height
+    }
+
+    /// The estimated character advance derived from the configured font size.
+    pub fn char_width(&self) -> f32 {
+        self.typography.char_width
+    }
+
+    /// The family the visible rows were last shaped with, if any.
+    pub fn shaping_font(&self) -> Option<(String, f32)> {
+        self.cache
+            .borrow()
+            .font
+            .as_ref()
+            .map(|font| (font.family.to_string(), font.font_size))
+    }
+
+    /// How many times the shaped-row cache has been cleared (tests).
+    #[cfg(test)]
+    pub fn cache_generation(&self) -> u64 {
+        self.cache.borrow().generation
     }
 
     /// A surface that is ready to paint `document`.
@@ -198,12 +277,14 @@ impl DocumentView {
 
     fn scroll_bounds(&self) -> (f32, f32) {
         let (viewport_width, viewport_height) = self.cache.borrow().viewport;
-        let content_width =
-            gutter_width(&self.document) + self.max_line_chars as f32 * CHAR_WIDTH + TEXT_PADDING;
+        let char_width = self.typography.char_width;
+        let content_width = gutter_width(&self.document, char_width)
+            + self.max_line_chars as f32 * char_width
+            + TEXT_PADDING;
         let max_x = (content_width - viewport_width).max(0.0);
         let max_y = self
             .document
-            .max_scroll_y(viewport_height, DOCUMENT_LINE_HEIGHT);
+            .max_scroll_y(viewport_height, self.typography.line_height);
         (max_x, max_y)
     }
 
@@ -212,12 +293,14 @@ impl DocumentView {
             return None;
         }
         let bounds = self.cache.borrow().bounds?;
+        let line_height = self.typography.line_height;
+        let char_width = self.typography.char_width;
         let relative_y = f32::from(position.y - bounds.top()) + self.view.scroll_y;
-        let row = (relative_y / DOCUMENT_LINE_HEIGHT).floor().max(0.0) as usize;
+        let row = (relative_y / line_height).floor().max(0.0) as usize;
         let row = row.min(self.document.lines.len() - 1);
 
-        let text_left =
-            f32::from(bounds.left()) + gutter_width(&self.document) - self.view.scroll_x;
+        let text_left = f32::from(bounds.left()) + gutter_width(&self.document, char_width)
+            - self.view.scroll_x;
         let local_x = (f32::from(position.x) - text_left).max(0.0);
         let column = {
             let cache = self.cache.borrow();
@@ -226,13 +309,11 @@ impl DocumentView {
                 .get(&row)
                 .and_then(|row| row.text.as_ref())
                 .map(|text| {
-                    match text
-                        .index_for_position(point(px(local_x), px(0.0)), px(DOCUMENT_LINE_HEIGHT))
-                    {
+                    match text.index_for_position(point(px(local_x), px(0.0)), px(line_height)) {
                         Ok(index) | Err(index) => index,
                     }
                 })
-                .unwrap_or_else(|| (local_x / CHAR_WIDTH).round() as usize)
+                .unwrap_or_else(|| (local_x / char_width).round() as usize)
         };
         let line = &self.document.lines[row];
         Some(DocumentPoint::new(row, line.clamp_column(column)))
@@ -377,6 +458,10 @@ impl DocumentView {
 
 impl Render for DocumentView {
     fn render(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.sync_typography(cx) {
+            let (max_x, max_y) = self.scroll_bounds();
+            self.view.clamp(max_x, max_y);
+        }
         let theme = *self.state.read(cx).theme(window.appearance());
         let root = div()
             .size_full()
@@ -419,7 +504,7 @@ impl Render for DocumentView {
                     .min_h(px(0.0))
                     .relative()
                     .on_scroll_wheel(cx.listener(|this, event: &ScrollWheelEvent, _window, cx| {
-                        let delta = event.delta.pixel_delta(px(DOCUMENT_LINE_HEIGHT));
+                        let delta = event.delta.pixel_delta(px(this.typography.line_height));
                         let (dx, dy) = if event.modifiers.shift {
                             (delta.y, Pixels::ZERO)
                         } else {
@@ -465,9 +550,9 @@ impl Render for DocumentView {
 }
 
 /// The gutter width for the document's widest line number.
-fn gutter_width(document: &Document) -> f32 {
+fn gutter_width(document: &Document, char_width: f32) -> f32 {
     let digits = document.max_line_number().max(1).to_string().len();
-    GUTTER_PADDING * 2.0 + DECORATION_SLOT_WIDTH + digits as f32 * CHAR_WIDTH + TEXT_PADDING
+    GUTTER_PADDING * 2.0 + DECORATION_SLOT_WIDTH + digits as f32 * char_width + TEXT_PADDING
 }
 
 /// One shaped row ready to paint.
@@ -484,6 +569,7 @@ struct FrameRow {
 struct DocumentFrame {
     rows: Vec<FrameRow>,
     text_area: Bounds<Pixels>,
+    line_height: Pixels,
 }
 
 /// A shaped row cached by its [`crate::document::DocumentLine::revision`].
@@ -495,18 +581,30 @@ struct CachedRow {
     text: Option<WrappedLine>,
 }
 
+/// The resolved font metrics a cached row was shaped with.
+#[derive(Clone, Debug, PartialEq)]
+struct ShapingFont {
+    family: SharedString,
+    font_size: f32,
+    line_height: f32,
+}
+
 /// Shaped rows plus the last painted geometry.
 #[derive(Default)]
 struct RowCache {
     theme: Option<Theme>,
+    font: Option<ShapingFont>,
+    resolved_font: Option<(String, String)>,
     rows: HashMap<usize, CachedRow>,
     bounds: Option<Bounds<Pixels>>,
     viewport: (f32, f32),
+    generation: u64,
 }
 
 impl RowCache {
     fn clear(&mut self) {
         self.rows.clear();
+        self.generation = self.generation.wrapping_add(1);
     }
 }
 
@@ -521,9 +619,9 @@ fn prepaint_document(
     let view = view.read(cx);
     let document = &view.document;
     let scroll = view.view;
-    let line_height = px(DOCUMENT_LINE_HEIGHT);
-    let font_size = px(DOCUMENT_FONT_SIZE);
-    let gutter = gutter_width(document);
+    let typography = view.typography.clone();
+    let line_height = px(typography.line_height);
+    let gutter = gutter_width(document, typography.char_width);
     let text_left = bounds.left() + px(gutter);
     let text_width = (bounds.size.width - px(gutter)).max(Pixels::ZERO);
     let text_area = Bounds::new(
@@ -532,16 +630,34 @@ fn prepaint_document(
     );
     let visible = document.visible_range(
         scroll.scroll_y,
-        DOCUMENT_LINE_HEIGHT,
+        typography.line_height,
         f32::from(bounds.size.height),
         OVERSCAN_ROWS,
     );
 
+    let cached_font = cache.borrow().resolved_font.clone();
+    let resolved_family = match cached_font {
+        Some((requested, resolved)) if requested == typography.configured_family => resolved,
+        _ => {
+            let available = window.text_system().all_font_names();
+            let resolved =
+                config::resolve_terminal_font_family(&typography.configured_family, &available);
+            cache.borrow_mut().resolved_font =
+                Some((typography.configured_family.clone(), resolved.clone()));
+            resolved
+        }
+    };
+    let shaping_font = ShapingFont {
+        family: resolved_family.into(),
+        font_size: typography.font_size,
+        line_height: typography.line_height,
+    };
     {
         let mut cache = cache.borrow_mut();
-        if cache.theme != Some(theme) {
-            cache.rows.clear();
+        if cache.theme != Some(theme) || cache.font.as_ref() != Some(&shaping_font) {
+            cache.clear();
             cache.theme = Some(theme);
+            cache.font = Some(shaping_font.clone());
         }
         cache.bounds = Some(bounds);
         cache.viewport = (f32::from(bounds.size.width), f32::from(bounds.size.height));
@@ -552,9 +668,9 @@ fn prepaint_document(
         let line = &document.lines[index];
         let shaped = {
             let mut cache = cache.borrow_mut();
-            ensure_row(&mut cache, index, line, font_size, window, &theme)
+            ensure_row(&mut cache, index, line, &shaping_font, window, &theme)
         };
-        let y = bounds.top() + px(index as f32 * DOCUMENT_LINE_HEIGHT - scroll.scroll_y);
+        let y = bounds.top() + px(index as f32 * typography.line_height - scroll.scroll_y);
         let glyph = shaped
             .glyph
             .as_ref()
@@ -590,14 +706,18 @@ fn prepaint_document(
         });
     }
 
-    DocumentFrame { rows, text_area }
+    DocumentFrame {
+        rows,
+        text_area,
+        line_height,
+    }
 }
 
 fn ensure_row(
     cache: &mut RowCache,
     index: usize,
     line: &crate::document::DocumentLine,
-    font_size: Pixels,
+    font: &ShapingFont,
     window: &mut gpui::Window,
     theme: &Theme,
 ) -> CachedRow {
@@ -607,8 +727,10 @@ fn ensure_row(
             return row.clone();
         }
     }
+    let font_size = px(font.font_size);
     let glyph = shape_row(
         window,
+        &font.family,
         line.decoration.glyph(),
         font_size,
         Hsla::from(decoration_color(theme, &line.decoration)),
@@ -616,12 +738,13 @@ fn ensure_row(
     let number = line.number.and_then(|number| {
         shape_row(
             window,
+            &font.family,
             &number.to_string(),
             font_size,
             Hsla::from(theme.colors.muted),
         )
     });
-    let text = shape_document_row(window, line, font_size, theme);
+    let text = shape_document_row(window, &font.family, line, font_size, theme);
     let row = CachedRow {
         revision,
         glyph,
@@ -634,6 +757,7 @@ fn ensure_row(
 
 fn shape_document_row(
     window: &mut gpui::Window,
+    font_family: &SharedString,
     line: &DocumentLine,
     font_size: Pixels,
     theme: &Theme,
@@ -642,10 +766,16 @@ fn shape_document_row(
         return None;
     }
     if line.spans.is_empty() {
-        return shape_row(window, &line.text, font_size, Hsla::from(theme.colors.text));
+        return shape_row(
+            window,
+            font_family,
+            &line.text,
+            font_size,
+            Hsla::from(theme.colors.text),
+        );
     }
     let base = TextStyle {
-        font_family: "monospace".into(),
+        font_family: font_family.clone(),
         font_size: font_size.into(),
         color: Hsla::from(theme.colors.text),
         ..TextStyle::default()
@@ -698,6 +828,7 @@ pub fn syntax_color(theme: &Theme, class: SyntaxClass) -> gpui::Rgba {
 
 fn shape_row(
     window: &mut gpui::Window,
+    font_family: &SharedString,
     text: &str,
     font_size: Pixels,
     color: Hsla,
@@ -707,7 +838,7 @@ fn shape_row(
     }
     let text: SharedString = text.to_string().into();
     let style = TextStyle {
-        font_family: "monospace".into(),
+        font_family: font_family.clone(),
         font_size: font_size.into(),
         color,
         ..TextStyle::default()
@@ -822,7 +953,7 @@ fn paint_document(
     window: &mut gpui::Window,
     cx: &mut App,
 ) {
-    let line_height = px(DOCUMENT_LINE_HEIGHT);
+    let line_height = frame.line_height;
     window.with_content_mask(Some(ContentMask { bounds }), |window| {
         for row in &frame.rows {
             if let Some(background) = row.background {
@@ -1167,6 +1298,67 @@ mod tests {
         let clipboard =
             cx.update(|_window, cx| cx.read_from_clipboard().and_then(|item| item.text()));
         assert_eq!(clipboard, selected);
+    }
+
+    #[gpui::test]
+    fn configured_font_metrics_apply_live_and_invalidate_the_row_cache(cx: &mut TestAppContext) {
+        let state = client_state(cx);
+        let document = Document::from_text("alpha beta\ngamma delta\nepsilon");
+        let (view, mut cx) = open_view(cx, state.clone(), Some(document), (520.0, 260.0));
+
+        let (family, size, line_height, char_width, generation, shaped) =
+            cx.update(|_window, cx| {
+                let view = view.read(cx);
+                (
+                    view.font_family().to_string(),
+                    view.font_size(),
+                    view.line_height(),
+                    view.char_width(),
+                    view.cache_generation(),
+                    view.shaped_rows(),
+                )
+            });
+        assert_eq!(family, config::DEFAULT_EDITOR_FONT_FAMILY);
+        assert_eq!(size, config::DEFAULT_EDITOR_FONT_SIZE);
+        assert_eq!(line_height, 18.0);
+        assert_eq!(char_width, 7.8);
+        assert!(shaped > 0, "visible rows are shaped before the change");
+
+        let available = cx.update(|window, _cx| window.text_system().all_font_names());
+        let expected_family = config::resolve_terminal_font_family("Liberation Mono", &available);
+        cx.update(|_window, cx| {
+            state.update(cx, |state, cx| {
+                state.set_editor_config_for_test(EditorConfig {
+                    font_family: "Liberation Mono".to_string(),
+                    font_size: 20.0,
+                });
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+
+        cx.update(|_window, cx| {
+            let view = view.read(cx);
+            assert_eq!(view.font_family(), "Liberation Mono");
+            assert_eq!(view.font_size(), 20.0);
+            assert_eq!(view.line_height(), 28.0);
+            assert_eq!(view.char_width(), 12.0);
+            assert!(
+                view.cache_generation() > generation,
+                "font change clears rows"
+            );
+            assert!(
+                view.shaped_rows() > 0,
+                "the open view reshapes at the new size"
+            );
+            assert_eq!(view.shaping_font(), Some((expected_family, 20.0)));
+            let gutter_large = gutter_width(view.document(), view.char_width());
+            let gutter_small = gutter_width(view.document(), config::editor_char_width(13.0));
+            assert!(
+                gutter_large > gutter_small,
+                "gutter follows the character advance"
+            );
+        });
     }
 
     #[gpui::test]

@@ -6,7 +6,7 @@
 //! `gpui.toml` can never disagree. This module is GPUI-free and unit-tested
 //! without a window.
 
-use crate::config::{self, EndpointError, TerminalConfig, DEFAULT_ENDPOINT};
+use crate::config::{self, EditorConfig, EndpointError, TerminalConfig, DEFAULT_ENDPOINT};
 use crate::text_input::TextInput;
 
 /// The documentation link shown in the About section.
@@ -88,6 +88,12 @@ pub enum SettingsFocus {
     Density,
     /// The default reasoning-row presentation.
     Thinking,
+    /// The editor/document font family field.
+    EditorFontFamily,
+    /// The editor/document font size field.
+    EditorFontSize,
+    /// Save the editor/document preferences.
+    EditorSave,
     /// The terminal font family field.
     TerminalFontFamily,
     /// The terminal font size field.
@@ -127,7 +133,7 @@ impl SettingsFocus {
     /// [`SettingsState::focus_order`]. The daemon form's generated controls and
     /// raw editor are inserted dynamically because their count changes with
     /// the loaded config.
-    pub const ORDER: [Self; 18] = [
+    pub const ORDER: [Self; 21] = [
         Self::Endpoint,
         Self::Token,
         Self::Test,
@@ -140,6 +146,9 @@ impl SettingsFocus {
         Self::Theme,
         Self::Density,
         Self::Thinking,
+        Self::EditorFontFamily,
+        Self::EditorFontSize,
+        Self::EditorSave,
         Self::TerminalFontFamily,
         Self::TerminalFontSize,
         Self::TerminalShell,
@@ -164,6 +173,9 @@ impl SettingsFocus {
             Self::Theme
             | Self::Density
             | Self::Thinking
+            | Self::EditorFontFamily
+            | Self::EditorFontSize
+            | Self::EditorSave
             | Self::TerminalFontFamily
             | Self::TerminalFontSize
             | Self::TerminalShell
@@ -191,6 +203,8 @@ impl SettingsFocus {
             self,
             Self::Endpoint
                 | Self::Token
+                | Self::EditorFontFamily
+                | Self::EditorFontSize
                 | Self::TerminalFontFamily
                 | Self::TerminalFontSize
                 | Self::TerminalShell
@@ -210,6 +224,8 @@ pub enum SettingsActivate {
     Density,
     /// Toggle the default reasoning-row presentation.
     Thinking,
+    /// Save the editor/document preferences.
+    EditorSave,
     /// Save the terminal preferences.
     TerminalSave,
     /// Run the connection test.
@@ -236,6 +252,13 @@ pub enum SettingsActivate {
     Docs,
     /// Move to the next focus target (a text field cannot be "activated").
     Next,
+}
+
+/// One editable field in the editor/document settings rows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EditorField {
+    FontFamily,
+    FontSize,
 }
 
 /// One editable field in the Terminal settings rows.
@@ -280,6 +303,8 @@ pub enum ConnectionTest {
 pub struct SettingsState {
     draft_endpoint: TextInput,
     draft_token: TextInput,
+    draft_editor_font_family: TextInput,
+    draft_editor_font_size: TextInput,
     draft_terminal_font_family: TextInput,
     draft_terminal_font_size: TextInput,
     draft_terminal_shell: TextInput,
@@ -287,6 +312,7 @@ pub struct SettingsState {
     focus: Option<SettingsFocus>,
     test: ConnectionTest,
     save_error: Option<String>,
+    editor_error: Option<String>,
     terminal_error: Option<String>,
     /// The active sub-section. The Settings view is persistent, so this value
     /// lasts for the session and drafts survive every switch.
@@ -310,10 +336,15 @@ impl SettingsState {
     /// `gpui.toml` is prefilled; a shared token-file value is never copied into
     /// the form (the source is shown under the field instead).
     pub fn new(endpoint: &str, token_override: Option<&str>) -> Self {
+        let editor = EditorConfig::default();
         let terminal = TerminalConfig::default();
         Self {
             draft_endpoint: TextInput::new(endpoint.to_string()),
             draft_token: TextInput::new(token_override.unwrap_or_default().to_string()),
+            draft_editor_font_family: TextInput::new(editor.font_family),
+            draft_editor_font_size: TextInput::new(config::format_editor_font_size(
+                editor.font_size,
+            )),
             draft_terminal_font_family: TextInput::new(terminal.font_family),
             draft_terminal_font_size: TextInput::new(config::format_terminal_font_size(
                 terminal.font_size,
@@ -323,6 +354,7 @@ impl SettingsState {
             focus: None,
             test: ConnectionTest::Idle,
             save_error: None,
+            editor_error: None,
             terminal_error: None,
             section: SettingsSection::Connection,
             daemon_controls: 0,
@@ -413,6 +445,57 @@ impl SettingsState {
         } else {
             &mut self.draft_token
         })
+    }
+
+    /// Seed the editor/document drafts from the saved preferences.
+    pub fn set_editor(&mut self, editor: &EditorConfig) {
+        self.draft_editor_font_family = TextInput::new(editor.font_family.clone());
+        self.draft_editor_font_size =
+            TextInput::new(config::format_editor_font_size(editor.font_size));
+        self.editor_error = None;
+    }
+
+    /// One editor/document settings text buffer.
+    pub fn editor_text_input(&self, field: EditorField) -> &TextInput {
+        match field {
+            EditorField::FontFamily => &self.draft_editor_font_family,
+            EditorField::FontSize => &self.draft_editor_font_size,
+        }
+    }
+
+    /// Mutable editor/document settings text buffer.
+    pub fn editor_text_input_mut(&mut self, field: EditorField) -> &mut TextInput {
+        match field {
+            EditorField::FontFamily => &mut self.draft_editor_font_family,
+            EditorField::FontSize => &mut self.draft_editor_font_size,
+        }
+    }
+
+    /// Validate the editor/document drafts, returning the normalized config.
+    pub fn validated_editor(&self) -> Result<EditorConfig, String> {
+        let font_family = self.draft_editor_font_family.value().trim();
+        if font_family.is_empty() {
+            return Err("Enter an editor font family, for example monospace.".to_string());
+        }
+        let font_size = config::parse_editor_font_size(self.draft_editor_font_size.value())
+            .map_err(|error| error.to_string())?;
+        Ok(EditorConfig {
+            font_family: font_family.to_string(),
+            font_size,
+        })
+    }
+
+    /// Clear the editor validation error after an in-place edit.
+    pub fn after_editor_edit(&mut self) {
+        self.editor_error = None;
+    }
+
+    pub fn editor_error(&self) -> Option<&str> {
+        self.editor_error.as_deref()
+    }
+
+    pub fn set_editor_error(&mut self, message: Option<String>) {
+        self.editor_error = message;
     }
 
     /// Seed the terminal drafts from the saved preferences.
@@ -554,6 +637,14 @@ impl SettingsState {
                 self.draft_token.push_char(character);
                 self.after_edit();
             }
+            Some(SettingsFocus::EditorFontFamily) => {
+                self.draft_editor_font_family.push_char(character);
+                self.after_editor_edit();
+            }
+            Some(SettingsFocus::EditorFontSize) => {
+                self.draft_editor_font_size.push_char(character);
+                self.after_editor_edit();
+            }
             Some(SettingsFocus::TerminalFontFamily) => {
                 self.draft_terminal_font_family.push_char(character);
                 self.after_terminal_edit();
@@ -585,6 +676,14 @@ impl SettingsState {
             Some(SettingsFocus::Token) => {
                 self.draft_token.backspace();
                 self.after_edit();
+            }
+            Some(SettingsFocus::EditorFontFamily) => {
+                self.draft_editor_font_family.backspace();
+                self.after_editor_edit();
+            }
+            Some(SettingsFocus::EditorFontSize) => {
+                self.draft_editor_font_size.backspace();
+                self.after_editor_edit();
             }
             Some(SettingsFocus::TerminalFontFamily) => {
                 self.draft_terminal_font_family.backspace();
@@ -630,6 +729,7 @@ impl SettingsState {
             Some(SettingsFocus::Theme) => SettingsActivate::Theme,
             Some(SettingsFocus::Density) => SettingsActivate::Density,
             Some(SettingsFocus::Thinking) => SettingsActivate::Thinking,
+            Some(SettingsFocus::EditorSave) => SettingsActivate::EditorSave,
             Some(SettingsFocus::TerminalSave) => SettingsActivate::TerminalSave,
             Some(SettingsFocus::Test) => SettingsActivate::Test,
             Some(SettingsFocus::Save) => SettingsActivate::Save,
@@ -644,6 +744,8 @@ impl SettingsState {
             Some(
                 SettingsFocus::Endpoint
                 | SettingsFocus::Token
+                | SettingsFocus::EditorFontFamily
+                | SettingsFocus::EditorFontSize
                 | SettingsFocus::TerminalFontFamily
                 | SettingsFocus::TerminalFontSize
                 | SettingsFocus::TerminalShell
@@ -921,6 +1023,49 @@ mod tests {
     }
 
     #[test]
+    fn editor_drafts_are_seeded_validated_and_editable() {
+        let mut settings = SettingsState::default();
+        assert_eq!(settings.validated_editor(), Ok(EditorConfig::default()));
+
+        let custom = EditorConfig {
+            font_family: "DejaVu Sans Mono".to_string(),
+            font_size: 16.0,
+        };
+        settings.set_editor(&custom);
+        assert_eq!(settings.validated_editor(), Ok(custom));
+
+        settings.set_focus(Some(SettingsFocus::EditorFontSize));
+        settings
+            .editor_text_input_mut(EditorField::FontSize)
+            .set_value("not-a-size".to_string());
+        assert!(settings
+            .validated_editor()
+            .unwrap_err()
+            .contains("font size"));
+        settings.set_editor_error(Some("old".to_string()));
+        settings.set_focus(Some(SettingsFocus::EditorFontFamily));
+        settings.push_char('x');
+        assert!(settings.editor_error().is_none());
+
+        settings.set_editor(&EditorConfig::default());
+        settings
+            .editor_text_input_mut(EditorField::FontFamily)
+            .set_value("   ".to_string());
+        assert!(settings
+            .validated_editor()
+            .unwrap_err()
+            .contains("font family"));
+        settings.set_editor(&EditorConfig::default());
+        settings
+            .editor_text_input_mut(EditorField::FontSize)
+            .set_value("99".to_string());
+        assert!(settings
+            .validated_editor()
+            .unwrap_err()
+            .contains("between 8 and 32"));
+    }
+
+    #[test]
     fn terminal_drafts_are_seeded_validated_and_editable() {
         let mut settings = SettingsState::default();
         assert_eq!(settings.validated_terminal(), Ok(TerminalConfig::default()));
@@ -991,6 +1136,13 @@ mod tests {
         let mut settings = SettingsState::default();
         settings.set_section(SettingsSection::Appearance);
         settings.set_focus(Some(SettingsFocus::Thinking));
+        settings.cycle_focus(1);
+        assert_eq!(settings.focus(), Some(SettingsFocus::EditorFontFamily));
+        settings.cycle_focus(1);
+        assert_eq!(settings.focus(), Some(SettingsFocus::EditorFontSize));
+        settings.cycle_focus(1);
+        assert_eq!(settings.focus(), Some(SettingsFocus::EditorSave));
+        assert_eq!(settings.activate(), SettingsActivate::EditorSave);
         settings.cycle_focus(1);
         assert_eq!(settings.focus(), Some(SettingsFocus::TerminalFontFamily));
         settings.cycle_focus(1);
