@@ -5019,6 +5019,9 @@ impl ClientState {
             self.active_repo.as_deref(),
             Timestamp::now(),
         ));
+        // Both caches share the revision/query/filter key below, so rebuilding
+        // the list must also drop the de-duplicated history derived from it.
+        derived.inbox_history = None;
         derived.task_revision = self.snapshot_revision;
         derived.task_query = self.tasks_query.value().to_string();
         derived.task_filter = self.tasks_filter;
@@ -8351,6 +8354,112 @@ mod tests {
             state.inbox_visible_keys(),
             vec![InboxKey::Task(uuid::Uuid::from_u128(4))]
         );
+    }
+
+    #[test]
+    fn inbox_history_refreshes_after_the_initial_empty_snapshot_loads() {
+        let mut state = test_state();
+        // First render while the snapshot is still loading caches the empty
+        // derivations at revision 0.
+        assert!(state.inbox_rows().needs.is_empty());
+        assert!(state.task_list().rows.is_empty());
+        assert!(state.inbox_history().is_empty());
+
+        // The snapshot arrives with succeeded runs plus every other status.
+        let mut failed = merged_task(2, "repo:demo/failed", TaskStatus::Failed, -15);
+        failed.finished_at = Some(Timestamp::now() + time::Duration::minutes(-10));
+        state.tasks = vec![
+            merged_task(1, "repo:demo/awaiting", TaskStatus::AwaitingInput, -20),
+            failed,
+            merged_task(3, "repo:demo/succeeded", TaskStatus::Succeeded, -8),
+            merged_task(4, "repo:demo/running", TaskStatus::Running, -5),
+            merged_task(5, "repo:demo/pending", TaskStatus::Pending, -3),
+            merged_task(6, "repo:demo/cancelled", TaskStatus::Cancelled, -1),
+        ];
+        state.touch_snapshot();
+
+        // Mirror the Inbox render order: inbox_rows, task_list, inbox_history.
+        let rows = state.inbox_rows();
+        let list = state.task_list();
+        let history = state.inbox_history();
+        let history_ids: Vec<_> = history.iter().map(|row| row.id).collect();
+        assert_eq!(
+            history_ids,
+            vec![
+                uuid::Uuid::from_u128(6),
+                uuid::Uuid::from_u128(5),
+                uuid::Uuid::from_u128(4),
+                uuid::Uuid::from_u128(3),
+            ],
+            "succeeded and other non-needs runs must appear in history"
+        );
+        let pinned: HashSet<_> = rows
+            .needs
+            .iter()
+            .filter_map(|row| row.key.task_id())
+            .collect();
+        let expected: Vec<_> = list
+            .rows
+            .iter()
+            .map(|row| row.id)
+            .filter(|id| !pinned.contains(id))
+            .collect();
+        assert_eq!(history_ids, expected);
+        assert_eq!(history.len() + pinned.len(), list.rows.len());
+    }
+
+    #[test]
+    fn inbox_history_tracks_filter_and_query_changes_after_a_cached_read() {
+        let mut state = merged_state();
+        let ids = |state: &ClientState| -> Vec<uuid::Uuid> {
+            state.inbox_history().iter().map(|row| row.id).collect()
+        };
+        assert_eq!(
+            ids(&state),
+            vec![uuid::Uuid::from_u128(4), uuid::Uuid::from_u128(3)]
+        );
+
+        state.set_tasks_filter(TaskFilter::Awaiting);
+        assert_eq!(ids(&state), vec![uuid::Uuid::from_u128(1)]);
+        state.set_tasks_filter(TaskFilter::Failed);
+        assert_eq!(ids(&state), vec![uuid::Uuid::from_u128(2)]);
+
+        state.set_tasks_filter(TaskFilter::All);
+        state
+            .tasks_query_input_mut()
+            .set_value("newest".to_string());
+        assert_eq!(ids(&state), vec![uuid::Uuid::from_u128(4)]);
+        assert_eq!(state.inbox_history().len(), state.task_list().rows.len());
+    }
+
+    #[test]
+    fn merged_history_count_agrees_with_the_active_filter_after_dedupe() {
+        let mut state = merged_state();
+        let list = state.task_list();
+        let rows = state.inbox_rows();
+        let history = state.inbox_history();
+        let pinned: HashSet<_> = rows
+            .needs
+            .iter()
+            .filter_map(|row| row.key.task_id())
+            .collect();
+        assert_eq!(
+            history.len(),
+            list.counts[TaskFilter::All.index()] - pinned.len()
+        );
+        assert_eq!(history.len(), list.rows.len() - pinned.len());
+        assert!(history
+            .iter()
+            .any(|row| row.status == TaskStatus::Succeeded));
+
+        // A status filter flattens the list, so history matches the segment
+        // count and includes rows that are also in Needs you.
+        state.set_tasks_filter(TaskFilter::Awaiting);
+        let list = state.task_list();
+        let history = state.inbox_history();
+        assert_eq!(history.len(), list.counts[TaskFilter::Awaiting.index()]);
+        assert_eq!(history.len(), list.rows.len());
+        assert_eq!(history.len(), 1);
     }
 
     #[test]
