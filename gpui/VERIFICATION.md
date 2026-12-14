@@ -212,16 +212,23 @@ below remain useful for visual and live-daemon confirmation.
    command; the panel must open on the far left and survive route changes.
    Verify the tree lists gitignore-respecting files, directories sort first,
    `file2` precedes `file10`, and the root starts expanded while deeper
-   directories start collapsed. Exercise `↑`/`↓`, Home/End, PgUp/PgDn, `→`/`←`,
-   `⌘→`/`⌘←`, Enter/Space and `c`; activating a file must copy its
-   repo-relative path and show the standard toast. Type a filter (`/`) that
-   matches a nested path, confirm predecessors auto-expand and the match count
-   updates, then clear it and confirm the prior expansion returns. Switch the
-   top-bar repository and confirm the tree refreshes with no stale expansion;
-   choose `repo: global`, open a registered repo with a missing checkout, and
-   confirm the no-repo and unavailable states name the repo and offer the right
-   action. Resize the divider and shrink the window below the breakpoint and
-   beside an open Inbox detail, a Catalog preview and the Agent Sessions panel;
-   the Files panel must become a drawer rather than squeeze those surfaces. A
-   daemon error must expose **Retry** and **Copy error**
-   (`src/files.rs`, `src/views/files.rs`, `src/state.rs`, `src/app.rs`).
+   directories start collapsed. Confirm rows show distinct 16 px themed icons
+   for representative paths (`src/main.rs` Rust, `Cargo.toml` TOML,
+   `Dockerfile` Docker, `README.md` Markdown, `assets/logo.png` image,
+   `archive.tar.gz` archive, `unknown.xyz` generic), with distinct collapsed and
+   expanded folder icons and named directory icons; confirm they render in both
+   light and dark themes without changing the 32 px row height, indentation,
+   truncation, selection, filter or keyboard behaviour. Exercise `↑`/`↓`,
+   Home/End, PgUp/PgDn, `→`/`←`, `⌘→`/`⌘←`, Enter/Space and `c`; activating a
+   file must copy its repo-relative path and show the standard toast. Type a
+   filter (`/`) that matches a nested path, confirm predecessors auto-expand and
+   the match count updates, then clear it and confirm the prior expansion
+   returns. Switch the top-bar repository and confirm the tree refreshes with no
+   stale expansion; choose `repo: global`, open a registered repo with a missing
+   checkout, and confirm the no-repo and unavailable states name the repo and
+   offer the right action. Resize the divider and shrink the window below the
+   breakpoint and beside an open Inbox detail, a Catalog preview and the Agent
+   Sessions panel; the Files panel must become a drawer rather than squeeze
+   those surfaces. A daemon error must expose **Retry** and **Copy error**
+   (`src/files.rs`, `src/file_icons.rs`, `src/assets.rs`,
+   `src/views/files.rs`, `src/state.rs`, `src/app.rs`).

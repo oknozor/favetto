@@ -26,6 +26,8 @@ use std::collections::{BTreeMap, HashSet};
 
 use favetto_wire::rpc::ReposFilesResult;
 
+use crate::file_icons::{resolve_path, FileIcon};
+
 /// The fixed row height the panel's virtualized list uses.
 pub const FILES_ROW_HEIGHT: f32 = 32.0;
 
@@ -148,6 +150,10 @@ pub struct FileRow {
     pub is_dir: bool,
     /// For a directory, whether its children are painted below it.
     pub expanded: bool,
+    /// The resolved file-type icon key.
+    pub icon: FileIcon,
+    /// The inferred MIME type (`inode/directory` for directories).
+    pub mime: &'static str,
 }
 
 /// The Files tree and its per-panel session state.
@@ -584,12 +590,15 @@ impl RepoFiles {
             } else {
                 expanded = node.is_dir && self.expanded.contains(&node.path);
             }
+            let resolved = resolve_path(&node.path, node.is_dir, expanded);
             rows.push(FileRow {
                 path: node.path.clone(),
                 name: node.name.clone(),
                 depth,
                 is_dir: node.is_dir,
                 expanded,
+                icon: resolved.icon,
+                mime: resolved.mime,
             });
             if node.is_dir && expanded {
                 self.flatten(
@@ -1000,6 +1009,42 @@ mod tests {
         assert_eq!(model.repo(), None);
         assert!(model.available());
         assert_eq!(model.total_files(), 0);
+    }
+
+    #[test]
+    fn rows_carry_resolved_icons_and_mime_types() {
+        let mut model = files(&[
+            "src/main.rs",
+            "Cargo.toml",
+            "Dockerfile",
+            "README.md",
+            "assets/logo.png",
+            "archive.tar.gz",
+            "unknown.xyz",
+        ]);
+        fn row<'a>(model: &'a RepoFiles, path: &str) -> &'a FileRow {
+            model
+                .rows()
+                .iter()
+                .find(|row| row.path == path)
+                .unwrap_or_else(|| panic!("missing row {path}"))
+        }
+
+        assert_eq!(row(&model, "assets").icon, FileIcon::FolderCollapsed);
+        assert_eq!(row(&model, "src").icon, FileIcon::FolderSource);
+        model.expand_all();
+        assert_eq!(row(&model, "assets").icon, FileIcon::FolderExpanded);
+
+        assert_eq!(row(&model, "src/main.rs").icon, FileIcon::Rust);
+        assert_eq!(row(&model, "src/main.rs").mime, "text/x-rust");
+        assert_eq!(row(&model, "Cargo.toml").icon, FileIcon::Toml);
+        assert_eq!(row(&model, "Dockerfile").icon, FileIcon::Docker);
+        assert_eq!(row(&model, "README.md").icon, FileIcon::Markdown);
+        assert_eq!(row(&model, "assets/logo.png").icon, FileIcon::Image);
+        assert_eq!(row(&model, "assets/logo.png").mime, "image/png");
+        assert_eq!(row(&model, "archive.tar.gz").icon, FileIcon::Archive);
+        assert_eq!(row(&model, "unknown.xyz").icon, FileIcon::GenericFile);
+        assert_eq!(row(&model, "unknown.xyz").mime, "application/octet-stream");
     }
 
     #[test]

@@ -8,6 +8,7 @@ mod actions;
 mod agent;
 mod agent_auth;
 mod app;
+mod assets;
 mod catalog;
 mod components;
 mod config;
@@ -21,6 +22,7 @@ mod diff;
 #[allow(dead_code)]
 mod document;
 mod elicitation;
+mod file_icons;
 mod file_ref;
 mod files;
 mod inbox;
@@ -63,25 +65,27 @@ use gpui::{px, size, App, AppContext as _, Application, Bounds, WindowBounds, Wi
 use app::RootView;
 
 fn main() {
-    Application::new().run(|cx: &mut App| {
-        cx.bind_keys(actions::bindings());
+    Application::new()
+        .with_assets(assets::Assets)
+        .run(|cx: &mut App| {
+            cx.bind_keys(actions::bindings());
 
-        cx.open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-                    None,
-                    size(px(1280.), px(800.)),
-                    cx,
-                ))),
-                window_min_size: Some(size(px(900.), px(600.))),
-                ..Default::default()
-            },
-            |window, cx| {
-                window.set_window_title("favetto");
-                cx.new(|cx| RootView::new(window, cx))
-            },
-        )
-        .expect("opening the main window must succeed");
-        cx.activate(true);
-    });
+            cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+                        None,
+                        size(px(1280.), px(800.)),
+                        cx,
+                    ))),
+                    window_min_size: Some(size(px(900.), px(600.))),
+                    ..Default::default()
+                },
+                |window, cx| {
+                    window.set_window_title("favetto");
+                    cx.new(|cx| RootView::new(window, cx))
+                },
+            )
+            .expect("opening the main window must succeed");
+            cx.activate(true);
+        });
 }
