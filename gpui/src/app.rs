@@ -19,11 +19,13 @@ use crate::actions::{
     self, AgentClose, AgentInterrupt, AgentNewSession, AgentSessionSearch, AgentSessions,
     CatalogChoiceNext, CatalogChoicePrev, CatalogFieldNext, CatalogFieldPrev, CatalogLaunchSubmit,
     CatalogNewOneshot, CatalogSearch, CatalogToggleFolder, CloseOverlay, DetailPromptComplete,
-    DetailPromptNext, DetailPromptPrev, DetailPromptSend, ElicitationCancel, ElicitationConfirm,
-    ElicitationDecline, ElicitationEdit, ElicitationLeft, ElicitationNext, ElicitationPrev,
-    ElicitationRight, ElicitationToggle, FocusNext, FocusPrev, GoAgent, GoCatalog, GoInbox,
-    GoSchedules, GoSettings, GoTasks, GoWorkflows, ListDown, ListEnd, ListHome, ListOpen,
-    ListPageDown, ListPageUp, ListUp, OpenFile, PaletteConfirm, PaletteDown, PaletteUp,
+    DetailPromptNext, DetailPromptPrev, DetailPromptSend, DiffCopyPatch, DiffFilter, DiffNextFile,
+    DiffPrevFile, DiffRefresh, DiffScrollDown, DiffScrollPageDown, DiffScrollPageUp, DiffScrollUp,
+    DiffTargetCancel, DiffTargetConfirm, DiffTargetDown, DiffTargetUp, ElicitationCancel,
+    ElicitationConfirm, ElicitationDecline, ElicitationEdit, ElicitationLeft, ElicitationNext,
+    ElicitationPrev, ElicitationRight, ElicitationToggle, FocusNext, FocusPrev, GoAgent, GoCatalog,
+    GoChanges, GoInbox, GoSchedules, GoSettings, GoTasks, GoWorkflows, ListDown, ListEnd, ListHome,
+    ListOpen, ListPageDown, ListPageUp, ListUp, OpenFile, PaletteConfirm, PaletteDown, PaletteUp,
     QuickLaunchTask, QuickTaskConfirm, QuickTaskDown, QuickTaskUp, Refresh, RepoPickerConfirm,
     RepoPickerDown, RepoPickerUp, RevealFile, ScheduleDelete, ScheduleEdit, ScheduleFieldNext,
     ScheduleFieldPrev, ScheduleNew, ScheduleSubmit, ScheduleToggleEnabled, SettingsActivate,
@@ -52,8 +54,8 @@ use crate::text_element::{TextEditState, TextElement, TextHost};
 use crate::text_input::{TextInput, TextTarget};
 use crate::theme::{Theme, RESIZE_HANDLE, SIDEBAR_WIDTH, STATUS_BAR_HEIGHT, TOP_BAR_HEIGHT};
 use crate::views::{
-    AgentView, CatalogView, DetailView, InboxView, SchedulesView, SettingsView, TerminalView,
-    WorkflowsView,
+    AgentView, CatalogView, DetailView, DiffView, InboxView, SchedulesView, SettingsView,
+    TerminalView, WorkflowsView,
 };
 use crate::workflow::WorkflowCancelConfirm;
 use crate::workspace::WorkspaceGeometry;
@@ -112,12 +114,16 @@ fn escape_fallback(
 /// The route entities, created once with the shell.
 struct RouteViews {
     inbox: Entity<InboxView>,
+    diff: Entity<DiffView>,
     agent: Entity<AgentView>,
     catalog: Entity<CatalogView>,
     workflows: Entity<WorkflowsView>,
     schedules: Entity<SchedulesView>,
     settings: Entity<SettingsView>,
 }
+
+/// One arrow-key step in the Changes diff body.
+const DIFF_SCROLL_STEP: f32 = 20.0;
 
 /// The editing commands the keymap and text actions share.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -232,6 +238,7 @@ impl RootView {
 
         let views = RouteViews {
             inbox: cx.new(|cx| InboxView::new(state.clone(), cx)),
+            diff: cx.new(|cx| DiffView::new(state.clone(), cx)),
             agent: cx.new(|cx| AgentView::new(state.clone(), window, cx)),
             catalog: cx.new(|cx| CatalogView::new(state.clone(), window, cx)),
             workflows: cx.new(|cx| WorkflowsView::new(state.clone(), cx)),
@@ -577,6 +584,9 @@ impl RootView {
                 } else if state.active_route() == Route::Schedules && state.schedule_editor_open() {
                     state.close_schedule_editor();
                     true
+                } else if state.active_route() == Route::Changes && state.close_diff_overlay() {
+                    // The target picker, then the file filter, consume Esc.
+                    true
                 } else if state.active_route() == Route::Settings && state.settings_blur() {
                     // Esc leaves the focused connection field first.
                     true
@@ -675,7 +685,7 @@ impl RootView {
                 }
                 cx.notify();
             }),
-            Route::Settings => {}
+            Route::Changes | Route::Settings => {}
         }
     }
 
@@ -786,7 +796,7 @@ impl RootView {
                 state.open_schedule_selected(cx);
                 cx.notify();
             }),
-            Route::Settings => {}
+            Route::Changes | Route::Settings => {}
         }
     }
 
@@ -1024,6 +1034,7 @@ impl RootView {
     fn active_content(&self, cx: &mut Context<Self>) -> AnyElement {
         match self.state.read(cx).active_route() {
             Route::Inbox => self.views.inbox.clone().into_any_element(),
+            Route::Changes => self.views.diff.clone().into_any_element(),
             Route::Agent => self.views.agent.clone().into_any_element(),
             Route::Catalog => self.views.catalog.clone().into_any_element(),
             Route::Workflows => self.views.workflows.clone().into_any_element(),
@@ -1786,7 +1797,7 @@ impl RootView {
             ("Quick-launch a task", "⌘P"),
             ("Toggle terminal", "Ctrl+`"),
         ];
-        let navigation: [(&'static str, &'static str); 6] =
+        let navigation: [(&'static str, &'static str); 7] =
             Route::ALL.map(|route| (route.label(), route.shortcut()));
         let anywhere = [
             ("Shortcut sheet", "?"),
@@ -1824,6 +1835,15 @@ impl RootView {
             ("Collapse the folder", "h"),
             ("Test connection", "⌘T"),
             ("Save settings", "⌘↵"),
+        ];
+        let changes = [
+            ("Previous / next file", "[ ]"),
+            ("Scroll the diff", "↑ ↓"),
+            ("Page up / down", "PgUp PgDn"),
+            ("Refresh targets and diff", "r"),
+            ("Copy the selected patch", "c"),
+            ("Filter files", "f"),
+            ("Choose the highlighted target", "↵"),
         ];
         let workflows = [
             ("Move the instance", "↑ ↓"),
@@ -1893,21 +1913,22 @@ impl RootView {
             .child(shortcut_group(
                 theme,
                 layout.columns,
+                shortcut_section(theme, "CHANGES", &changes),
                 shortcut_section(theme, "WORKFLOWS", &workflows),
+            ))
+            .child(shortcut_group(
+                theme,
+                layout.columns,
                 shortcut_section(theme, "SCHEDULES", &schedules),
-            ))
-            .child(shortcut_group(
-                theme,
-                layout.columns,
                 shortcut_section(theme, "AGENT", &agent),
-                shortcut_section(theme, "TERMINAL", &terminal),
             ))
             .child(shortcut_group(
                 theme,
                 layout.columns,
+                shortcut_section(theme, "TERMINAL", &terminal),
                 shortcut_section(theme, "DETAIL", &detail),
-                shortcut_section(theme, "ANYWHERE", &anywhere),
             ))
+            .child(shortcut_section(theme, "ANYWHERE", &anywhere))
             .child(shortcut_section(theme, "TEXT FIELDS", &text_fields));
 
         let panel = div()
@@ -3250,6 +3271,8 @@ impl Render for RootView {
             detail_elicitation_active,
             quick_tasks_open,
             agent_session_search_active,
+            diff_picker_open,
+            diff_filter_active,
         ) = {
             let state = self.state.read(cx);
             (
@@ -3269,6 +3292,8 @@ impl Render for RootView {
                 state.detail_elicitation().is_some(),
                 state.quick_tasks_open(),
                 state.agent_session_search_active(),
+                state.diff().is_picker_open(),
+                state.diff().is_filter_active(),
             )
         };
         let mut key_context = String::from("Root");
@@ -3280,6 +3305,15 @@ impl Render for RootView {
             }
             if confirm_open {
                 key_context.push_str(" Confirm");
+            }
+        } else if route == Route::Changes {
+            key_context.push_str(" Changes");
+            if diff_picker_open {
+                // The target picker owns arrows and Enter; `Search` keeps its
+                // filter text from firing the shell's single-key shortcuts.
+                key_context.push_str(" TargetPicker Search");
+            } else if diff_filter_active {
+                key_context.push_str(" Search");
             }
         } else if route == Route::Agent {
             key_context.push_str(" Agent");
@@ -3507,6 +3541,9 @@ impl Render for RootView {
             .on_action(cx.listener(|this, action: &GoTasks, window, cx| {
                 this.on_jump(action, window, cx);
             }))
+            .on_action(cx.listener(|this, action: &GoChanges, window, cx| {
+                this.on_jump(action, window, cx);
+            }))
             .on_action(cx.listener(|this, action: &GoAgent, window, cx| {
                 this.on_jump(action, window, cx);
             }))
@@ -3534,6 +3571,80 @@ impl Render for RootView {
             .on_action(cx.listener(|this, action: &RevealFile, _window, cx| {
                 this.state.update(cx, |state, cx| {
                     state.reveal_file(action.request.clone(), cx);
+                    cx.notify();
+                });
+            }))
+            .on_action(cx.listener(|this, _: &DiffPrevFile, _window, cx| {
+                this.state.update(cx, |state, cx| {
+                    state.move_diff_file(-1);
+                    cx.notify();
+                });
+            }))
+            .on_action(cx.listener(|this, _: &DiffNextFile, _window, cx| {
+                this.state.update(cx, |state, cx| {
+                    state.move_diff_file(1);
+                    cx.notify();
+                });
+            }))
+            .on_action(cx.listener(|this, _: &DiffScrollUp, _window, cx| {
+                this.views
+                    .diff
+                    .update(cx, |view, cx| view.scroll_body(0.0, -DIFF_SCROLL_STEP, cx));
+            }))
+            .on_action(cx.listener(|this, _: &DiffScrollDown, _window, cx| {
+                this.views
+                    .diff
+                    .update(cx, |view, cx| view.scroll_body(0.0, DIFF_SCROLL_STEP, cx));
+            }))
+            .on_action(cx.listener(|this, _: &DiffScrollPageUp, _window, cx| {
+                this.views
+                    .diff
+                    .update(cx, |view, cx| view.scroll_page(-1.0, cx));
+            }))
+            .on_action(cx.listener(|this, _: &DiffScrollPageDown, _window, cx| {
+                this.views
+                    .diff
+                    .update(cx, |view, cx| view.scroll_page(1.0, cx));
+            }))
+            .on_action(cx.listener(|this, _: &DiffRefresh, _window, cx| {
+                this.state.update(cx, |state, cx| {
+                    state.refresh_diff();
+                    cx.notify();
+                });
+            }))
+            .on_action(cx.listener(|this, _: &DiffCopyPatch, _window, cx| {
+                this.state.update(cx, |state, cx| {
+                    state.copy_diff_patch(cx);
+                    cx.notify();
+                });
+            }))
+            .on_action(cx.listener(|this, _: &DiffFilter, _window, cx| {
+                this.state.update(cx, |state, cx| {
+                    state.focus_diff_filter();
+                    cx.notify();
+                });
+            }))
+            .on_action(cx.listener(|this, _: &DiffTargetUp, _window, cx| {
+                this.state.update(cx, |state, cx| {
+                    state.move_diff_picker(-1);
+                    cx.notify();
+                });
+            }))
+            .on_action(cx.listener(|this, _: &DiffTargetDown, _window, cx| {
+                this.state.update(cx, |state, cx| {
+                    state.move_diff_picker(1);
+                    cx.notify();
+                });
+            }))
+            .on_action(cx.listener(|this, _: &DiffTargetConfirm, _window, cx| {
+                this.state.update(cx, |state, cx| {
+                    state.confirm_diff_picker();
+                    cx.notify();
+                });
+            }))
+            .on_action(cx.listener(|this, _: &DiffTargetCancel, _window, cx| {
+                this.state.update(cx, |state, cx| {
+                    state.close_diff_picker();
                     cx.notify();
                 });
             }))

@@ -645,6 +645,10 @@ pub enum TextTarget {
     CatalogLaunchModel,
     /// The one-shot sheet's working directory.
     CatalogOneShotCwd,
+    /// The Changes file-list filter.
+    DiffFileFilter,
+    /// The Changes target picker's search field.
+    DiffTargetFilter,
     /// The schedule editor's cron expression.
     ScheduleCron,
     /// The Settings daemon address.

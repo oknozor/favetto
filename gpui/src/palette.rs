@@ -50,13 +50,20 @@ pub struct Command {
 }
 
 /// The palette's commands, in canonical (Serial Position) order.
-pub const COMMANDS: [Command; 14] = [
+pub const COMMANDS: [Command; 15] = [
     Command {
         id: "nav-inbox",
         label: "Go to Inbox",
         keywords: "inbox tasks runs list filter search needs you blocked awaiting permission failed navigation jump",
         shortcut: Some("g i"),
         kind: CommandKind::Navigate(Route::Inbox),
+    },
+    Command {
+        id: "nav-changes",
+        label: "Go to Changes",
+        keywords: "changes diff review patch hunks branches worktrees refs comparisons navigation jump",
+        shortcut: Some("g d"),
+        kind: CommandKind::Navigate(Route::Changes),
     },
     Command {
         id: "nav-agent",
@@ -336,6 +343,8 @@ mod tests {
             ("inb", "nav-inbox"),
             ("tasks", "nav-inbox"),
             ("runs", "nav-inbox"),
+            ("changes", "nav-changes"),
+            ("diff", "nav-changes"),
             ("agent", "nav-agent"),
             ("catalog", "nav-catalog"),
             ("workflows", "nav-workflows"),
@@ -398,7 +407,7 @@ mod tests {
 
     #[test]
     fn selection_wraps_and_activate_returns_the_highlighted_command() {
-        let mut palette = palette_with("tasks");
+        let mut palette = palette_with("inbox");
         assert_eq!(
             palette.selected_command().map(|c| c.kind),
             Some(CommandKind::Navigate(Route::Inbox))
@@ -449,6 +458,8 @@ mod tests {
         for (query, expected) in [
             ("inbox", "nav-inbox"),
             ("tasks", "nav-inbox"),
+            ("changes", "nav-changes"),
+            ("diff", "nav-changes"),
             ("agent", "nav-agent"),
             ("catalog", "nav-catalog"),
             ("workflows", "nav-workflows"),

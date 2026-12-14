@@ -1,8 +1,8 @@
 //! The route vocabulary of the desktop client (docs/design/gpui-client.md §1).
 //!
-//! The order is not alphabetical on purpose: **Inbox → Agent → Catalog →
-//! Workflows → Schedules → Settings** follows the Serial Position Effect, so
-//! the surface users need most comes first and configuration is last.
+//! The order is not alphabetical on purpose: **Inbox → Changes → Agent →
+//! Catalog → Workflows → Schedules → Settings** follows the Serial Position
+//! Effect, so the surface users need most comes first and configuration is last.
 //!
 //! [`Route`] is also the single source of truth for the sidebar icon, the
 //! palette label, the `g`-prefix jump hint and the intentional empty state of a
@@ -14,6 +14,8 @@ pub enum Route {
     /// What needs you now, and every run — the Inbox surface.
     #[default]
     Inbox,
+    /// Read-only review of refs, branches and worktrees — the Changes surface.
+    Changes,
     /// A free-standing agent conversation — the Agent surface.
     Agent,
     /// Find and launch a definition — the Catalog surface.
@@ -28,8 +30,9 @@ pub enum Route {
 
 impl Route {
     /// Navigation order (docs §1, Serial Position Effect).
-    pub const ALL: [Route; 6] = [
+    pub const ALL: [Route; 7] = [
         Route::Inbox,
+        Route::Changes,
         Route::Agent,
         Route::Catalog,
         Route::Workflows,
@@ -41,6 +44,7 @@ impl Route {
     pub fn label(self) -> &'static str {
         match self {
             Route::Inbox => "Inbox",
+            Route::Changes => "Changes",
             Route::Agent => "Agent",
             Route::Catalog => "Catalog",
             Route::Workflows => "Workflows",
@@ -54,6 +58,7 @@ impl Route {
     pub fn icon(self) -> &'static str {
         match self {
             Route::Inbox => "✉",
+            Route::Changes => "±",
             Route::Agent => "✦",
             Route::Catalog => "▤",
             Route::Workflows => "⋔",
@@ -70,6 +75,7 @@ impl Route {
     pub fn shortcut(self) -> &'static str {
         match self {
             Route::Inbox => "g i",
+            Route::Changes => "g d",
             Route::Agent => "g a",
             Route::Catalog => "g c",
             Route::Workflows => "g w",
@@ -82,6 +88,7 @@ impl Route {
     pub fn subtitle(self) -> &'static str {
         match self {
             Route::Inbox => "What needs you now, and every run",
+            Route::Changes => "Review refs, branches and worktrees in the active repo",
             Route::Agent => "An agent conversation without a task",
             Route::Catalog => "Find and launch a task definition",
             Route::Workflows => "One root's DAG and progress",
@@ -110,11 +117,12 @@ impl Route {
     pub fn index(self) -> usize {
         match self {
             Route::Inbox => 0,
-            Route::Agent => 1,
-            Route::Catalog => 2,
-            Route::Workflows => 3,
-            Route::Schedules => 4,
-            Route::Settings => 5,
+            Route::Changes => 1,
+            Route::Agent => 2,
+            Route::Catalog => 3,
+            Route::Workflows => 4,
+            Route::Schedules => 5,
+            Route::Settings => 6,
         }
     }
 
@@ -132,6 +140,7 @@ impl Route {
     pub fn empty_title(self) -> &'static str {
         match self {
             Route::Inbox => "No runs yet",
+            Route::Changes => "No changes to review",
             Route::Agent => "No agent session yet",
             Route::Catalog => "No definitions loaded",
             Route::Workflows => "No workflow selected",
@@ -146,6 +155,9 @@ impl Route {
         match self {
             Route::Inbox => {
                 "Blocked and failed runs land here first. Every run the daemon starts follows in the history below, with its status, agent and elapsed time."
+            }
+            Route::Changes => {
+                "Choose two local refs or worktrees in the active repository to review a read-only unified diff. Nothing is staged, committed or checked out."
             }
             Route::Agent => {
                 "Start a free-standing agent conversation in the active repository's main checkout. The session is not tied to a task or worktree."
@@ -170,6 +182,7 @@ impl Route {
     pub fn primary_hint(self) -> &'static str {
         match self {
             Route::Inbox => "Open a run",
+            Route::Changes => "Choose two targets",
             Route::Agent => "Start a session",
             Route::Catalog => "Start with variables",
             Route::Workflows => "Inspect a root",
@@ -189,6 +202,7 @@ mod tests {
             Route::ALL,
             [
                 Route::Inbox,
+                Route::Changes,
                 Route::Agent,
                 Route::Catalog,
                 Route::Workflows,
@@ -219,9 +233,11 @@ mod tests {
     fn schedules_own_g_s_and_settings_has_its_own_chord() {
         assert_eq!(Route::Schedules.shortcut(), "g s");
         assert_eq!(Route::Agent.shortcut(), "g a");
+        assert_eq!(Route::Changes.shortcut(), "g d");
         assert_eq!(Route::Settings.shortcut(), "Mod+,");
         assert_ne!(Route::Schedules.shortcut(), Route::Settings.shortcut());
         assert_ne!(Route::Agent.shortcut(), Route::Settings.shortcut());
+        assert_ne!(Route::Changes.shortcut(), Route::Agent.shortcut());
     }
 
     #[test]
@@ -231,6 +247,7 @@ mod tests {
         assert!(Route::Inbox.always_reserves_detail_column());
         assert!(!Route::Workflows.always_reserves_detail_column());
         for route in [
+            Route::Changes,
             Route::Agent,
             Route::Catalog,
             Route::Schedules,

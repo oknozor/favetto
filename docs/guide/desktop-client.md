@@ -11,9 +11,9 @@ These are the only supported clients. A native Android app is future work.
 
 The desktop client is a native GUI built with [GPUI](https://gpui.rs/), the
 GPU-accelerated Rust UI framework behind Zed. It talks to the same daemon as the
-TUI and shows the same vocabulary: Inbox, Agent, Catalog, Workflows, Schedules
-and Settings. The Inbox merges the urgency queue with the full searchable run
-history.
+TUI and shows the same vocabulary: Inbox, Changes, Agent, Catalog, Workflows,
+Schedules and Settings. The Inbox merges the urgency queue with the full
+searchable run history.
 
 ## Prerequisites
 
@@ -119,15 +119,43 @@ startup seeds.
 | `Ctrl+PgDn` / `Ctrl+PgUp` | Next / previous terminal tab |
 | `Ctrl+⇧W` | Close the focused terminal tab |
 | `Ctrl+⇧C` / `Ctrl+⇧V` | Copy / paste in the terminal |
-| `g i` (or legacy `g t`), `g a`, `g c`, `g w`, `g s` | Jump to Inbox, Agent, Catalog, Workflows, Schedules |
+| `g i` (or legacy `g t`), `g d`, `g a`, `g c`, `g w`, `g s` | Jump to Inbox, Changes, Agent, Catalog, Workflows, Schedules |
 | `⌘,` / `Ctrl+,` | Settings |
 | `Ctrl+Tab` / `Ctrl+Shift+Tab` | Next / previous Settings section |
 | `?` | Shortcut sheet |
 | `Esc` | Close the topmost overlay or step back |
 
-Inbox, Agent, Catalog and Workflows have surface-local keys for search, cancel,
-retry, start, interrupt and launch; the shortcut sheet lists them all. On the
-merged Inbox, `r` retries a finished run and `F5` refreshes the surface.
+Inbox, Changes, Agent, Catalog and Workflows have surface-local keys for search,
+cancel, retry, start, interrupt and launch; the shortcut sheet lists them all.
+On the merged Inbox, `r` retries a finished run and `F5` refreshes the surface.
+
+### Changes
+
+**Changes** (`g d`) is a repo-scoped, read-only diff review surface. It uses the
+daemon's `repos.diff_targets`/`repos.diff`/`repos.diff_file` methods, never reads
+the daemon filesystem from the client and never fetches, stages, reverts,
+commits or checks anything out.
+
+The target selectors list worktrees first, then local branches, remote-tracking
+branches and tags. Each row shows its short SHA; worktrees also show their path,
+branch and a dirty marker. Unavailable rows stay visible but inert with their
+reason. The default base is the locally resolvable default branch (`origin/HEAD`,
+then `main`, then `master`, then the main worktree's branch), and the default
+compare is the main worktree, so uncommitted work is visible immediately.
+Comparing two identical trees shows **No changes**.
+
+The file list shows a status glyph, the status word, the path and
+`+additions/-deletions`; it is virtualized and filterable with `f`. Selecting a
+file loads its unified hunks lazily: the previous file remains visible while the
+next reply is in flight, and replies are dropped when the repository, revision
+or request id no longer match. The body is the shared read-only document view:
+monospace text, a line-number gutter, hunk headers, `+`/`-` glyph and color, and
+horizontal scrolling (Shift+wheel). Binary files, truncated files, unavailable
+worktrees and stale revisions each have an explicit state. `[`/`]` move between
+files, `↑`/`↓` and `PgUp`/`PgDn` scroll, `r` refreshes, `c` copies the selected
+patch and `f` focuses the filter. **Copy path** and **Copy patch** are the only
+file actions. Task detail stays Output/Runs; this surface reviews repositories,
+not runs.
 
 ### Agent panel
 

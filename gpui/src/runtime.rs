@@ -35,17 +35,20 @@ use favetto_wire::rpc::{
     AgentsEventsParams, AgentsEventsResult, AgentsHistoryParams, AgentsHistoryResult, CatalogEntry,
     CatalogGetParams, ConfigGetCall, ConfigGetResult, ConfigSetCall, ConfigSetParams,
     ConfigSetResult, EmptyParams, FilesListParams, FilesListResult, PingParams, PingResult,
-    ProvidersListParams, ProvidersListResult, ReposActivateParams, ReposListResult,
-    ScheduleDeleteParams, ScheduleUpsertParams, SchedulesDeleteResult, SessionIdParams,
-    SkillsListParams, SkillsListResult, StartAgentParams, StartOneshotParams, StartOneshotResult,
-    TaskIdParams, TasksDeleteResult, TasksEventsParams, TasksListParams, TasksSessionResult,
-    TasksStartParams, WorkflowCancelResultBody, WorkflowInspectParams, WorkflowRetryParams,
+    ProvidersListParams, ProvidersListResult, ReposActivateParams, ReposDiffFileParams,
+    ReposDiffFileResult, ReposDiffParams, ReposDiffResult, ReposDiffTargetsParams,
+    ReposDiffTargetsResult, ReposListResult, ScheduleDeleteParams, ScheduleUpsertParams,
+    SchedulesDeleteResult, SessionIdParams, SkillsListParams, SkillsListResult, StartAgentParams,
+    StartOneshotParams, StartOneshotResult, TaskIdParams, TasksDeleteResult, TasksEventsParams,
+    TasksListParams, TasksSessionResult, TasksStartParams, WorkflowCancelResultBody,
+    WorkflowInspectParams, WorkflowRetryParams,
 };
 use favetto_wire::workflow::WorkflowInspect;
 use uuid::Uuid;
 
 use crate::config::ClientConfig;
 use crate::detail::{DetailEventsCall, DetailEventsResult};
+use crate::diff::{DiffFileRequest, DiffSummaryRequest, DiffTargetsRequest, CONTEXT_LINES};
 use crate::sse::{self, Push, SseEvent, SseStatus};
 use crate::state::ConnectionState;
 use crate::tasks::TaskAction;
@@ -184,6 +187,18 @@ pub enum Command {
     RefreshRepos,
     /// Activate one repo (`repos.activate`), or clear it for the global view.
     ActivateRepo { name: Option<String> },
+    /// Discover the active repo's local diff targets (`repos.diff_targets`).
+    LoadDiffTargets { request: DiffTargetsRequest },
+    /// Compare two discovered endpoints (`repos.diff`).
+    LoadRepoDiff {
+        request: DiffSummaryRequest,
+        context_lines: u8,
+    },
+    /// Load one file's unified hunks (`repos.diff_file`).
+    LoadRepoDiffFile {
+        request: DiffFileRequest,
+        context_lines: u8,
+    },
     /// Run `system.ping` against a draft endpoint/token without touching the
     /// live connection (the Settings "Test connection" action).
     TestConnection {
@@ -405,6 +420,21 @@ pub enum Update {
     /// `repos.activate` completed; the result is the updated registry.
     RepoActivated {
         result: Result<ReposListResult, ClientError>,
+    },
+    /// `repos.diff_targets` completed for one repo-scoped request.
+    DiffTargetsLoaded {
+        request: DiffTargetsRequest,
+        result: Result<ReposDiffTargetsResult, ClientError>,
+    },
+    /// `repos.diff` completed for one selection.
+    DiffSummaryLoaded {
+        request: DiffSummaryRequest,
+        result: Result<Box<ReposDiffResult>, ClientError>,
+    },
+    /// `repos.diff_file` completed for one revision and path.
+    DiffFileLoaded {
+        request: DiffFileRequest,
+        result: Result<ReposDiffFileResult, ClientError>,
     },
     /// A draft-connection ping completed.
     ConnectionTestFinished {
@@ -755,6 +785,27 @@ impl Runtime {
         self.send(Command::ActivateRepo { name });
     }
 
+    /// Discover the active repo's local diff targets.
+    pub fn load_diff_targets(&self, request: DiffTargetsRequest) {
+        self.send(Command::LoadDiffTargets { request });
+    }
+
+    /// Compare two discovered endpoints.
+    pub fn load_repo_diff(&self, request: DiffSummaryRequest) {
+        self.send(Command::LoadRepoDiff {
+            request,
+            context_lines: CONTEXT_LINES,
+        });
+    }
+
+    /// Load one file's unified hunks.
+    pub fn load_repo_diff_file(&self, request: DiffFileRequest) {
+        self.send(Command::LoadRepoDiffFile {
+            request,
+            context_lines: CONTEXT_LINES,
+        });
+    }
+
     /// Ping a draft endpoint without disturbing the live connection.
     pub fn test_connection(&self, endpoint: String, token: Option<String>) {
         self.send(Command::TestConnection { endpoint, token });
@@ -1027,6 +1078,21 @@ async fn worker(config: ClientConfig, commands: Receiver<Command>, updates: Send
             }
             Command::ActivateRepo { name } => {
                 spawn_repo_activate(client.clone(), updates.clone(), name);
+            }
+            Command::LoadDiffTargets { request } => {
+                spawn_diff_targets(client.clone(), updates.clone(), request);
+            }
+            Command::LoadRepoDiff {
+                request,
+                context_lines,
+            } => {
+                spawn_repo_diff(client.clone(), updates.clone(), request, context_lines);
+            }
+            Command::LoadRepoDiffFile {
+                request,
+                context_lines,
+            } => {
+                spawn_repo_diff_file(client.clone(), updates.clone(), request, context_lines);
             }
             Command::TestConnection { endpoint, token } => {
                 spawn_connection_test(updates.clone(), endpoint, token);
@@ -1830,6 +1896,63 @@ fn spawn_repo_activate(client: Arc<RpcClient>, updates: Sender<Update>, name: Op
     tokio::spawn(async move {
         let result = client.repos_activate(ReposActivateParams { name }).await;
         let _ = updates.try_send(Update::RepoActivated { result });
+    });
+}
+
+/// Spawn one `repos.diff_targets` read.
+fn spawn_diff_targets(
+    client: Arc<RpcClient>,
+    updates: Sender<Update>,
+    request: DiffTargetsRequest,
+) {
+    tokio::spawn(async move {
+        let result = client
+            .repos_diff_targets(ReposDiffTargetsParams {
+                repo: Some(request.repo.clone()),
+            })
+            .await;
+        let _ = updates.try_send(Update::DiffTargetsLoaded { request, result });
+    });
+}
+
+/// Spawn one `repos.diff` summary read.
+fn spawn_repo_diff(
+    client: Arc<RpcClient>,
+    updates: Sender<Update>,
+    request: DiffSummaryRequest,
+    context_lines: u8,
+) {
+    tokio::spawn(async move {
+        let result = client
+            .repos_diff(ReposDiffParams {
+                repo: Some(request.repo.clone()),
+                base: request.selection.base.clone(),
+                compare: request.selection.compare.clone(),
+                context_lines: Some(context_lines),
+            })
+            .await
+            .map(Box::new);
+        let _ = updates.try_send(Update::DiffSummaryLoaded { request, result });
+    });
+}
+
+/// Spawn one lazy `repos.diff_file` read.
+fn spawn_repo_diff_file(
+    client: Arc<RpcClient>,
+    updates: Sender<Update>,
+    request: DiffFileRequest,
+    context_lines: u8,
+) {
+    tokio::spawn(async move {
+        let result = client
+            .repos_diff_file(ReposDiffFileParams {
+                repo: Some(request.repo.clone()),
+                revision: request.revision.clone(),
+                path: request.path.clone(),
+                context_lines: Some(context_lines),
+            })
+            .await;
+        let _ = updates.try_send(Update::DiffFileLoaded { request, result });
     });
 }
 

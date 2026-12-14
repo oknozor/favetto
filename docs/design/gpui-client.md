@@ -32,10 +32,10 @@ without relearning the product.
 └──────────┴───────────────────────────────────────┴─────────────────┘
 ```
 
-- **Navigation order** (Inbox → Agent → Catalog → Workflows → Schedules →
-  Settings) follows the **Serial Position Effect**: the working surfaces users
-  need most (what needs me now and what ran, what am I talking to) come first;
-  configuration is last.
+- **Navigation order** (Inbox → Changes → Agent → Catalog → Workflows →
+  Schedules → Settings) follows the **Serial Position Effect**: the working
+  surfaces users need most (what needs me now and what ran, what did I change,
+  what am I talking to) come first; configuration is last.
 - **Three regions** — navigation, working list, detail — use the **Law of
   Common Region** and **Law of Proximity** to keep related controls inside one
   visual boundary. The detail column always belongs to the Inbox run list;
