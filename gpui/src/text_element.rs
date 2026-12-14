@@ -61,6 +61,12 @@ pub struct TextLayout {
 }
 
 impl TextLayout {
+    /// The field's painted bounds, exposed to layout regression tests.
+    #[cfg(test)]
+    pub(crate) fn bounds(&self) -> Bounds<Pixels> {
+        self.bounds
+    }
+
     fn top_for_row(&self, row: usize) -> Pixels {
         self.bounds.top() + self.line_height * (row as f32 - self.scroll_row as f32)
     }

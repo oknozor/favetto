@@ -6501,7 +6501,10 @@ impl ClientState {
 mod tests {
     use super::*;
     use crate::runtime::Command;
-    use gpui::AppContext as _;
+    use gpui::{
+        div, point, prelude::*, px, size, Bounds, Context, Entity, IntoElement, Render,
+        VisualTestContext, Window, WindowBounds, WindowOptions,
+    };
 
     #[test]
     fn connection_labels_name_the_state_and_the_fix() {
@@ -7281,6 +7284,113 @@ mod tests {
             .is_none());
         assert!(cx.update(|cx| state.read(cx).toast().is_none()));
     }
+    struct AgentShellProbe {
+        agent: Entity<crate::views::AgentView>,
+    }
+
+    impl Render for AgentShellProbe {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .size_full()
+                .flex()
+                .child(div().w(px(240.0)).h_full())
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(self.agent.clone().into_any_element()),
+                )
+        }
+    }
+
+    fn agent_composer_bounds(
+        state: &Entity<ClientState>,
+        cx: &mut VisualTestContext,
+    ) -> Bounds<gpui::Pixels> {
+        cx.update(|_, cx| {
+            state
+                .read(cx)
+                .text_edit_state()
+                .layout(TextTarget::DetailPrompt)
+                .map(|layout| layout.bounds())
+        })
+        .expect("the composer field cached its layout")
+    }
+
+    #[gpui::test]
+    fn the_agent_composer_field_keeps_a_visible_width(cx: &mut gpui::TestAppContext) {
+        use crate::views::AgentView;
+
+        let state = cx.update(|cx| {
+            cx.new(|_cx| {
+                let mut state = test_state();
+                state.active_route = Route::Agent;
+                state.standalone.session_id = Some("ses_live".to_string());
+                state.standalone.session = Some(menu_session("ses_live", true));
+                state.standalone.conversation = Conversation::for_session("ses_live");
+                state.standalone.conversation.prompt_focused = true;
+                state
+            })
+        });
+        let view_state = state.clone();
+        let window = cx.update(|cx| {
+            cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        point(px(0.0), px(0.0)),
+                        size(px(1400.0), px(900.0)),
+                    ))),
+                    ..Default::default()
+                },
+                |window, cx| {
+                    let agent = cx.new(|cx| AgentView::new(view_state, window, cx));
+                    cx.new(|_cx| AgentShellProbe { agent })
+                },
+            )
+            .expect("opening the agent window")
+        });
+        let cx = VisualTestContext::from_window(*window, cx).into_mut();
+        for _ in 0..3 {
+            cx.run_until_parked();
+        }
+
+        // Wide layout, docked session panel open (the default).
+        let with_panel = agent_composer_bounds(&state, cx);
+        assert!(
+            with_panel.size.width > px(0.0),
+            "the Agent composer field collapses beside the docked panel: {with_panel:?}"
+        );
+        assert!(with_panel.size.height > px(0.0));
+
+        // Closing the panel gives the conversation the free width back, but
+        // the field must still be measurable before and after the reflow.
+        state.update(cx, |state, cx| {
+            state.set_agent_sessions_panel_open(false);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let without_panel = agent_composer_bounds(&state, cx);
+        assert!(
+            without_panel.size.width > with_panel.size.width,
+            "closing the panel widens the conversation: {with_panel:?} -> {without_panel:?}"
+        );
+
+        // A narrow window keeps a non-zero field even while the panel is an
+        // overlay drawer.
+        cx.simulate_resize(size(px(900.0), px(900.0)));
+        state.update(cx, |state, cx| {
+            state.set_agent_sessions_panel_open(true);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let narrow = agent_composer_bounds(&state, cx);
+        assert!(
+            narrow.size.width > px(0.0),
+            "the Agent composer field collapses at a narrow width: {narrow:?}"
+        );
+        assert!(narrow.size.height > px(0.0));
+    }
+
     #[gpui::test]
     fn the_exact_skills_command_opens_the_picker_without_sending(cx: &mut gpui::TestAppContext) {
         let (runtime, commands) = Runtime::test_handle();
