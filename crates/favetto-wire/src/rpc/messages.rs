@@ -1143,6 +1143,272 @@ pub struct RepoAvailability {
     pub reason: Option<String>,
 }
 
+/// `repos.diff_targets` params: the registered repo name, or absent for the
+/// daemon active repo.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct ReposDiffTargetsParams {
+    #[serde(default, deserialize_with = "lenient")]
+    pub repo: Option<String>,
+}
+
+/// The kind of a discovered diff target.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum DiffTargetKind {
+    Branch,
+    RemoteBranch,
+    Tag,
+    Worktree,
+}
+
+/// A stable diff endpoint identifier.
+///
+/// Refs are always full refnames discovered from the repository. Worktree paths
+/// must exactly match a path reported by `git worktree list`; the client never
+/// supplies a cwd.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum DiffTargetId {
+    /// A full refname, e.g. `refs/heads/main` or `refs/tags/v1.2.0`.
+    Ref { name: String },
+    /// A daemon-host worktree path exactly as `git worktree list` reported it.
+    Worktree { path: String },
+}
+
+/// One discoverable diff endpoint.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct DiffTarget {
+    pub id: DiffTargetId,
+    pub kind: DiffTargetKind,
+    /// Display label: the short refname, or a worktree's branch plus directory.
+    pub label: String,
+    /// The full commit SHA, or an empty string for an unavailable target.
+    pub commit: String,
+    /// The abbreviated commit SHA, or an empty string for an unavailable target.
+    pub short_commit: String,
+    /// The worktree branch short name, when the worktree is on a branch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    /// The worktree path, when this target is a worktree.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    /// Worktree only: tracked or untracked, non-ignored changes exist.
+    #[serde(default)]
+    pub dirty: bool,
+    /// Worktree or ref that is currently missing, prunable or not a commit.
+    #[serde(default)]
+    pub unavailable: bool,
+    /// Why the target cannot be compared, for display.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+/// `repos.diff_targets` result.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct ReposDiffTargetsResult {
+    pub repo: String,
+    /// The daemon-host checkout root, for display only.
+    pub path: String,
+    /// Whether the checkout can be read as a git working tree.
+    pub available: bool,
+    /// Why the checkout is unavailable, for display.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// The main worktree's short HEAD, when it has a commit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub head: Option<String>,
+    /// The main worktree's branch short name, when HEAD is attached.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    /// Worktrees, local branches, remote-tracking branches and tags, in that
+    /// deterministic order.
+    #[serde(default)]
+    pub targets: Vec<DiffTarget>,
+}
+
+/// `repos.diff` params: two discovered endpoints.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct ReposDiffParams {
+    #[serde(default, deserialize_with = "lenient")]
+    pub repo: Option<String>,
+    pub base: DiffTargetId,
+    pub compare: DiffTargetId,
+    /// Unified context lines, clamped to `0..=20`; defaults to 3.
+    #[serde(default, deserialize_with = "lenient")]
+    pub context_lines: Option<u8>,
+}
+
+/// How a file changed between the two endpoints.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum DiffStatus {
+    Added,
+    Modified,
+    Deleted,
+    Renamed,
+    Copied,
+    TypeChanged,
+    Unmerged,
+}
+
+/// One file's summary in a two-endpoint diff.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct DiffFileSummary {
+    /// The repo-relative path, `/`-separated and lossy only when non-UTF-8.
+    pub path: String,
+    /// The old path for a rename or copy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub old_path: Option<String>,
+    pub status: DiffStatus,
+    /// Git reports the file as binary, so no hunks are available.
+    #[serde(default)]
+    pub binary: bool,
+    #[serde(default)]
+    pub additions: u64,
+    #[serde(default)]
+    pub deletions: u64,
+    /// The executable bit or another file mode changed.
+    #[serde(default)]
+    pub mode_changed: bool,
+    /// The path bytes are not valid UTF-8; `path` is a lossy display form.
+    #[serde(default)]
+    pub non_utf8: bool,
+    /// A symlink is one side of the change.
+    #[serde(default)]
+    pub symlink: bool,
+    /// A submodule gitlink is one side of the change; it is never recursed.
+    #[serde(default)]
+    pub submodule: bool,
+    /// The per-file hunk payload hit the byte or line bound.
+    #[serde(default)]
+    pub truncated: bool,
+}
+
+/// `repos.diff` result.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct ReposDiffResult {
+    pub repo: String,
+    /// Whether both endpoints resolved and the diff was computed.
+    pub available: bool,
+    /// Why the diff is unavailable, or why an endpoint was rejected.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// An opaque token that `repos.diff_file` verifies before returning hunks.
+    #[serde(default)]
+    pub revision: String,
+    /// The resolved base endpoint.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base: Option<DiffTarget>,
+    /// The resolved compare endpoint.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compare: Option<DiffTarget>,
+    /// Bounded file summaries, sorted by git's path order.
+    #[serde(default)]
+    pub files: Vec<DiffFileSummary>,
+    #[serde(default)]
+    pub additions: u64,
+    #[serde(default)]
+    pub deletions: u64,
+    /// The file list exceeded the 500-file bound.
+    #[serde(default)]
+    pub truncated: bool,
+}
+
+/// `repos.diff_file` params: one path from a prior `repos.diff` result.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct ReposDiffFileParams {
+    #[serde(default, deserialize_with = "lenient")]
+    pub repo: Option<String>,
+    /// The opaque revision returned by `repos.diff`.
+    pub revision: String,
+    /// A repo-relative path that must exactly match a summary in `revision`.
+    pub path: String,
+    /// Unified context lines, clamped to `0..=20`.
+    #[serde(default, deserialize_with = "lenient")]
+    pub context_lines: Option<u8>,
+}
+
+/// The kind of one line in a unified hunk.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum DiffLineKind {
+    Context,
+    Added,
+    Removed,
+}
+
+/// One line in a unified hunk.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct DiffLine {
+    pub kind: DiffLineKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub old_lineno: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub new_lineno: Option<u32>,
+    /// Line text without the ` `/`+`/`-` marker or the trailing line ending.
+    pub text: String,
+    /// Git marked this line as having no newline at end of file.
+    #[serde(default)]
+    pub no_newline: bool,
+}
+
+/// One unified hunk.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct DiffHunk {
+    pub old_start: u32,
+    pub old_len: u32,
+    pub new_start: u32,
+    pub new_len: u32,
+    /// The text after the closing `@@`, when present.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub section: Option<String>,
+    #[serde(default)]
+    pub lines: Vec<DiffLine>,
+}
+
+/// `repos.diff_file` result.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct ReposDiffFileResult {
+    pub repo: String,
+    /// The revision the client asked for (or the current one when stale).
+    pub revision: String,
+    /// The requested repo-relative path.
+    pub path: String,
+    /// Whether the revision still matches the targets and the path exists.
+    pub available: bool,
+    /// The endpoints or worktree state moved since `revision`.
+    #[serde(default)]
+    pub stale: bool,
+    /// Why the file is unavailable or stale, for display.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// The file summary from the verified revision.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<DiffFileSummary>,
+    #[serde(default)]
+    pub hunks: Vec<DiffHunk>,
+    /// At least one hunk line used CRLF endings.
+    #[serde(default)]
+    pub crlf: bool,
+    /// The hunks hit the per-file byte or line bound.
+    #[serde(default)]
+    pub truncated: bool,
+}
+
 // ---------------------------------------------------------------------------
 // mcp
 // ---------------------------------------------------------------------------
@@ -1428,6 +1694,12 @@ rpc_calls! {
     ReposActivateCall => method::REPOS_ACTIVATE, ReposActivateParams, ReposActivateResult;
     /// Typed call for `repos.refresh`.
     ReposRefreshCall => method::REPOS_REFRESH, EmptyParams, ReposRefreshResult;
+    /// Typed call for `repos.diff_targets`.
+    ReposDiffTargetsCall => method::REPOS_DIFF_TARGETS, ReposDiffTargetsParams, ReposDiffTargetsResult;
+    /// Typed call for `repos.diff`.
+    ReposDiffCall => method::REPOS_DIFF, ReposDiffParams, ReposDiffResult;
+    /// Typed call for `repos.diff_file`.
+    ReposDiffFileCall => method::REPOS_DIFF_FILE, ReposDiffFileParams, ReposDiffFileResult;
     /// Typed call for `files.list`.
     FilesListCall => method::FILES_LIST, FilesListParams, FilesListResult;
     /// Typed call for `skills.list`.
@@ -1754,6 +2026,21 @@ pub const CLIENT_CALLS: &[RpcCallSpec] = &[
         method: method::REPOS_REFRESH,
         params_schema: schema_of::<EmptyParams>,
         result_schema: schema_of::<ReposRefreshResult>,
+    },
+    RpcCallSpec {
+        method: method::REPOS_DIFF_TARGETS,
+        params_schema: schema_of::<ReposDiffTargetsParams>,
+        result_schema: schema_of::<ReposDiffTargetsResult>,
+    },
+    RpcCallSpec {
+        method: method::REPOS_DIFF,
+        params_schema: schema_of::<ReposDiffParams>,
+        result_schema: schema_of::<ReposDiffResult>,
+    },
+    RpcCallSpec {
+        method: method::REPOS_DIFF_FILE,
+        params_schema: schema_of::<ReposDiffFileParams>,
+        result_schema: schema_of::<ReposDiffFileResult>,
     },
     RpcCallSpec {
         method: method::FILES_LIST,
@@ -2189,5 +2476,139 @@ mod tests {
         let params: ConfigValidateParams =
             serde_json::from_value(serde_json::json!({ "raw": 42 })).unwrap();
         assert!(params.raw.is_none());
+    }
+
+    #[test]
+    fn diff_targets_statuses_and_hunks_round_trip() {
+        let ref_target = DiffTarget {
+            id: DiffTargetId::Ref {
+                name: "refs/heads/main".to_string(),
+            },
+            kind: DiffTargetKind::Branch,
+            label: "main".to_string(),
+            commit: "0123456789abcdef0123456789abcdef01234567".to_string(),
+            short_commit: "0123456".to_string(),
+            branch: None,
+            path: None,
+            dirty: false,
+            unavailable: false,
+            reason: None,
+        };
+        let worktree = DiffTarget {
+            id: DiffTargetId::Worktree {
+                path: "/code/favetto".to_string(),
+            },
+            kind: DiffTargetKind::Worktree,
+            label: "main (favetto)".to_string(),
+            commit: "89abcdef0123456789abcdef0123456789abcdef".to_string(),
+            short_commit: "89abcde".to_string(),
+            branch: Some("main".to_string()),
+            path: Some("/code/favetto".to_string()),
+            dirty: true,
+            unavailable: false,
+            reason: None,
+        };
+        let targets = ReposDiffTargetsResult {
+            repo: "favetto".to_string(),
+            path: "/code/favetto".to_string(),
+            available: true,
+            reason: None,
+            head: Some("89abcde".to_string()),
+            branch: Some("main".to_string()),
+            targets: vec![worktree.clone(), ref_target.clone()],
+        };
+        let json = serde_json::to_value(&targets).unwrap();
+        assert_eq!(json["targets"][0]["id"]["kind"], "worktree");
+        assert_eq!(json["targets"][1]["id"]["kind"], "ref");
+        assert!(json["targets"][1].get("path").is_none());
+        let back: ReposDiffTargetsResult = serde_json::from_value(json).unwrap();
+        assert_eq!(back, targets);
+
+        let summary = DiffFileSummary {
+            path: "src/main.rs".to_string(),
+            old_path: Some("src/lib.rs".to_string()),
+            status: DiffStatus::Renamed,
+            binary: false,
+            additions: 3,
+            deletions: 1,
+            mode_changed: true,
+            non_utf8: false,
+            symlink: false,
+            submodule: false,
+            truncated: false,
+        };
+        let diff = ReposDiffResult {
+            repo: "favetto".to_string(),
+            available: true,
+            reason: None,
+            revision: "d1.revision".to_string(),
+            base: Some(ref_target),
+            compare: Some(worktree),
+            files: vec![summary.clone()],
+            additions: 3,
+            deletions: 1,
+            truncated: false,
+        };
+        let json = serde_json::to_value(&diff).unwrap();
+        assert_eq!(json["files"][0]["status"], "renamed");
+        let back: ReposDiffResult = serde_json::from_value(json).unwrap();
+        assert_eq!(back, diff);
+
+        let hunk = DiffHunk {
+            old_start: 1,
+            old_len: 2,
+            new_start: 1,
+            new_len: 3,
+            section: Some("fn main() {".to_string()),
+            lines: vec![
+                DiffLine {
+                    kind: DiffLineKind::Context,
+                    old_lineno: Some(1),
+                    new_lineno: Some(1),
+                    text: "fn main() {".to_string(),
+                    no_newline: false,
+                },
+                DiffLine {
+                    kind: DiffLineKind::Removed,
+                    old_lineno: Some(2),
+                    new_lineno: None,
+                    text: "old();".to_string(),
+                    no_newline: false,
+                },
+                DiffLine {
+                    kind: DiffLineKind::Added,
+                    old_lineno: None,
+                    new_lineno: Some(2),
+                    text: "new();".to_string(),
+                    no_newline: true,
+                },
+            ],
+        };
+        let file = ReposDiffFileResult {
+            repo: "favetto".to_string(),
+            revision: "d1.revision".to_string(),
+            path: "src/main.rs".to_string(),
+            available: true,
+            stale: false,
+            reason: None,
+            file: Some(summary),
+            hunks: vec![hunk],
+            crlf: false,
+            truncated: false,
+        };
+        let json = serde_json::to_value(&file).unwrap();
+        assert_eq!(json["hunks"][0]["lines"][1]["kind"], "removed");
+        assert_eq!(json["hunks"][0]["lines"][2]["no_newline"], true);
+        let back: ReposDiffFileResult = serde_json::from_value(json).unwrap();
+        assert_eq!(back, file);
+
+        // Optional fields and context default cleanly.
+        let params: ReposDiffParams = serde_json::from_value(serde_json::json!({
+            "base": { "kind": "ref", "name": "refs/heads/main" },
+            "compare": { "kind": "worktree", "path": "/code/favetto" },
+        }))
+        .unwrap();
+        assert_eq!(params.repo, None);
+        assert_eq!(params.context_lines, None);
     }
 }

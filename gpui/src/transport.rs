@@ -298,6 +298,12 @@ typed_calls! {
     repos_list => ReposListCall,
     /// `repos.activate`.
     repos_activate => ReposActivateCall,
+    /// `repos.diff_targets`.
+    repos_diff_targets => ReposDiffTargetsCall,
+    /// `repos.diff`.
+    repos_diff => ReposDiffCall,
+    /// `repos.diff_file`.
+    repos_diff_file => ReposDiffFileCall,
     /// `files.list`.
     files_list => FilesListCall,
     /// `skills.list`.
@@ -440,6 +446,53 @@ mod tests {
                 assert!(request.params["name"].is_null());
             }
             other => panic!("expected a request frame, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn diff_requests_use_the_repo_diff_methods() {
+        let targets = encode_request::<ReposDiffTargetsCall>(
+            40,
+            &ReposDiffTargetsParams {
+                repo: Some("favetto".to_string()),
+            },
+        )
+        .expect("encode diff targets");
+        let diff = encode_request::<ReposDiffCall>(
+            41,
+            &ReposDiffParams {
+                repo: Some("favetto".to_string()),
+                base: DiffTargetId::Ref {
+                    name: "refs/heads/main".to_string(),
+                },
+                compare: DiffTargetId::Worktree {
+                    path: "/code/favetto".to_string(),
+                },
+                context_lines: Some(3),
+            },
+        )
+        .expect("encode diff");
+        let file = encode_request::<ReposDiffFileCall>(
+            42,
+            &ReposDiffFileParams {
+                repo: Some("favetto".to_string()),
+                revision: "d1.revision".to_string(),
+                path: "src/main.rs".to_string(),
+                context_lines: None,
+            },
+        )
+        .expect("encode diff file");
+
+        for (bytes, method_name) in [
+            (targets, method::REPOS_DIFF_TARGETS),
+            (diff, method::REPOS_DIFF),
+            (file, method::REPOS_DIFF_FILE),
+        ] {
+            let frame: Frame = rmp_serde::from_slice(&bytes).expect("decode frame");
+            match frame {
+                Frame::Request(request) => assert_eq!(request.method, method_name),
+                other => panic!("expected a request frame, got {other:?}"),
+            }
         }
     }
 

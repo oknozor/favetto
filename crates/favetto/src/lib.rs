@@ -48,6 +48,7 @@ mod db;
 mod event_bus;
 mod executor;
 mod git;
+mod git_diff;
 mod mcp;
 mod metrics;
 mod notify;

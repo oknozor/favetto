@@ -3574,6 +3574,122 @@ async fn repos_dispatch_add_list_activate_remove() {
 }
 
 #[tokio::test]
+async fn repos_diff_targets_diff_and_file_dispatch() {
+    let dir = temp_dir("repos-diff");
+    let tasks_dir = dir.join("tasks");
+    std::fs::create_dir_all(&tasks_dir).unwrap();
+    let repo = make_repo(&dir, "diffable");
+    std::fs::write(repo.join("a.txt"), "one\n").unwrap();
+
+    let run_git = |args: &[&str]| {
+        let output = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&repo)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    };
+    run_git(&["init", "-q", "-b", "main"]);
+    run_git(&["config", "user.name", "Favetto Test"]);
+    run_git(&["config", "user.email", "test@example.com"]);
+    run_git(&["add", "-A"]);
+    run_git(&["commit", "-qm", "initial"]);
+    run_git(&["tag", "v1"]);
+    std::fs::write(repo.join("a.txt"), "two\n").unwrap();
+    run_git(&["commit", "-qam", "second"]);
+    run_git(&["tag", "v2"]);
+
+    let state = test_state(&dir, &tasks_dir).await;
+    call_ok(
+        &state,
+        method::REPOS_ADD,
+        serde_json::json!({ "path": repo.to_string_lossy() }),
+    )
+    .await;
+
+    let targets = call_ok(
+        &state,
+        method::REPOS_DIFF_TARGETS,
+        serde_json::json!({ "repo": "diffable" }),
+    )
+    .await;
+    assert_eq!(targets["repo"], "diffable");
+    assert_eq!(targets["available"], true);
+    assert_eq!(targets["branch"], "main");
+    assert!(targets["targets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|target| target["kind"] == "worktree"));
+    assert!(targets["targets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|target| target["label"] == "v1"));
+
+    let diff = call_ok(
+        &state,
+        method::REPOS_DIFF,
+        serde_json::json!({
+            "repo": "diffable",
+            "base": { "kind": "ref", "name": "refs/tags/v1" },
+            "compare": { "kind": "ref", "name": "refs/tags/v2" },
+        }),
+    )
+    .await;
+    assert_eq!(diff["available"], true);
+    assert_eq!(diff["files"][0]["path"], "a.txt");
+    assert_eq!(diff["additions"], 1);
+    assert_eq!(diff["deletions"], 1);
+    let revision = diff["revision"].as_str().unwrap().to_string();
+
+    let file = call_ok(
+        &state,
+        method::REPOS_DIFF_FILE,
+        serde_json::json!({
+            "repo": "diffable",
+            "revision": revision,
+            "path": "a.txt",
+        }),
+    )
+    .await;
+    assert_eq!(file["available"], true);
+    assert_eq!(file["stale"], false);
+    assert!(file["hunks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|hunk| hunk["lines"].as_array().unwrap())
+        .any(|line| line["kind"] == "added" && line["text"] == "two"));
+
+    // A non-git repo is a typed unavailable result, not an internal error.
+    let plain = dir.join("plain");
+    std::fs::create_dir_all(&plain).unwrap();
+    let added = call_ok(
+        &state,
+        method::REPOS_ADD,
+        serde_json::json!({ "path": plain.to_string_lossy() }),
+    )
+    .await;
+    let plain_name = added["name"].as_str().unwrap().to_string();
+    let unavailable = call_ok(
+        &state,
+        method::REPOS_DIFF_TARGETS,
+        serde_json::json!({ "repo": plain_name }),
+    )
+    .await;
+    assert_eq!(unavailable["available"], false);
+    assert_eq!(unavailable["reason"], "not a git checkout");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
 async fn catalog_add_and_update_with_a_repo_qualified_name() {
     let dir = temp_dir("repos-catalog-add");
     let tasks_dir = dir.join("tasks");
