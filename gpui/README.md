@@ -135,7 +135,9 @@ an unavailable/proportional face is warned about in Settings. A missing `shell`
 falls back to `$SHELL`/the platform default, while a configured path is
 validated for existence/executability before spawn and a bad path shows a clear
 spawn error. New and restarted tabs use the current shell; existing tabs keep
-their spawn-time shell.
+their spawn-time shell. Closing the terminal, Files panel or a modal returns
+focus to the surface that owned it before opening; closing Files while the
+terminal is focused leaves the terminal focused.
 
 On the merged Inbox surface, `↑`/`↓` move over the pinned Needs you queue and
 the full run history (Home/End and PageUp/PageDown jump), `Enter` opens the
@@ -561,7 +563,7 @@ field blank keeps the shared token file.
 
 ```sh
 cargo fmt --check
-cargo clippy -- -D warnings
+cargo clippy --all-targets -- -D warnings
 cargo test
 ```
 

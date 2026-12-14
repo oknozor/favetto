@@ -1026,6 +1026,7 @@ impl CatalogView {
         );
 
         div()
+            .debug_selector(|| "catalog-preview-pane".to_string())
             .relative()
             .w(px(self.preview_width.width()))
             .flex_shrink_0()

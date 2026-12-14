@@ -678,6 +678,141 @@ mod tests {
     }
 
     #[test]
+    fn the_three_surfaces_fit_together_at_wide_narrow_and_minimum_windows() {
+        let sizes = [
+            (1920.0, 1080.0),
+            (1440.0, 900.0),
+            (1280.0, 800.0),
+            (NARROW_BREAKPOINT, 800.0),
+            (NARROW_BREAKPOINT - 1.0, 600.0),
+            (900.0, 600.0),
+        ];
+
+        for (width, height) in sizes {
+            let base = WorkspaceGeometry::new(viewport(width, height));
+
+            // Files + Terminal + Changes (no right dock): the Files dock and
+            // the bottom terminal must leave a working rectangle at or above
+            // both floors.
+            let files_decision = base
+                .with_left(files_panel())
+                .dock_or_drawer(DockSide::Left, FILES_PANEL_WIDTH);
+            if width < NARROW_BREAKPOINT {
+                assert!(
+                    !files_decision.is_docked(),
+                    "{width}x{height}: Files must be a drawer below the breakpoint"
+                );
+                assert_eq!(files_decision.size(), FILES_PANEL_WIDTH);
+            }
+            let mut all = base;
+            if files_decision.is_docked() {
+                assert!(files_decision.size() >= FILES_PANEL_MIN_WIDTH);
+                all = all.with_left(PanelSizing::new(
+                    files_decision.size(),
+                    FILES_PANEL_MIN_WIDTH,
+                    f32::MAX,
+                ));
+            }
+            let terminal_decision = all
+                .with_bottom(terminal_panel())
+                .dock_or_drawer(DockSide::Bottom, TERMINAL_PANEL_HEIGHT);
+            assert!(
+                terminal_decision.is_docked(),
+                "{width}x{height}: the terminal must dock at the minimum window"
+            );
+            assert!(terminal_decision.size() >= TERMINAL_PANEL_MIN_HEIGHT);
+            all = all.with_bottom(PanelSizing::new(
+                terminal_decision.size(),
+                TERMINAL_PANEL_MIN_HEIGHT,
+                f32::MAX,
+            ));
+            let content = all.content_rect();
+            assert!(
+                content.width >= WORKING_AREA_MIN_WIDTH,
+                "{width}x{height}: working width {}",
+                content.width
+            );
+            assert!(
+                content.height >= WORKING_AREA_MIN_HEIGHT,
+                "{width}x{height}: working height {}",
+                content.height
+            );
+
+            // Files + Detail on wide windows: Detail never drops below its
+            // minimum and Files falls back to a drawer when both cannot fit.
+            let wide = width >= NARROW_BREAKPOINT;
+            let detail = detail_panel(DETAIL_MIN_WIDTH);
+            let mut probe = base.with_left(files_panel());
+            if wide {
+                probe = probe.with_right(detail);
+            }
+            let detail_files = probe.dock_or_drawer(DockSide::Left, FILES_PANEL_WIDTH);
+            let mut layout = base;
+            if wide {
+                layout = layout.with_right(detail);
+            }
+            if detail_files.is_docked() {
+                assert!(detail_files.size() >= FILES_PANEL_MIN_WIDTH);
+                layout = layout.with_left(PanelSizing::new(
+                    detail_files.size(),
+                    FILES_PANEL_MIN_WIDTH,
+                    f32::MAX,
+                ));
+            }
+            let content = layout.content_rect();
+            if wide {
+                assert!(
+                    content.width >= WORKING_AREA_MIN_WIDTH,
+                    "{width}x{height}: Files + Detail left {} px",
+                    content.width
+                );
+                assert!(layout.right.unwrap().clamped_size() >= DETAIL_MIN_WIDTH);
+            } else {
+                assert!(!detail_files.is_docked());
+                assert_eq!(detail_files.size(), FILES_PANEL_WIDTH);
+                assert!(content.width >= WORKING_AREA_MIN_WIDTH);
+            }
+
+            // Files + Agent Sessions: a second left dock never overflows the
+            // conversation minimum.
+            let mut outer = base;
+            if files_decision.is_docked() {
+                outer = outer.with_left(PanelSizing::new(
+                    files_decision.size(),
+                    FILES_PANEL_MIN_WIDTH,
+                    f32::MAX,
+                ));
+            }
+            let inner = nested(&outer);
+            let session_decision = inner
+                .with_left(sessions_panel())
+                .dock_or_drawer(DockSide::Left, SESSION_PANEL_WIDTH);
+            if session_decision.is_docked() {
+                let mut agent = inner.with_left(PanelSizing::new(
+                    session_decision.size(),
+                    SESSION_PANEL_MIN_WIDTH,
+                    f32::MAX,
+                ));
+                assert!(session_decision.size() >= SESSION_PANEL_MIN_WIDTH);
+                assert!(
+                    agent.content_rect().width >= CONVERSATION_MIN_WIDTH,
+                    "{width}x{height}: conversation {} px",
+                    agent.content_rect().width
+                );
+                agent = agent.with_bottom(PanelSizing::new(
+                    terminal_decision.size(),
+                    TERMINAL_PANEL_MIN_HEIGHT,
+                    f32::MAX,
+                ));
+                assert!(agent.content_rect().height >= WORKING_AREA_MIN_HEIGHT);
+            } else {
+                assert_eq!(session_decision.size(), SESSION_PANEL_WIDTH);
+                assert!(inner.content_rect().width >= CONVERSATION_MIN_WIDTH);
+            }
+        }
+    }
+
+    #[test]
     fn the_panel_sizing_model_keeps_a_dragged_choice() {
         let default = files_panel();
         assert!(!default.user_set);

@@ -359,7 +359,9 @@ pub fn bindings() -> Vec<KeyBinding> {
         KeyBinding::new(
             "secondary-shift-p",
             TogglePalette,
-            Some("Root && !Palette && !Shortcuts && !Confirm"),
+            Some(
+                "Root && !Palette && !Shortcuts && !Confirm && !RepoPicker && !QuickTaskPicker && !Launch && !Oneshot && !Sheet && !Elicitation",
+            ),
         ),
         // The terminal panel is route-independent. It is unavailable while a
         // modal owns the keyboard, matching the quick-launch guard below.
@@ -457,7 +459,7 @@ pub fn bindings() -> Vec<KeyBinding> {
         KeyBinding::new(
             "g d",
             GoChanges,
-            Some("Root && !Palette && !Shortcuts && !Search && !Confirm"),
+            Some("Root && !Terminal && !Palette && !Shortcuts && !Search && !Confirm"),
         ),
         KeyBinding::new(
             "g a",
@@ -911,62 +913,62 @@ pub fn bindings() -> Vec<KeyBinding> {
         KeyBinding::new(
             "[",
             DiffPrevFile,
-            Some("Root && Changes && !Search && !TargetPicker && !Palette && !Shortcuts"),
+            Some("Root && Changes && !Terminal && !Search && !TargetPicker && !Palette && !Shortcuts"),
         ),
         KeyBinding::new(
             "]",
             DiffNextFile,
-            Some("Root && Changes && !Search && !TargetPicker && !Palette && !Shortcuts"),
+            Some("Root && Changes && !Terminal && !Search && !TargetPicker && !Palette && !Shortcuts"),
         ),
         KeyBinding::new(
             "up",
             DiffScrollUp,
-            Some("Root && Changes && !Search && !TargetPicker && !Palette && !Shortcuts"),
+            Some("Root && Changes && !Terminal && !Search && !TargetPicker && !Palette && !Shortcuts"),
         ),
         KeyBinding::new(
             "down",
             DiffScrollDown,
-            Some("Root && Changes && !Search && !TargetPicker && !Palette && !Shortcuts"),
+            Some("Root && Changes && !Terminal && !Search && !TargetPicker && !Palette && !Shortcuts"),
         ),
         KeyBinding::new(
             "pageup",
             DiffScrollPageUp,
-            Some("Root && Changes && !Search && !TargetPicker && !Palette && !Shortcuts"),
+            Some("Root && Changes && !Terminal && !Search && !TargetPicker && !Palette && !Shortcuts"),
         ),
         KeyBinding::new(
             "pagedown",
             DiffScrollPageDown,
-            Some("Root && Changes && !Search && !TargetPicker && !Palette && !Shortcuts"),
+            Some("Root && Changes && !Terminal && !Search && !TargetPicker && !Palette && !Shortcuts"),
         ),
         KeyBinding::new(
             "r",
             DiffRefresh,
-            Some("Root && Changes && !Search && !TargetPicker && !Palette && !Shortcuts"),
+            Some("Root && Changes && !Terminal && !Search && !TargetPicker && !Palette && !Shortcuts"),
         ),
         KeyBinding::new(
             "c",
             DiffCopyPatch,
-            Some("Root && Changes && !Search && !TargetPicker && !Palette && !Shortcuts"),
+            Some("Root && Changes && !Terminal && !Search && !TargetPicker && !Palette && !Shortcuts"),
         ),
         KeyBinding::new(
             "f",
             DiffFilter,
-            Some("Root && Changes && !Search && !TargetPicker && !Palette && !Shortcuts"),
+            Some("Root && Changes && !Terminal && !Search && !TargetPicker && !Palette && !Shortcuts"),
         ),
         // The target picker is a modal list inside Changes.
-        KeyBinding::new("up", DiffTargetUp, Some("Changes && TargetPicker")),
-        KeyBinding::new("down", DiffTargetDown, Some("Changes && TargetPicker")),
-        KeyBinding::new("tab", DiffTargetDown, Some("Changes && TargetPicker")),
-        KeyBinding::new("shift-tab", DiffTargetUp, Some("Changes && TargetPicker")),
+        KeyBinding::new("up", DiffTargetUp, Some("Changes && TargetPicker && !Terminal")),
+        KeyBinding::new("down", DiffTargetDown, Some("Changes && TargetPicker && !Terminal")),
+        KeyBinding::new("tab", DiffTargetDown, Some("Changes && TargetPicker && !Terminal")),
+        KeyBinding::new("shift-tab", DiffTargetUp, Some("Changes && TargetPicker && !Terminal")),
         KeyBinding::new(
             "enter",
             DiffTargetConfirm,
-            Some("Changes && TargetPicker"),
+            Some("Changes && TargetPicker && !Terminal"),
         ),
         KeyBinding::new(
             "escape",
             DiffTargetCancel,
-            Some("Changes && TargetPicker"),
+            Some("Changes && TargetPicker && !Terminal"),
         ),
         // The Ctrl+P quick-launch picker owns the keyboard while it is open.
         // These are registered after the generic list bindings so Enter and
@@ -1542,6 +1544,93 @@ mod tests {
             );
             let mentions_sheet = predicate.contains("Sheet") && !predicate.contains("!Sheet");
             assert_eq!(mentions_sheet, needs_sheet, "{action} sheet scoping");
+        }
+    }
+
+    #[test]
+    fn changes_and_global_shortcuts_stay_out_of_a_focused_terminal() {
+        let contexts = contexts();
+        for action in [
+            "GoChanges",
+            "DiffPrevFile",
+            "DiffNextFile",
+            "DiffScrollUp",
+            "DiffScrollDown",
+            "DiffScrollPageUp",
+            "DiffScrollPageDown",
+            "DiffRefresh",
+            "DiffCopyPatch",
+            "DiffFilter",
+            "DiffTargetUp",
+            "DiffTargetDown",
+            "DiffTargetConfirm",
+            "DiffTargetCancel",
+        ] {
+            let matching: Vec<_> = contexts.iter().filter(|(name, _)| name == action).collect();
+            assert!(!matching.is_empty(), "{action} has no binding");
+            assert!(
+                matching.iter().all(|(_, context)| context
+                    .as_deref()
+                    .is_some_and(|context| context.contains("!Terminal"))),
+                "{action} must not fire while the terminal owns the keyboard"
+            );
+        }
+        for action in [
+            "GoInbox",
+            "GoChanges",
+            "GoAgent",
+            "GoCatalog",
+            "GoWorkflows",
+            "GoSchedules",
+            "GoSettings",
+            "ListUp",
+            "ListDown",
+            "ListHome",
+            "ListEnd",
+            "ListPageUp",
+            "ListPageDown",
+            "ListOpen",
+            "Refresh",
+            "ToggleShortcuts",
+            "FocusNext",
+            "FocusPrev",
+            "CloseOverlay",
+        ] {
+            let matching: Vec<_> = contexts.iter().filter(|(name, _)| name == action).collect();
+            assert!(!matching.is_empty(), "{action} has no binding");
+            assert!(
+                matching.iter().any(|(_, context)| context
+                    .as_deref()
+                    .is_some_and(|context| context.contains("!Terminal"))),
+                "{action} must exclude a focused terminal"
+            );
+        }
+        // The shifted palette alias is the one palette chord that may fire
+        // from the terminal, but it still yields to every modal overlay.
+        let alias = bindings()
+            .into_iter()
+            .find(|binding| {
+                binding.action().name().ends_with("TogglePalette")
+                    && binding
+                        .keystrokes()
+                        .iter()
+                        .any(|stroke| stroke.key() == "p")
+            })
+            .expect("terminal palette alias");
+        let predicate = alias.predicate().expect("predicate").to_string();
+        assert!(!predicate.contains("!Terminal"));
+        for modal in [
+            "!Palette",
+            "!Shortcuts",
+            "!Confirm",
+            "!RepoPicker",
+            "!QuickTaskPicker",
+            "!Launch",
+            "!Oneshot",
+            "!Sheet",
+            "!Elicitation",
+        ] {
+            assert!(predicate.contains(modal), "palette alias misses {modal}");
         }
     }
 
