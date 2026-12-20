@@ -15,11 +15,13 @@ use axum::extract::State as AxumState;
 use axum::http::HeaderMap;
 use axum::response::IntoResponse;
 use futures_util::{SinkExt, StreamExt};
+use tokio::sync::mpsc;
 use tracing::{debug, error, info, warn};
 use uuid::Uuid;
 
 use favetto_core::worker::{
-    WorkerFrame, WorkerHello, WorkerHelloAck, WORKER_PROTOCOL_VERSION,
+    LeaseGrant, WorkerAgentLaunch, WorkerFrame, WorkerHello, WorkerHelloAck, WorkspaceSpec,
+    WORKER_PROTOCOL_VERSION,
 };
 
 use crate::db;
@@ -134,6 +136,39 @@ async fn serve_worker(
     let ack_bytes = rmp_serde::to_vec_named(&ack)?;
     sender.send(Message::Binary(ack_bytes.into())).await?;
 
+    // Channel for outgoing frames (lease grants, cancels, etc.).
+    let (out_tx, mut out_rx) = mpsc::channel::<WorkerFrame>(256);
+
+    // Spawn the frame sender task.
+    let send_task = tokio::spawn(async move {
+        while let Some(frame) = out_rx.recv().await {
+            let bytes = match rmp_serde::to_vec_named(&frame) {
+                Ok(b) => b,
+                Err(e) => {
+                    warn!(error = %e, "failed to encode worker frame");
+                    continue;
+                }
+            };
+            if sender.send(Message::Binary(bytes.into())).await.is_err() {
+                break;
+            }
+        }
+    });
+
+    // Spawn the lease dispatch task: periodically try to lease pending tasks
+    // to this worker.
+    let dispatch_state = state.clone();
+    let dispatch_tx = out_tx.clone();
+    let dispatch_task = tokio::spawn(async move {
+        let mut interval = tokio::time::interval(std::time::Duration::from_millis(500));
+        loop {
+            interval.tick().await;
+            if let Err(e) = try_dispatch_leases(&dispatch_state, worker_id, &dispatch_tx).await {
+                debug!(error = %e, "lease dispatch failed");
+            }
+        }
+    });
+
     // Main loop: handle incoming worker frames.
     loop {
         match receiver.next().await {
@@ -145,7 +180,7 @@ async fn serve_worker(
                         continue;
                     }
                 };
-                if let Err(e) = handle_worker_frame(&state, worker_id, frame, &mut sender).await {
+                if let Err(e) = handle_worker_frame(&state, worker_id, frame, &out_tx).await {
                     warn!(error = %e, "error handling worker frame");
                 }
             }
@@ -158,6 +193,9 @@ async fn serve_worker(
             None => break,
         }
     }
+
+    dispatch_task.abort();
+    send_task.abort();
 
     // Mark worker as lost on disconnect.
     db::mark_worker_lost(&state.db, worker_id).await?;
@@ -173,12 +211,172 @@ async fn serve_worker(
     Ok(())
 }
 
+/// Try to lease pending tasks to a specific worker.
+///
+/// Called periodically and after capacity updates. For each pending task that
+/// is compatible with the worker, atomically claims it and sends a lease grant.
+async fn try_dispatch_leases(
+    state: &Arc<State>,
+    worker_id: Uuid,
+    out_tx: &mpsc::Sender<WorkerFrame>,
+) -> anyhow::Result<()> {
+    // Check the worker has free capacity.
+    let Some(worker) = db::get_worker(&state.db, worker_id).await? else {
+        return Ok(());
+    };
+    if worker.status != "connected" || worker.draining || worker.free_slots == 0 {
+        return Ok(());
+    }
+
+    let ttl = time::Duration::milliseconds(state.config.distributed.lease_ttl_ms as i64);
+
+    // Try to lease up to the worker's free slots.
+    for _ in 0..worker.free_slots {
+        let Some(leased) = db::lease_next_task(&state.db, worker_id, ttl, None).await? else {
+            break;
+        };
+
+        info!(
+            lease_id = %leased.lease_id,
+            task_id = %leased.task.id,
+            task_name = %leased.task.name,
+            "leasing task to worker"
+        );
+
+        state
+            .emit_event(
+                favetto_core::model::EventKind::TaskLeased,
+                serde_json::json!({
+                    "lease_id": leased.lease_id,
+                    "worker_id": worker_id,
+                    "task_id": leased.task.id,
+                    "run_id": leased.run.id,
+                    "task_name": leased.task.name,
+                }),
+            )
+            .await;
+
+        // Build the lease grant. The prompt and workspace spec need to be
+        // resolved from the catalog — for now we send a minimal grant and
+        // the full resolution happens in Phase 2.
+        let grant = build_lease_grant(state, &leased).await?;
+        if out_tx.send(WorkerFrame::LeaseGrant(grant)).await.is_err() {
+            // Worker disconnected; the reaper will handle the expired lease.
+            break;
+        }
+    }
+    Ok(())
+}
+
+/// Build a lease grant from a leased task.
+///
+/// Resolves the catalog definition, renders the prompt, and computes the
+/// workspace spec. The lease is self-contained so the worker never needs
+/// catalog or database access.
+async fn build_lease_grant(
+    state: &Arc<State>,
+    leased: &db::LeasedTask,
+) -> anyhow::Result<LeaseGrant> {
+    let task = &leased.task;
+
+    // Look up the catalog definition.
+    let def = {
+        let catalog = state.catalog.read();
+        catalog.iter().find(|d| d.name == task.name).cloned()
+    };
+
+    let (prompt, agent_name, agent_config, permission_policy) = match &def {
+        Some(def) => {
+            // Render the prompt with the task's input variables.
+            let prompt = crate::template::render(&def.prompt, &task.input);
+
+            // Resolve the agent.
+            let agent_name = task
+                .agent
+                .clone()
+                .or_else(|| def.agent.clone())
+                .or_else(|| state.config.agent.default.clone())
+                .unwrap_or_default();
+
+            // Resolve the agent launch config.
+            let agent_config = state
+                .config
+                .agents
+                .get(&agent_name)
+                .map(|ac| WorkerAgentLaunch {
+                    command: ac.command.clone(),
+                    args: ac.args.clone(),
+                    env_names: ac.env.keys().cloned().collect(),
+                    env_overrides: std::collections::BTreeMap::new(),
+                    cwd: ac.cwd.as_ref().map(|p| p.display().to_string()),
+                })
+                .unwrap_or_else(|| WorkerAgentLaunch {
+                    command: agent_name.clone(),
+                    args: vec![],
+                    env_names: vec![],
+                    env_overrides: std::collections::BTreeMap::new(),
+                    cwd: None,
+                });
+
+            let permission_policy = def
+                .permission
+                .map(|p| format!("{p:?}").to_lowercase())
+                .unwrap_or_else(|| "deny".to_string());
+
+            (prompt, agent_name, agent_config, permission_policy)
+        }
+        None => (
+            String::new(),
+            task.agent.clone().unwrap_or_default(),
+            WorkerAgentLaunch {
+                command: String::new(),
+                args: vec![],
+                env_names: vec![],
+                env_overrides: std::collections::BTreeMap::new(),
+                cwd: None,
+            },
+            "deny".to_string(),
+        ),
+    };
+
+    // Build the workspace spec. For v1, use a branch name scoped by task+attempt.
+    // The full git remote resolution happens on the worker side.
+    let branch = format!("favetto/{}-{}-{}", task.name, task.id, task.attempt);
+    let workspace = WorkspaceSpec::Git {
+        remote: String::new(),
+        commit: "HEAD".to_string(),
+        reference: None,
+        submodules: false,
+        branch,
+    };
+
+    Ok(LeaseGrant {
+        lease_id: leased.lease_id,
+        run_id: leased.run.id,
+        task_id: task.id,
+        attempt: task.attempt,
+        task_name: task.name.clone(),
+        agent: agent_name,
+        agent_config,
+        prompt,
+        input: task.input.clone(),
+        prev_output: None,
+        permission_policy,
+        timeout_at: None,
+        workspace,
+        env: std::collections::BTreeMap::new(),
+        artifact_upload: None,
+        event_seq_start: 0,
+        lease_expires_at: leased.lease_expires_at.unix_timestamp_millis(),
+    })
+}
+
 /// Handle one incoming worker frame.
 async fn handle_worker_frame(
     state: &Arc<State>,
     worker_id: Uuid,
     frame: WorkerFrame,
-    sender: &mut futures_util::stream::SplitSink<WebSocket, Message>,
+    out_tx: &mpsc::Sender<WorkerFrame>,
 ) -> anyhow::Result<()> {
     match frame {
         WorkerFrame::Capacity(cap) => {
@@ -193,11 +391,11 @@ async fn handle_worker_frame(
                 db::renew_lease(&state.db, hb.lease_id, worker_id, ttl).await?;
             if !renewed {
                 // Lease was lost; inform the worker.
-                let lost = WorkerFrame::LeaseLost(favetto_core::worker::LeaseLost {
-                    lease_id: hb.lease_id,
-                });
-                let bytes = rmp_serde::to_vec_named(&lost)?;
-                sender.send(Message::Binary(bytes.into())).await?;
+                let _ = out_tx
+                    .send(WorkerFrame::LeaseLost(favetto_core::worker::LeaseLost {
+                        lease_id: hb.lease_id,
+                    }))
+                    .await;
             }
         }
         WorkerFrame::LeaseAccept(accept) => {
@@ -244,11 +442,11 @@ async fn handle_worker_frame(
             .await?;
             if !settled {
                 warn!(lease_id = %complete.lease_id, "settlement rejected: lease lost");
-                let lost = WorkerFrame::LeaseLost(favetto_core::worker::LeaseLost {
-                    lease_id: complete.lease_id,
-                });
-                let bytes = rmp_serde::to_vec_named(&lost)?;
-                sender.send(Message::Binary(bytes.into())).await?;
+                let _ = out_tx
+                    .send(WorkerFrame::LeaseLost(favetto_core::worker::LeaseLost {
+                        lease_id: complete.lease_id,
+                    }))
+                    .await;
             }
             // Record artifacts.
             for manifest in &complete.artifacts {
