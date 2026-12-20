@@ -23,6 +23,7 @@ struct LeaseTracker {
     active: Mutex<HashSet<Uuid>>,
     total_slots: u32,
     message_seq: Mutex<u64>,
+    draining: Mutex<bool>,
 }
 
 impl LeaseTracker {
@@ -31,6 +32,7 @@ impl LeaseTracker {
             active: Mutex::new(HashSet::new()),
             total_slots,
             message_seq: Mutex::new(0),
+            draining: Mutex::new(false),
         }
     }
 
@@ -54,6 +56,18 @@ impl LeaseTracker {
         let mut seq = self.message_seq.lock().await;
         *seq += 1;
         *seq
+    }
+
+    async fn set_draining(&self, draining: bool) {
+        *self.draining.lock().await = draining;
+    }
+
+    async fn is_draining(&self) -> bool {
+        *self.draining.lock().await
+    }
+
+    async fn active_count(&self) -> usize {
+        self.active.lock().await.len()
     }
 }
 
@@ -225,6 +239,20 @@ async fn handle_daemon_frame(
 ) {
     match frame {
         WorkerFrame::LeaseGrant(grant) => {
+            // Reject new leases when draining.
+            if tracker.is_draining().await {
+                info!(lease_id = %grant.lease_id, "rejecting lease: worker is draining");
+                let _ = out_tx
+                    .send(WorkerFrame::LeaseReject(
+                        favetto_core::worker::LeaseReject {
+                            lease_id: grant.lease_id,
+                            reason: "worker is draining".to_string(),
+                        },
+                    ))
+                    .await;
+                return;
+            }
+
             info!(
                 lease_id = %grant.lease_id,
                 task_name = %grant.task_name,
@@ -293,8 +321,19 @@ async fn handle_daemon_frame(
                 .await;
         }
         WorkerFrame::WorkerDrain(drain) => {
-            info!(reason = %drain.reason, "daemon requested drain");
-            // TODO: stop accepting new leases, finish existing ones.
+            info!(
+                reason = %drain.reason,
+                deadline_at = drain.deadline_at,
+                active = tracker.active_count().await,
+                "daemon requested drain"
+            );
+            tracker.set_draining(true).await;
+            // Advertise zero free slots so the daemon stops sending grants.
+            let _ = out_tx
+                .send(WorkerFrame::Capacity(WorkerCapacity { free_slots: 0 }))
+                .await;
+            // Existing leases continue; when they finish the tracker empties.
+            // The daemon will mark us lost when we disconnect after drain.
         }
         WorkerFrame::PermissionRequest(req) => {
             debug!(lease_id = %req.lease_id, request_id = %req.request_id, "permission request");
