@@ -8,6 +8,7 @@
 
 pub mod connection;
 pub mod runner;
+pub mod spool;
 pub mod workspace;
 
 use std::collections::BTreeMap;
