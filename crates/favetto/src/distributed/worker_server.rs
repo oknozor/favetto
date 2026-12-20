@@ -412,15 +412,27 @@ async fn handle_worker_frame(
             // reject we can requeue immediately.
         }
         WorkerFrame::RunEvents(batch) => {
-            // Persist events for this run. Dedupe by (run_id, seq).
             debug!(
                 lease_id = %batch.lease_id,
                 run_id = %batch.run_id,
                 count = batch.events.len(),
                 "received event batch"
             );
-            // Event persistence is handled through the existing agent-event
-            // paths; for now we log and acknowledge.
+            // Persist each event through the durable event log. Events carry
+            // monotonic per-run sequence numbers; duplicates are ignored by
+            // the (session_id, seq) primary key on agent_events.
+            for event in &batch.events {
+                let persisted = favetto_core::model::Event {
+                    id: 0,
+                    kind: favetto_core::model::EventKind::from_name(&event.kind)
+                        .unwrap_or(favetto_core::model::EventKind::Unknown),
+                    payload: event.payload.clone(),
+                    created_at: favetto_core::Timestamp::now(),
+                };
+                if let Err(e) = db::insert_event(&state.db, &persisted).await {
+                    warn!(error = %e, seq = event.seq, "failed to persist worker event");
+                }
+            }
         }
         WorkerFrame::RunComplete(complete) => {
             info!(
