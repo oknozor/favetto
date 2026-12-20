@@ -1,6 +1,7 @@
 //! Worker connection: persistent WebSocket to the daemon with reconnect
 //! backoff, heartbeat, and capacity advertising.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -8,24 +9,68 @@ use futures_util::{SinkExt, StreamExt};
 use tokio::sync::{mpsc, Mutex};
 use tokio_tungstenite::tungstenite::Message;
 use tracing::{debug, error, info, warn};
+use uuid::Uuid;
 
 use favetto_core::worker::{
-    WorkerAgentInfo, WorkerCapacity, WorkerFrame, WorkerHello, WORKER_PROTOCOL_VERSION,
+    LeaseHeartbeat, WorkerAgentInfo, WorkerCapacity, WorkerFrame, WorkerHello,
+    WORKER_PROTOCOL_VERSION,
 };
 
 use crate::worker::ResolvedWorkerConfig;
 
+/// Tracks active leases for heartbeat and capacity reporting.
+struct LeaseTracker {
+    active: Mutex<HashSet<Uuid>>,
+    total_slots: u32,
+    message_seq: Mutex<u64>,
+}
+
+impl LeaseTracker {
+    fn new(total_slots: u32) -> Self {
+        Self {
+            active: Mutex::new(HashSet::new()),
+            total_slots,
+            message_seq: Mutex::new(0),
+        }
+    }
+
+    async fn add(&self, lease_id: Uuid) -> u32 {
+        let mut active = self.active.lock().await;
+        active.insert(lease_id);
+        self.total_slots.saturating_sub(active.len() as u32)
+    }
+
+    async fn remove(&self, lease_id: Uuid) -> u32 {
+        let mut active = self.active.lock().await;
+        active.remove(&lease_id);
+        self.total_slots.saturating_sub(active.len() as u32)
+    }
+
+    async fn active_ids(&self) -> Vec<Uuid> {
+        self.active.lock().await.iter().copied().collect()
+    }
+
+    async fn next_seq(&self) -> u64 {
+        let mut seq = self.message_seq.lock().await;
+        *seq += 1;
+        *seq
+    }
+
+    async fn free_slots(&self) -> u32 {
+        let active = self.active.lock().await;
+        self.total_slots.saturating_sub(active.len() as u32)
+    }
+}
+
 /// Run the worker connection loop until interrupted.
 pub async fn run_worker(config: ResolvedWorkerConfig) -> anyhow::Result<()> {
-    let token = std::fs::read_to_string(&config.token_file)
-        .map_err(|e| {
-            anyhow::anyhow!(
-                "failed to read worker token from {}: {e}",
-                config.token_file.display()
-            )
-        })?
-        .trim()
-        .to_string();
+    let token = std::fs::read_to_string(&config.token_file).map_err(|e| {
+        anyhow::anyhow!(
+            "failed to read worker token from {}: {e}",
+            config.token_file.display()
+        )
+    })?;
+    let token = token.trim().to_string();
 
     let mut backoff = Duration::from_secs(1);
     const MAX_BACKOFF: Duration = Duration::from_secs(60);
@@ -46,18 +91,14 @@ pub async fn run_worker(config: ResolvedWorkerConfig) -> anyhow::Result<()> {
     }
 }
 
-async fn connect_and_serve(
-    config: &ResolvedWorkerConfig,
-    token: &str,
-) -> anyhow::Result<()> {
+async fn connect_and_serve(config: &ResolvedWorkerConfig, token: &str) -> anyhow::Result<()> {
     use tokio_tungstenite::connect_async;
     use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 
     let mut request = config.control_url.as_str().into_client_request()?;
-    request.headers_mut().insert(
-        "Authorization",
-        format!("Bearer {token}").parse()?,
-    );
+    request
+        .headers_mut()
+        .insert("Authorization", format!("Bearer {token}").parse()?);
 
     let (ws_stream, _) = connect_async(request).await?;
     let (mut sender, mut receiver) = ws_stream.split();
@@ -99,6 +140,8 @@ async fn connect_and_serve(
         "registered with daemon"
     );
 
+    let tracker = Arc::new(LeaseTracker::new(config.slots));
+
     // Channel for outgoing frames from lease runners.
     let (out_tx, mut out_rx) = mpsc::channel::<WorkerFrame>(256);
     let out_tx = Arc::new(out_tx);
@@ -106,6 +149,7 @@ async fn connect_and_serve(
     // Spawn the frame sender.
     let send_task = tokio::spawn(async move {
         while let Some(frame) = out_rx.recv().await {
+            // Track lease lifecycle for capacity reporting.
             let bytes = match rmp_serde::to_vec_named(&frame) {
                 Ok(b) => b,
                 Err(e) => {
@@ -126,42 +170,46 @@ async fn connect_and_serve(
         }))
         .await;
 
-    // Heartbeat task.
+    // Heartbeat task: send lease.heartbeat for each active lease.
     let heartbeat_tx = out_tx.clone();
+    let heartbeat_tracker = tracker.clone();
     let heartbeat_interval = Duration::from_millis(ack.heartbeat_interval_ms);
     let heartbeat_task = tokio::spawn(async move {
         let mut interval = tokio::time::interval(heartbeat_interval);
         loop {
             interval.tick().await;
-            // Worker-level heartbeat is implicit in any frame; we send
-            // capacity updates periodically as a liveness signal.
+            for lease_id in heartbeat_tracker.active_ids().await {
+                let seq = heartbeat_tracker.next_seq().await;
+                let _ = heartbeat_tx
+                    .send(WorkerFrame::LeaseHeartbeat(LeaseHeartbeat {
+                        lease_id,
+                        message_seq: seq,
+                    }))
+                    .await;
+            }
         }
     });
 
     // Main receive loop: handle daemon → worker frames.
     loop {
-        tokio::select! {
-            msg = receiver.next() => {
-                match msg {
-                    Some(Ok(Message::Binary(bytes))) => {
-                        let frame: WorkerFrame = match rmp_serde::from_slice(&bytes) {
-                            Ok(f) => f,
-                            Err(e) => {
-                                warn!(error = %e, "failed to decode daemon frame");
-                                continue;
-                            }
-                        };
-                        handle_daemon_frame(frame, &out_tx, config).await;
+        match receiver.next().await {
+            Some(Ok(Message::Binary(bytes))) => {
+                let frame: WorkerFrame = match rmp_serde::from_slice(&bytes) {
+                    Ok(f) => f,
+                    Err(e) => {
+                        warn!(error = %e, "failed to decode daemon frame");
+                        continue;
                     }
-                    Some(Ok(Message::Close(_))) => break,
-                    Some(Err(e)) => {
-                        debug!(error = %e, "socket error");
-                        break;
-                    }
-                    None => break,
-                    _ => continue,
-                }
+                };
+                handle_daemon_frame(frame, &out_tx, config, &tracker).await;
             }
+            Some(Ok(Message::Close(_))) => break,
+            Some(Err(e)) => {
+                debug!(error = %e, "socket error");
+                break;
+            }
+            None => break,
+            _ => continue,
         }
     }
 
@@ -175,6 +223,7 @@ async fn handle_daemon_frame(
     frame: WorkerFrame,
     out_tx: &Arc<mpsc::Sender<WorkerFrame>>,
     config: &ResolvedWorkerConfig,
+    tracker: &Arc<LeaseTracker>,
 ) {
     match frame {
         WorkerFrame::LeaseGrant(grant) => {
@@ -183,10 +232,13 @@ async fn handle_daemon_frame(
                 task_name = %grant.task_name,
                 "received lease grant"
             );
+
+            let lease_id = grant.lease_id;
+
             // Accept the lease.
             if out_tx
                 .send(WorkerFrame::LeaseAccept(favetto_core::worker::LeaseAccept {
-                    lease_id: grant.lease_id,
+                    lease_id,
                 }))
                 .await
                 .is_err()
@@ -194,11 +246,26 @@ async fn handle_daemon_frame(
                 warn!("failed to send lease.accept");
                 return;
             }
+
+            // Track the active lease and advertise updated capacity.
+            let free = tracker.add(lease_id).await;
+            let _ = out_tx
+                .send(WorkerFrame::Capacity(WorkerCapacity { free_slots: free }))
+                .await;
+
             // Spawn the lease runner.
             let out_tx = out_tx.clone();
+            let tracker = tracker.clone();
             let work_dir = config.work_dir.clone();
             tokio::spawn(async move {
-                if let Err(e) = crate::worker::runner::run_lease(grant, out_tx, work_dir).await {
+                let result =
+                    crate::worker::runner::run_lease(grant, out_tx.clone(), work_dir).await;
+                // Lease finished — remove from tracker and advertise capacity.
+                let free = tracker.remove(lease_id).await;
+                let _ = out_tx
+                    .send(WorkerFrame::Capacity(WorkerCapacity { free_slots: free }))
+                    .await;
+                if let Err(e) = result {
                     error!(error = %e, "lease runner failed");
                 }
             });
@@ -209,7 +276,10 @@ async fn handle_daemon_frame(
         }
         WorkerFrame::LeaseLost(lost) => {
             warn!(lease_id = %lost.lease_id, "lease lost");
-            // TODO: kill the local agent and clean up.
+            let free = tracker.remove(lost.lease_id).await;
+            let _ = out_tx
+                .send(WorkerFrame::Capacity(WorkerCapacity { free_slots: free }))
+                .await;
         }
         WorkerFrame::WorkerDrain(drain) => {
             info!(reason = %drain.reason, "daemon requested drain");

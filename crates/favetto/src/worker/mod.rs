@@ -12,12 +12,11 @@ pub mod workspace;
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::Arc;
 
 use anyhow::Context;
 use tracing::info;
 
-use favetto_core::config::{FavettoConfig, WorkerSettings};
+use favetto_core::config::FavettoConfig;
 
 use crate::cli::WorkerArgs;
 

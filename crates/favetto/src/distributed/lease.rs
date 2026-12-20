@@ -8,13 +8,10 @@
 use std::sync::Arc;
 use std::time::Duration as StdDuration;
 
-use sqlx::SqlitePool;
 use time::Duration as TimeDuration;
 use tokio::sync::broadcast;
 use tracing::{debug, info, warn};
 use uuid::Uuid;
-
-use favetto_core::worker::{LeaseId, WorkerId};
 
 use crate::db;
 use crate::state::State;

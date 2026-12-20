@@ -20,12 +20,11 @@ use tracing::{debug, error, info, warn};
 use uuid::Uuid;
 
 use favetto_core::worker::{
-    LeaseGrant, WorkerAgentLaunch, WorkerFrame, WorkerHello, WorkerHelloAck, WorkspaceSpec,
+    LeaseGrant, WorkerAgentLaunch, WorkerFrame, WorkerHelloAck, WorkspaceSpec,
     WORKER_PROTOCOL_VERSION,
 };
 
 use crate::db;
-use crate::distributed::scheduler::DistributedScheduler;
 use crate::state::State;
 
 /// Handle a `/worker` WebSocket upgrade request.

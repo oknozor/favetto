@@ -46,6 +46,7 @@ async fn prepare_git_workspace(
     // 3. Otherwise: git -C <mirror> fetch origin
     // 4. Create worktree: git -C <mirror> worktree add <work_dir>/runs/<task>-<attempt> <commit>
     // 5. Create branch: git -C <worktree> checkout -b <branch>
+    let _ = (remote, commit, branch, cache_dir, work_dir, task_id, attempt);
     anyhow::bail!("workspace preparation not yet implemented (Phase 2)")
 }
 
@@ -60,11 +61,13 @@ async fn prepare_bundle_workspace(
     attempt: u32,
 ) -> anyhow::Result<PathBuf> {
     // TODO: Phase 2 — download bundle, verify SHA-256, unpack into mirror.
+    let _ = (url, sha256, commit, branch, cache_dir, work_dir, task_id, attempt);
     anyhow::bail!("bundle workspace not yet implemented (Phase 2)")
 }
 
 /// Clean up a run workspace.
 pub async fn cleanup_workspace(path: &Path) -> anyhow::Result<()> {
     // TODO: Phase 2 — remove worktree, prune mirror if unused.
+    let _ = path;
     Ok(())
 }

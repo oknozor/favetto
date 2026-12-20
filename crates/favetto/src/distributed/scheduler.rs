@@ -11,8 +11,6 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use tracing::debug;
-
 use favetto_core::config::DistributedSettings;
 use favetto_core::worker::WorkerId;
 
