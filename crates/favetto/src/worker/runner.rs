@@ -6,19 +6,24 @@
 //! 3. Sends the prompt and captures output.
 //! 4. Settles the run (complete/failed) with output and usage.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
 
 use tokio::io::AsyncWriteExt;
-use tokio::process::Command;
-use tokio::sync::mpsc;
+use tokio::process::{Child, Command};
+use tokio::sync::{mpsc, Mutex};
 use tracing::{debug, error, info, warn};
+use uuid::Uuid;
 
 use favetto_core::model::{Failure, FailureKind};
 use favetto_core::worker::{LeaseGrant, RunComplete, RunFailed, WorkerFrame};
 
 use crate::worker::workspace;
+
+/// Registry of running child processes keyed by lease_id, for cancellation.
+pub type ProcessRegistry = Arc<Mutex<HashMap<Uuid, Arc<Mutex<Option<Child>>>>>>;
 
 /// Handle a single lease grant: prepare workspace, run agent, settle.
 pub async fn run_lease(
@@ -26,6 +31,7 @@ pub async fn run_lease(
     out_tx: Arc<mpsc::Sender<WorkerFrame>>,
     work_dir: PathBuf,
     cache_dir: PathBuf,
+    registry: ProcessRegistry,
 ) -> anyhow::Result<()> {
     info!(
         lease_id = %grant.lease_id,
@@ -34,7 +40,11 @@ pub async fn run_lease(
         "starting lease execution"
     );
 
-    let result = execute_lease(&grant, &work_dir, &cache_dir).await;
+    let lease_id = grant.lease_id;
+    let result = execute_lease(&grant, &work_dir, &cache_dir, &registry).await;
+
+    // Remove from registry.
+    registry.lock().await.remove(&lease_id);
 
     match result {
         Ok(output) => {
@@ -75,11 +85,34 @@ pub async fn run_lease(
     Ok(())
 }
 
+/// Kill a running lease's agent process.
+pub async fn cancel_lease(registry: &ProcessRegistry, lease_id: Uuid) -> bool {
+    let child = {
+        let reg = registry.lock().await;
+        reg.get(&lease_id).cloned()
+    };
+    if let Some(child) = child {
+        let mut guard = child.lock().await;
+        if let Some(mut c) = guard.take() {
+            if let Err(e) = c.kill().await {
+                warn!(error = %e, %lease_id, "failed to kill agent process");
+            }
+            info!(%lease_id, "killed agent process for cancelled lease");
+            true
+        } else {
+            false
+        }
+    } else {
+        false
+    }
+}
+
 /// Execute the lease: prepare workspace, spawn agent, capture output.
 async fn execute_lease(
     grant: &LeaseGrant,
     work_dir: &Path,
     cache_dir: &Path,
+    registry: &ProcessRegistry,
 ) -> anyhow::Result<serde_json::Value> {
     // Prepare the workspace.
     let task_id_str = grant.task_id.to_string();
@@ -118,6 +151,7 @@ async fn execute_lease(
     cmd.stdin(Stdio::piped());
     cmd.stdout(Stdio::piped());
     cmd.stderr(Stdio::piped());
+    cmd.kill_on_drop(true);
 
     // Apply environment overrides.
     for (k, v) in &grant.agent_config.env_overrides {
@@ -132,7 +166,7 @@ async fn execute_lease(
 
     debug!(command = %grant.agent_config.command, "spawning agent process");
 
-    let mut child = match cmd.spawn() {
+    let child = match cmd.spawn() {
         Ok(c) => c,
         Err(e) => {
             let _ = workspace::cleanup_workspace(&run_dir, None).await;
@@ -143,20 +177,36 @@ async fn execute_lease(
         }
     };
 
-    // Send the prompt to the agent's stdin.
-    if let Some(mut stdin) = child.stdin.take() {
-        if let Err(e) = stdin.write_all(grant.prompt.as_bytes()).await {
-            warn!(error = %e, "failed to write prompt to agent stdin");
-        }
-        let _ = stdin.shutdown().await;
-    }
+    // Register the child process for cancellation.
+    let child_slot = Arc::new(Mutex::new(Some(child)));
+    registry
+        .lock()
+        .await
+        .insert(grant.lease_id, child_slot.clone());
 
-    // Wait for the agent to finish, capturing output.
-    let output = match child.wait_with_output().await {
-        Ok(o) => o,
-        Err(e) => {
+    // Send the prompt to the agent's stdin, then take the child out of the
+    // slot and wait for it. The slot is left as None so cancel_lease knows
+    // the process is no longer tracked here.
+    let output = {
+        let mut guard = child_slot.lock().await;
+        let Some(mut child) = guard.take() else {
             let _ = workspace::cleanup_workspace(&run_dir, None).await;
-            anyhow::bail!("failed waiting for agent: {e}");
+            anyhow::bail!("child process slot unexpectedly empty");
+        };
+
+        if let Some(mut stdin) = child.stdin.take() {
+            if let Err(e) = stdin.write_all(grant.prompt.as_bytes()).await {
+                warn!(error = %e, "failed to write prompt to agent stdin");
+            }
+            let _ = stdin.shutdown().await;
+        }
+
+        match child.wait_with_output().await {
+            Ok(o) => o,
+            Err(e) => {
+                let _ = workspace::cleanup_workspace(&run_dir, None).await;
+                anyhow::bail!("failed waiting for agent: {e}");
+            }
         }
     };
 

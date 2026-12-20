@@ -136,6 +136,8 @@ async fn connect_and_serve(config: &ResolvedWorkerConfig, token: &str) -> anyhow
     );
 
     let tracker = Arc::new(LeaseTracker::new(config.slots));
+    let registry: crate::worker::runner::ProcessRegistry =
+        Arc::new(Mutex::new(std::collections::HashMap::new()));
 
     // Channel for outgoing frames from lease runners.
     let (out_tx, mut out_rx) = mpsc::channel::<WorkerFrame>(256);
@@ -196,7 +198,7 @@ async fn connect_and_serve(config: &ResolvedWorkerConfig, token: &str) -> anyhow
                         continue;
                     }
                 };
-                handle_daemon_frame(frame, &out_tx, config, &tracker).await;
+                handle_daemon_frame(frame, &out_tx, config, &tracker, &registry).await;
             }
             Some(Ok(Message::Close(_))) => break,
             Some(Err(e)) => {
@@ -219,6 +221,7 @@ async fn handle_daemon_frame(
     out_tx: &Arc<mpsc::Sender<WorkerFrame>>,
     config: &ResolvedWorkerConfig,
     tracker: &Arc<LeaseTracker>,
+    registry: &crate::worker::runner::ProcessRegistry,
 ) {
     match frame {
         WorkerFrame::LeaseGrant(grant) => {
@@ -251,12 +254,18 @@ async fn handle_daemon_frame(
             // Spawn the lease runner.
             let out_tx = out_tx.clone();
             let tracker = tracker.clone();
+            let registry = registry.clone();
             let work_dir = config.work_dir.clone();
             let cache_dir = config.cache_dir.clone();
             tokio::spawn(async move {
-                let result =
-                    crate::worker::runner::run_lease(*grant, out_tx.clone(), work_dir, cache_dir)
-                        .await;
+                let result = crate::worker::runner::run_lease(
+                    *grant,
+                    out_tx.clone(),
+                    work_dir,
+                    cache_dir,
+                    registry,
+                )
+                .await;
                 // Lease finished — remove from tracker and advertise capacity.
                 let free = tracker.remove(lease_id).await;
                 let _ = out_tx
@@ -269,10 +278,15 @@ async fn handle_daemon_frame(
         }
         WorkerFrame::LeaseCancel(cancel) => {
             info!(lease_id = %cancel.lease_id, reason = %cancel.reason, "lease cancelled");
-            // TODO: kill the local agent for this lease.
+            crate::worker::runner::cancel_lease(registry, cancel.lease_id).await;
+            let free = tracker.remove(cancel.lease_id).await;
+            let _ = out_tx
+                .send(WorkerFrame::Capacity(WorkerCapacity { free_slots: free }))
+                .await;
         }
         WorkerFrame::LeaseLost(lost) => {
             warn!(lease_id = %lost.lease_id, "lease lost");
+            crate::worker::runner::cancel_lease(registry, lost.lease_id).await;
             let free = tracker.remove(lost.lease_id).await;
             let _ = out_tx
                 .send(WorkerFrame::Capacity(WorkerCapacity { free_slots: free }))
