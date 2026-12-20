@@ -19,6 +19,7 @@ use crate::db;
 use crate::event_bus::{EventBus, ServerPush};
 use crate::mcp::McpRegistry;
 use crate::metrics::Metrics;
+use crate::oauth::OAuthClient;
 use crate::pair::PairStore;
 use crate::repos::KnownRepo;
 use crate::tasks::TaskDef;
@@ -76,6 +77,10 @@ pub struct State {
     /// Receiver half of [`Self::repo_watch_tx`], taken exactly once by
     /// [`crate::repo_watch::spawn`].
     pub(crate) repo_watch_rx: parking_lot::Mutex<Option<tokio::sync::mpsc::UnboundedReceiver<()>>>,
+    /// OAuth/OIDC client for validating ID tokens. `None` when OAuth is disabled.
+    pub oauth_client: tokio::sync::RwLock<Option<Arc<OAuthClient>>>,
+    /// In-memory store for OAuth session state (CSRF, nonce).
+    pub oauth_sessions: crate::oauth::SessionStore,
 }
 
 /// Arguments for [`State::new`], grouped into a struct so the constructor's
@@ -133,6 +138,8 @@ impl State {
             watch_rx: parking_lot::Mutex::new(Some(watch_rx)),
             repo_watch_tx,
             repo_watch_rx: parking_lot::Mutex::new(Some(repo_watch_rx)),
+            oauth_client: tokio::sync::RwLock::new(None),
+            oauth_sessions: std::sync::Arc::new(tokio::sync::RwLock::new(std::collections::HashMap::new())),
         }
     }
 

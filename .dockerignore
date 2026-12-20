@@ -1,0 +1,13 @@
+target/
+.git/
+.favetto/
+docs/node_modules/
+docs/.vitepress/cache/
+docs/.vitepress/dist/
+fuzz/target/
+fuzz/corpus/
+fuzz/artifacts/
+fuzz/coverage/
+*.rs.bk
+workdir/
+gpui/

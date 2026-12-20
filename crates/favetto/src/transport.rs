@@ -76,13 +76,8 @@ pub(crate) fn rpc_routes(limit: usize) -> Router<Arc<State>> {
 }
 
 /// True when `headers` carries a valid `Authorization: Bearer <token>`.
-fn authorized(state: &State, headers: &HeaderMap) -> bool {
-    headers
-        .get(axum::http::header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.strip_prefix("Bearer "))
-        .map(|t| state.token.verify(t))
-        .unwrap_or(false)
+async fn authorized(state: &State, headers: &HeaderMap) -> bool {
+    crate::server::bearer_authorized_with_oauth(headers, state).await
 }
 
 fn unauthorized() -> Response {
@@ -96,9 +91,7 @@ pub async fn ws_handler(
     headers: HeaderMap,
     ws: WebSocketUpgrade,
 ) -> Response {
-    // `server::bearer_authorized` is the single source of truth shared with the
-    // SSE handler.
-    if !crate::server::bearer_authorized(&headers, &state.token) {
+    if !crate::server::bearer_authorized_with_oauth(&headers, &state).await {
         return unauthorized();
     }
 
@@ -114,7 +107,7 @@ pub async fn rpc_handler(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    if !authorized(&state, &headers) {
+    if !authorized(&state, &headers).await {
         return unauthorized();
     }
 

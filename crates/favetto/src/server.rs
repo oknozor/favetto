@@ -423,7 +423,7 @@ pub async fn events_handler(
     headers: HeaderMap,
     Query(query): Query<EventsQuery>,
 ) -> AxumResponse {
-    if !bearer_authorized(&headers, &state.token) {
+    if !bearer_authorized_with_oauth(&headers, &state).await {
         return (StatusCode::UNAUTHORIZED, "missing or invalid bearer token").into_response();
     }
     let cursor = last_event_id(&headers).or(query.last_event_id);
@@ -476,15 +476,18 @@ fn last_event_id(headers: &HeaderMap) -> Option<i64> {
         .and_then(|v| v.trim().parse::<i64>().ok())
 }
 
-/// True when `headers` carries a valid `Authorization: Bearer <token>`.
-/// Single source of truth shared with `transport::ws_handler`.
-pub fn bearer_authorized(headers: &HeaderMap, token: &favetto_core::auth::Token) -> bool {
-    headers
+/// Async version of bearer authorization that also validates OAuth/OIDC ID tokens.
+/// Returns true when the bearer token is either the static token or a valid OIDC ID token.
+pub async fn bearer_authorized_with_oauth(headers: &HeaderMap, state: &State) -> bool {
+    let Some(token_str) = headers
         .get(axum::http::header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.strip_prefix("Bearer "))
-        .map(|t| token.verify(t))
-        .unwrap_or(false)
+    else {
+        return false;
+    };
+
+    crate::oauth::validate_bearer_token(state, token_str).await
 }
 
 /// Deserialize request `params` into a typed struct, surfacing serde's message as

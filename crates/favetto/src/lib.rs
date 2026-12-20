@@ -29,6 +29,7 @@ pub mod auth;
 pub mod cli;
 pub mod daemon;
 pub mod docgen;
+pub mod oauth;
 pub mod pair;
 pub mod user;
 pub mod validate;

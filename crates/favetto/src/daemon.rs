@@ -270,7 +270,10 @@ pub async fn run(args: DaemonArgs) -> anyhow::Result<()> {
     let unix_state = state.clone();
     let unix_task = tokio::spawn(async move { transport::serve_unix(&socket, unix_state).await });
 
-    let app = http_app(&state);
+    // Initialize OAuth client if enabled.
+    let oauth_enabled = crate::oauth::initialize_oauth_client(&state).await;
+
+    let app = http_app(&state, oauth_enabled);
     let http_task = tokio::spawn(async move { transport::serve_http(&listen, app).await });
 
     tracing::info!("daemon started (ctrl-c or SIGTERM to stop)");
@@ -332,13 +335,18 @@ async fn ctrl_c() -> &'static str {
 }
 
 /// Assemble the daemon's HTTP/WebSocket router.
-pub(crate) fn http_app(state: &Arc<State>) -> Router {
-    let app = Router::new()
+pub(crate) fn http_app(state: &Arc<State>, oauth_enabled: bool) -> Router {
+    let mut app = Router::new()
         .merge(transport::routes())
         .route("/events", get(crate::server::events_handler))
         .route("/metrics", get(crate::metrics::metrics_handler))
         .merge(crate::auth::routes())
         .merge(crate::pair::routes());
+
+    // Mount OAuth routes when enabled.
+    if oauth_enabled {
+        app = app.merge(crate::oauth::routes());
+    }
 
     // Mount the /worker endpoint only when distributed mode is enabled.
     if state.config.distributed.enabled {

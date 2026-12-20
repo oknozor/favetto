@@ -1,0 +1,275 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: favetto
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: favetto-config
+  namespace: favetto
+data:
+  config.toml: |
+    [daemon]
+    listen = "0.0.0.0:7878"
+
+    [auth]
+    login_rate_limit = 5
+    login_window_secs = 300
+    require_tls = true
+
+    [auth.oauth]
+    enabled = true
+    issuer = "https://pocketid.example.com"
+    client_id = "favetto"
+    # client_secret should be set via secret, not here
+    external_url = "https://favetto.example.com"
+    scopes = ["openid", "profile", "email"]
+
+    [distributed]
+    enabled = true
+    lease_ttl_ms = 30000
+    heartbeat_interval_ms = 10000
+    sweep_interval_ms = 2000
+    max_leases_per_worker = 100
+    require_tls = true
+
+    [executor]
+    parallel = true
+    max_concurrency = 4
+    worktree = true
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: favetto-secrets
+  namespace: favetto
+type: Opaque
+stringData:
+  oauth-client-secret: "CHANGE_ME"
+  worker-token: "CHANGE_ME"
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: favetto-daemon
+  namespace: favetto
+  labels:
+    app: favetto-daemon
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: favetto-daemon
+  template:
+    metadata:
+      labels:
+        app: favetto-daemon
+    spec:
+      containers:
+      - name: favetto
+        image: favetto:latest
+        imagePullPolicy: IfNotPresent
+        args:
+        - daemon
+        - --listen
+        - "0.0.0.0:7878"
+        - --data-dir
+        - /data
+        - --tasks-dir
+        - /config/tasks
+        ports:
+        - containerPort: 7878
+          name: http
+        env:
+        - name: RUST_LOG
+          value: "favetto=info"
+        - name: FAVETTO_DATA_DIR
+          value: /data
+        - name: FAVETTO_CONFIG
+          value: /config/config.toml
+        - name: FAVETTO_TASKS_DIR
+          value: /config/tasks
+        volumeMounts:
+        - name: config
+          mountPath: /config
+          readOnly: true
+        - name: data
+          mountPath: /data
+        - name: tasks
+          mountPath: /config/tasks
+        - name: secrets
+          mountPath: /secrets
+          readOnly: true
+        resources:
+          requests:
+            memory: "256Mi"
+            cpu: "250m"
+          limits:
+            memory: "1Gi"
+            cpu: "1000m"
+        livenessProbe:
+          httpGet:
+            path: /metrics
+            port: 7878
+          initialDelaySeconds: 10
+          periodSeconds: 30
+        readinessProbe:
+          httpGet:
+            path: /metrics
+            port: 7878
+          initialDelaySeconds: 5
+          periodSeconds: 10
+      volumes:
+      - name: config
+        configMap:
+          name: favetto-config
+      - name: data
+        persistentVolumeClaim:
+          claimName: favetto-data
+      - name: tasks
+        persistentVolumeClaim:
+          claimName: favetto-tasks
+      - name: secrets
+        secret:
+          secretName: favetto-secrets
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: favetto-worker
+  namespace: favetto
+  labels:
+    app: favetto-worker
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: favetto-worker
+  template:
+    metadata:
+      labels:
+        app: favetto-worker
+    spec:
+      containers:
+      - name: favetto-worker
+        image: favetto:latest
+        imagePullPolicy: IfNotPresent
+        args:
+        - worker
+        - --control
+        - "wss://favetto-daemon.favetto.svc.cluster.local:7878/worker"
+        - --name
+        - "$(HOSTNAME)"
+        - --slots
+        - "4"
+        - --work-dir
+        - /work/runs
+        - --cache-dir
+        - /work/repos
+        - --spool-dir
+        - /data/spool
+        - --token-file
+        - /secrets/worker-token
+        env:
+        - name: RUST_LOG
+          value: "favetto=info"
+        - name: FAVETTO_DATA_DIR
+          value: /data
+        - name: HOSTNAME
+          valueFrom:
+            fieldRef:
+              fieldPath: metadata.name
+        volumeMounts:
+        - name: data
+          mountPath: /data
+        - name: work
+          mountPath: /work
+        - name: secrets
+          mountPath: /secrets
+          readOnly: true
+        resources:
+          requests:
+            memory: "512Mi"
+            cpu: "500m"
+          limits:
+            memory: "2Gi"
+            cpu: "2000m"
+      volumes:
+      - name: data
+        emptyDir: {}
+      - name: work
+        emptyDir: {}
+      - name: secrets
+        secret:
+          secretName: favetto-secrets
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: favetto-daemon
+  namespace: favetto
+  labels:
+    app: favetto-daemon
+spec:
+  type: ClusterIP
+  ports:
+  - port: 7878
+    targetPort: 7878
+    protocol: TCP
+    name: http
+  selector:
+    app: favetto-daemon
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: favetto
+  namespace: favetto
+  annotations:
+    cert-manager.io/cluster-issuer: letsencrypt-prod
+    nginx.ingress.kubernetes.io/ssl-redirect: "true"
+    nginx.ingress.kubernetes.io/proxy-body-size: "100m"
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
+spec:
+  ingressClassName: nginx
+  tls:
+  - hosts:
+    - favetto.example.com
+    secretName: favetto-tls
+  rules:
+  - host: favetto.example.com
+    http:
+      paths:
+      - path: /
+        pathType: Prefix
+        backend:
+          service:
+            name: favetto-daemon
+            port:
+              number: 7878
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: favetto-data
+  namespace: favetto
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 10Gi
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: favetto-tasks
+  namespace: favetto
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 1Gi

@@ -1,0 +1,61 @@
+services:
+  favetto-daemon:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: favetto-daemon
+    ports:
+      - "7878:7878"
+    volumes:
+      - favetto-data:/data
+      - ./config.example.toml:/config/config.toml:ro
+      - favetto-tasks:/config/tasks
+      - favetto-work:/work
+    environment:
+      - RUST_LOG=favetto=info
+      - FAVETTO_DATA_DIR=/data
+      - FAVETTO_CONFIG=/config/config.toml
+      - FAVETTO_TASKS_DIR=/config/tasks
+    command: ["daemon", "--listen", "0.0.0.0:7878", "--data-dir", "/data", "--tasks-dir", "/config/tasks"]
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:7878/metrics"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 10s
+
+  favetto-worker:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: favetto-worker
+    volumes:
+      - favetto-worker-data:/data
+      - favetto-worker-work:/work
+      - ./config.example.toml:/config/config.toml:ro
+    environment:
+      - RUST_LOG=favetto=info
+      - FAVETTO_DATA_DIR=/data
+      - FAVETTO_CONFIG=/config/config.toml
+    command: [
+      "worker",
+      "--control", "ws://favetto-daemon:7878/worker",
+      "--name", "worker-01",
+      "--slots", "4",
+      "--work-dir", "/work/runs",
+      "--cache-dir", "/work/repos",
+      "--spool-dir", "/data/spool",
+      "--token-file", "/data/worker-token"
+    ]
+    depends_on:
+      favetto-daemon:
+        condition: service_healthy
+    restart: unless-stopped
+
+volumes:
+  favetto-data:
+  favetto-tasks:
+  favetto-work:
+  favetto-worker-data:
+  favetto-worker-work:

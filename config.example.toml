@@ -121,6 +121,19 @@ login_rate_limit = 5     # failed logins per (username, client) before lockout (
 login_window_secs = 300  # window over which login failures accumulate
 require_tls = false      # reject non-loopback logins that did not arrive over HTTPS
 
+# OAuth/OIDC identity provider (e.g. PocketId, Keycloak, Authentik).
+# When enabled, clients can authenticate via an external OIDC provider.
+# The daemon discovers endpoints via `<issuer>/.well-known/openid-configuration`.
+# [auth.oauth]
+# enabled = false
+# issuer = "https://pocketid.example.com"
+# client_id = "favetto"
+# client_secret = "your-client-secret"
+# external_url = "https://favetto.example.com"  # used to build the redirect URI
+# scopes = ["openid", "profile", "email"]
+# audience = "favetto"  # defaults to client_id
+# claim_mappings = ["groups=favetto-users:admin"]  # optional: require specific claims
+
 # Task executor concurrency + isolation.
 [executor]
 parallel = true            # run tasks concurrently (default false = one at a time)

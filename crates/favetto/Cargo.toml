@@ -66,6 +66,7 @@ url = "2"
 
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
 notify = "8.2.0"
+jsonwebtoken = "9"
 
 [dev-dependencies]
 favetto-mcp = { path = "../favetto-mcp" }

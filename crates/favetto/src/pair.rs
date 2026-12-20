@@ -64,7 +64,7 @@ fn random_code() -> String {
 /// `POST /pair/generate` — mint a pairing code. Requires a valid bearer token so
 /// the endpoint can no longer dispense the token to an unauthenticated caller.
 async fn generate(AxumState(state): AxumState<Arc<State>>, headers: HeaderMap) -> Response {
-    if !crate::server::bearer_authorized(&headers, &state.token) {
+    if !crate::server::bearer_authorized_with_oauth(&headers, &state).await {
         return (StatusCode::UNAUTHORIZED, "missing or invalid bearer token").into_response();
     }
     let code = random_code();

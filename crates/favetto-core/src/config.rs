@@ -91,6 +91,11 @@ pub struct AuthSettings {
     /// Reject non-loopback logins that did not arrive over HTTPS.
     #[serde(default)]
     pub require_tls: bool,
+    /// OAuth/OIDC identity provider settings. When enabled, clients can
+    /// authenticate via an external OIDC provider (e.g. PocketId) instead of
+    /// username/password.
+    #[serde(default)]
+    pub oauth: OAuthSettings,
 }
 
 impl Default for AuthSettings {
@@ -99,8 +104,56 @@ impl Default for AuthSettings {
             login_rate_limit: default_login_rate_limit(),
             login_window_secs: default_login_window_secs(),
             require_tls: false,
+            oauth: OAuthSettings::default(),
         }
     }
+}
+
+/// OAuth/OIDC identity provider settings.
+///
+/// When `enabled` is true, the daemon exposes `/auth/oauth/login` and
+/// `/auth/oauth/callback` endpoints and accepts OIDC ID tokens as bearer
+/// tokens on the `/rpc` and `/worker` endpoints. The provider must support
+/// OIDC discovery at `<issuer>/.well-known/openid-configuration`.
+#[derive(Debug, Clone, Default, JsonSchema, Serialize, Deserialize)]
+pub struct OAuthSettings {
+    /// Enable OAuth/OIDC authentication.
+    #[serde(default)]
+    pub enabled: bool,
+    /// OIDC issuer URL (e.g. `https://pocketid.example.com`). The daemon
+    /// discovers endpoints via `<issuer>/.well-known/openid-configuration`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub issuer: Option<String>,
+    /// OAuth client ID registered with the provider.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_id: Option<String>,
+    /// OAuth client secret registered with the provider.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_secret: Option<String>,
+    /// Public base URL of this daemon, used to build the OAuth redirect URI
+    /// (e.g. `https://favetto.example.com`). The redirect URI will be
+    /// `<external_url>/auth/oauth/callback`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub external_url: Option<String>,
+    /// OAuth scopes to request (default: `openid profile email`).
+    #[serde(default = "default_oauth_scopes")]
+    pub scopes: Vec<String>,
+    /// Expected audience for ID token validation. Defaults to `client_id`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audience: Option<String>,
+    /// Map OIDC claims to favetto roles. When set, only users whose claims
+    /// match are allowed. Format: `claim_name=claim_value:role`.
+    /// Example: `groups=favetto-users:admin`
+    #[serde(default)]
+    pub claim_mappings: Vec<String>,
+}
+
+fn default_oauth_scopes() -> Vec<String> {
+    vec![
+        "openid".to_string(),
+        "profile".to_string(),
+        "email".to_string(),
+    ]
 }
 
 /// TUI-only settings. The daemon parses but ignores this section.
