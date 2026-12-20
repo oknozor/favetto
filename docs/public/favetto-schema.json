@@ -108,6 +108,31 @@
         "login_window_secs": 300,
         "require_tls": false
       }
+    },
+    "distributed": {
+      "description": "Distributed execution control-plane settings. When disabled (default),\nall tasks run locally and `/worker` connections are rejected.",
+      "$ref": "#/$defs/DistributedSettings",
+      "default": {
+        "enabled": false,
+        "lease_ttl_ms": 30000,
+        "heartbeat_interval_ms": 10000,
+        "sweep_interval_ms": 2000,
+        "max_leases_per_worker": 100,
+        "artifact_dir": "~/.local/share/favetto/artifacts",
+        "require_tls": false,
+        "limits": {}
+      }
+    },
+    "worker": {
+      "description": "Worker-side settings for `favetto worker`. Ignored by the daemon.",
+      "$ref": "#/$defs/WorkerSettings",
+      "default": {
+        "slots": 10,
+        "work_dir": "~/.local/share/favetto/worker/runs",
+        "cache_dir": "~/.local/share/favetto/worker/repos",
+        "spool_dir": "~/.local/share/favetto/worker/spool",
+        "labels": {}
+      }
     }
   },
   "$defs": {
@@ -830,6 +855,131 @@
           "description": "Reject non-loopback logins that did not arrive over HTTPS.",
           "type": "boolean",
           "default": false
+        }
+      }
+    },
+    "DistributedSettings": {
+      "description": "Distributed execution control-plane settings (`[distributed]`).\n\nWhen `enabled` is false (the default), the daemon runs all tasks locally\nexactly as before and rejects any `/worker` connection. Enabling distributed\nmode lets remote workers dial out over WebSocket and lease tasks.",
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "description": "Master switch for distributed execution. Default false.",
+          "type": "boolean",
+          "default": false
+        },
+        "lease_ttl_ms": {
+          "description": "Lease time-to-live in milliseconds. Default 30 s.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "default": 30000
+        },
+        "heartbeat_interval_ms": {
+          "description": "Worker heartbeat interval in milliseconds. Default 10 s.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "default": 10000
+        },
+        "sweep_interval_ms": {
+          "description": "Lease reaper sweep interval in milliseconds. Default 2 s.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "default": 2000
+        },
+        "max_leases_per_worker": {
+          "description": "Maximum concurrent leases the daemon grants a single worker.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "default": 100
+        },
+        "artifact_dir": {
+          "description": "Directory for uploaded artifacts (bundles, patches, output files).",
+          "type": "string",
+          "default": "~/.local/share/favetto/artifacts"
+        },
+        "require_tls": {
+          "description": "Require TLS (wss://) for non-loopback worker connections.",
+          "type": "boolean",
+          "default": false
+        },
+        "limits": {
+          "description": "Per-agent / per-provider / per-model concurrency caps applied on top of\nworker slots. Keys are agent names, `provider:<name>`, or `model:<id>`.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0
+          },
+          "default": {}
+        },
+        "max_leases_per_root": {
+          "description": "Optional cap on active leases per workflow root, for fairness.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        }
+      }
+    },
+    "WorkerSettings": {
+      "description": "Worker-side settings (`[worker]`), used by `favetto worker`.\n\nThe worker dials out to the daemon; it never opens inbound ports. Secrets\n(API keys, git credentials) stay in the worker's own environment or config\nand are never sent to the daemon.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "description": "Stable worker name (default: hostname).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "slots": {
+          "description": "Maximum concurrent ACP processes this worker runs.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "default": 10
+        },
+        "work_dir": {
+          "description": "Directory for per-run worktrees/checkouts.",
+          "type": "string",
+          "default": "~/.local/share/favetto/worker/runs"
+        },
+        "cache_dir": {
+          "description": "Directory for bare repo mirrors (one per canonical remote).",
+          "type": "string",
+          "default": "~/.local/share/favetto/worker/repos"
+        },
+        "spool_dir": {
+          "description": "Directory for the local event/outcome spool across disconnects.",
+          "type": "string",
+          "default": "~/.local/share/favetto/worker/spool"
+        },
+        "labels": {
+          "description": "Free-form labels for scheduling (region, arch, repo, tier, …).",
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {}
+        },
+        "control_url": {
+          "description": "Daemon worker endpoint URL (e.g. `wss://favetto.example.com/worker`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "token_file": {
+          "description": "Path to the worker credential file (mode 0600).",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       }
     }

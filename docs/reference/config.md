@@ -17,6 +17,8 @@ Every section is optional; favetto falls back to built-in defaults for anything 
 | `git` | GitSettings | `{}` | no | Non-interactive git provisioning for agent processes. Defaults to `signing = "off"`, which forces `commit.gpgsign = false` so an agent commit can never block on an interactive pinentry/askpass prompt. |
 | `tui` | TuiSettings | `{"sound":{"enabled":true,"player":"auto","min_interval_ms":400,"only_when_unfocused":false,"events":{"attention":"none","awaiting_input":"attention","task_failed":"failure","task_finished":"success","task_started":"none"}},"theme":"opencode","theme_mode":"system","show_header":true,"show_footer":true}` | no | Client-side TUI settings. Ignored by the daemon, which reads the same file. |
 | `auth` | AuthSettings | `{"login_rate_limit":5,"login_window_secs":300,"require_tls":false}` | no | Authentication settings for the username/password login policy. |
+| `distributed` | DistributedSettings | `{"enabled":false,"lease_ttl_ms":30000,"heartbeat_interval_ms":10000,"sweep_interval_ms":2000,"max_leases_per_worker":100,"artifact_dir":"~/.local/share/favetto/artifacts","require_tls":false,"limits":{}}` | no | Distributed execution control-plane settings. When disabled (default), all tasks run locally and `/worker` connections are rejected. |
+| `worker` | WorkerSettings | `{"slots":10,"work_dir":"~/.local/share/favetto/worker/runs","cache_dir":"~/.local/share/favetto/worker/repos","spool_dir":"~/.local/share/favetto/worker/spool","labels":{}}` | no | Worker-side settings for `favetto worker`. Ignored by the daemon. |
 
 ## AgentSettings
 
@@ -305,4 +307,43 @@ a proxy that sets `X-Forwarded-Proto: https`).
 | `login_rate_limit` | integer | `5` | no | Failed `POST /auth/login` attempts allowed per `(username, client)` in `login_window_secs` before the client is locked out (0 disables the limit). |
 | `login_window_secs` | integer | `300` | no | Window, in seconds, over which `login_rate_limit` failures accumulate. |
 | `require_tls` | boolean | `false` | no | Reject non-loopback logins that did not arrive over HTTPS. |
+
+## DistributedSettings
+
+Distributed execution control-plane settings (`[distributed]`).
+
+When `enabled` is false (the default), the daemon runs all tasks locally
+exactly as before and rejects any `/worker` connection. Enabling distributed
+mode lets remote workers dial out over WebSocket and lease tasks.
+
+| Field | Type | Default | Required | Description |
+|-------|------|---------|----------|-------------|
+| `enabled` | boolean | `false` | no | Master switch for distributed execution. Default false. |
+| `lease_ttl_ms` | integer | `30000` | no | Lease time-to-live in milliseconds. Default 30 s. |
+| `heartbeat_interval_ms` | integer | `10000` | no | Worker heartbeat interval in milliseconds. Default 10 s. |
+| `sweep_interval_ms` | integer | `2000` | no | Lease reaper sweep interval in milliseconds. Default 2 s. |
+| `max_leases_per_worker` | integer | `100` | no | Maximum concurrent leases the daemon grants a single worker. |
+| `artifact_dir` | string | `~/.local/share/favetto/artifacts` | no | Directory for uploaded artifacts (bundles, patches, output files). |
+| `require_tls` | boolean | `false` | no | Require TLS (wss://) for non-loopback worker connections. |
+| `limits` | Map<String, integer> | `{}` | no | Per-agent / per-provider / per-model concurrency caps applied on top of worker slots. Keys are agent names, `provider:<name>`, or `model:<id>`. |
+| `max_leases_per_root` | integer (optional) | — | no | Optional cap on active leases per workflow root, for fairness. |
+
+## WorkerSettings
+
+Worker-side settings (`[worker]`), used by `favetto worker`.
+
+The worker dials out to the daemon; it never opens inbound ports. Secrets
+(API keys, git credentials) stay in the worker's own environment or config
+and are never sent to the daemon.
+
+| Field | Type | Default | Required | Description |
+|-------|------|---------|----------|-------------|
+| `name` | string (optional) | — | no | Stable worker name (default: hostname). |
+| `slots` | integer | `10` | no | Maximum concurrent ACP processes this worker runs. |
+| `work_dir` | string | `~/.local/share/favetto/worker/runs` | no | Directory for per-run worktrees/checkouts. |
+| `cache_dir` | string | `~/.local/share/favetto/worker/repos` | no | Directory for bare repo mirrors (one per canonical remote). |
+| `spool_dir` | string | `~/.local/share/favetto/worker/spool` | no | Directory for the local event/outcome spool across disconnects. |
+| `labels` | Map<String, string> | `{}` | no | Free-form labels for scheduling (region, arch, repo, tier, …). |
+| `control_url` | string (optional) | — | no | Daemon worker endpoint URL (e.g. `wss://favetto.example.com/worker`). |
+| `token_file` | string (optional) | — | no | Path to the worker credential file (mode 0600). |
 

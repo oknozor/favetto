@@ -99,3 +99,72 @@ Validate a task-definition file without starting a daemon
 | file | `<FILE>` | — | Path to a task `.md` file. Reads the definition from stdin when omitted |
 | `--name` | `<NAME>` | — | Task identity to validate under; defaults to the file stem |
 
+## `favetto worker`
+
+Run a distributed worker that dials out to a favetto daemon
+
+| Flag | Value | Default | Description |
+|------|-------|---------|-------------|
+| `--config` | `<CONFIG>` | — | Path to the config file (default `~/.config/favetto/config.toml`) |
+| `--control` | `<CONTROL>` | — | Daemon worker endpoint URL (e.g. `wss://favetto.example.com/worker`) |
+| `--name` | `<NAME>` | — | Stable worker name (default: hostname) |
+| `--slots` | `<SLOTS>` | — | Maximum concurrent ACP processes |
+| `--label` | `<LABELS>` | — | Scheduling labels as `key=value` pairs |
+| `--work-dir` | `<WORK_DIR>` | — | Directory for per-run worktrees/checkouts |
+| `--cache-dir` | `<CACHE_DIR>` | — | Directory for bare repo mirrors |
+| `--spool-dir` | `<SPOOL_DIR>` | — | Directory for the local event/outcome spool |
+| `--token-file` | `<TOKEN_FILE>` | — | Path to the worker credential file (mode 0600) |
+
+## `favetto worker-token`
+
+Manage worker enrollment tokens
+
+## `favetto worker-token enroll`
+
+Enroll a new worker and issue its credential
+
+| Flag | Value | Default | Description |
+|------|-------|---------|-------------|
+| name | `<NAME>` | — | Worker name to enroll |
+| `--data-dir` | `<DATA_DIR>` | — | Directory for the SQLite database (default `~/.local/share/favetto`) |
+
+## `favetto worker-token revoke`
+
+Revoke a worker's credential
+
+| Flag | Value | Default | Description |
+|------|-------|---------|-------------|
+| name | `<NAME>` | — | Worker name whose credential to revoke |
+| `--data-dir` | `<DATA_DIR>` | — | Directory for the SQLite database (default `~/.local/share/favetto`) |
+
+## `favetto worker-token list`
+
+List issued worker credentials
+
+| Flag | Value | Default | Description |
+|------|-------|---------|-------------|
+| `--data-dir` | `<DATA_DIR>` | — | Directory for the SQLite database (default `~/.local/share/favetto`) |
+
+## `favetto workers`
+
+Inspect registered workers on a running daemon
+
+## `favetto workers list`
+
+List registered workers
+
+| Flag | Value | Default | Description |
+|------|-------|---------|-------------|
+| `--url` | `<URL>` | `http://127.0.0.1:7878` | Daemon HTTP base URL (e.g. http://127.0.0.1:7878) |
+| `--token-file` | `<TOKEN_FILE>` | — | Bearer token file (defaults to `<data_dir>/token`) |
+
+## `favetto workers drain`
+
+Request a worker to drain (stop accepting new leases)
+
+| Flag | Value | Default | Description |
+|------|-------|---------|-------------|
+| worker | `<WORKER>` | — | Worker name or id to drain |
+| `--url` | `<URL>` | `http://127.0.0.1:7878` | Daemon HTTP base URL (e.g. http://127.0.0.1:7878) |
+| `--token-file` | `<TOKEN_FILE>` | — | Bearer token file (defaults to `<data_dir>/token`) |
+

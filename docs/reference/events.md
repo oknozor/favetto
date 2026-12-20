@@ -39,5 +39,9 @@ Every event persisted on the bus is one of the kinds below. The **Event** column
 | `check_suite_completed` | A check suite completed. |
 | `check_run_completed` | A check run completed. |
 | `email_received` | An email was received (integration event). |
+| `worker_connected` | A distributed worker connected and registered. |
+| `worker_lost` | A distributed worker disconnected or was marked lost. |
+| `task_leased` | A pending task was leased to a distributed worker. |
+| `lease_expired` | A distributed worker lease expired; the task was requeued. |
 | `unknown` | An unrecognised persisted event kind (decode fallback). |
 

@@ -94,6 +94,8 @@ A `Request` carries `id`, `method`, and `params`; the matching `Response` carrie
 | `mcp.remove` | Remove a registered MCP server by name. |
 | `mcp.set_enabled` | Enable or disable a registered MCP server. Disabling never removes it. |
 | `mcp.approve` | Approve (or revoke) launching a stdio MCP command at the current definition fingerprint. |
+| `workers.list` | List registered distributed workers. |
+| `workers.drain` | Request a worker to drain (stop accepting new leases). |
 
 ## Client → server request & response types
 
@@ -1584,6 +1586,32 @@ Approve (or revoke) launching a stdio MCP command at the current definition fing
 | `source` | McpSource | `manual` | no | How the entry entered the registry. |
 | `created_at` | string | — | yes |  |
 | `updated_at` | string | — | yes |  |
+
+### `workers.list`
+
+List registered distributed workers.
+
+**Request**
+
+object
+
+**Response**
+
+any
+
+### `workers.drain`
+
+Request a worker to drain (stop accepting new leases).
+
+**Request**
+
+| Field | Type | Default | Required | Description |
+|-------|------|---------|----------|-------------|
+| `worker` | string | — | yes | Worker name or id to drain. |
+
+**Response**
+
+any
 
 ## Server → client pushes
 
