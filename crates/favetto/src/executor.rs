@@ -278,10 +278,22 @@ pub fn spawn(state: Arc<State>) -> tokio::task::JoinHandle<()> {
     dispatcher
 }
 
+/// Check whether any connected worker has free slot capacity.
+///
+/// Used by the local dispatcher to avoid double-executing agent tasks when
+/// distributed workers are available to handle them.
+async fn has_available_worker_capacity(state: &Arc<State>) -> bool {
+    match db::list_workers(&state.db).await {
+        Ok(workers) => workers
+            .iter()
+            .any(|w| w.status == "connected" && !w.draining && w.free_slots > 0),
+        Err(_) => false,
+    }
+}
+
 /// Repeatedly claim pending tasks and run them, honoring the concurrency limit and
 /// per-directory serialization.
-async fn dispatch_loop(state: Arc<State>, cfg: ExecutorSettings) {
-    let semaphore = Arc::new(Semaphore::new(cfg.concurrency()));
+async fn dispatch_loop(state: Arc<State>, cfg: ExecutorSettings) {    let semaphore = Arc::new(Semaphore::new(cfg.concurrency()));
     let dirs = DirLocks::default();
     let mut interval = tokio::time::interval(Duration::from_millis(500));
 
@@ -307,6 +319,15 @@ async fn dispatch_loop(state: Arc<State>, cfg: ExecutorSettings) {
                 fail_task(&state, task, FailureKind::InvalidInput, &error).await;
                 continue;
             };
+
+            // In distributed mode, skip agent tasks when workers have
+            // capacity — leave them for the distributed dispatcher.
+            if state.config.distributed.enabled && def.kind == TaskKind::Agent {
+                if has_available_worker_capacity(&state).await {
+                    drop(permit);
+                    continue;
+                }
+            }
 
             // Required input variables must be present even for unattended starts
             // (needs / spawn / schedule / raw RPC), which never prompt.
