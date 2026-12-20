@@ -27,8 +27,10 @@ pub async fn prepare_workspace(
             branch,
             ..
         } => {
-            prepare_git_workspace(remote, commit, branch, cache_dir, work_dir, task_id, attempt)
-                .await
+            prepare_git_workspace(
+                remote, commit, branch, cache_dir, work_dir, task_id, attempt,
+            )
+            .await
         }
         WorkspaceSpec::Bundle {
             url,
@@ -93,7 +95,11 @@ async fn prepare_git_workspace(
         run_git(&["fetch", "origin", "--prune"], Some(&mirror)).await?;
     } else {
         debug!(mirror = %mirror.display(), remote = %remote, "cloning mirror");
-        run_git(&["clone", "--bare", remote, mirror.to_str().unwrap_or("")], None).await?;
+        run_git(
+            &["clone", "--bare", remote, mirror.to_str().unwrap_or("")],
+            None,
+        )
+        .await?;
     }
 
     // Resolve the commit.
@@ -110,7 +116,16 @@ async fn prepare_git_workspace(
 
     // Remove any stale worktree at this path.
     if run_path.exists() {
-        let _ = run_git(&["worktree", "remove", "--force", run_path.to_str().unwrap_or("")], Some(&mirror)).await;
+        let _ = run_git(
+            &[
+                "worktree",
+                "remove",
+                "--force",
+                run_path.to_str().unwrap_or(""),
+            ],
+            Some(&mirror),
+        )
+        .await;
         let _ = std::fs::remove_dir_all(&run_path);
     }
 
@@ -135,6 +150,7 @@ async fn prepare_git_workspace(
     Ok(run_path)
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn prepare_bundle_workspace(
     url: &str,
     sha256: &str,
@@ -177,7 +193,12 @@ async fn prepare_bundle_workspace(
     }
 
     run_git(
-        &["clone", "--bare", bundle_path.to_str().unwrap_or(""), mirror.to_str().unwrap_or("")],
+        &[
+            "clone",
+            "--bare",
+            bundle_path.to_str().unwrap_or(""),
+            mirror.to_str().unwrap_or(""),
+        ],
         None,
     )
     .await?;

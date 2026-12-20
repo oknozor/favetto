@@ -78,9 +78,16 @@ async fn full_lease_lifecycle() {
             catalog_fingerprint: None,
         },
     )]);
-    let worker_id = db::register_worker(&pool, "worker-01", WORKER_PROTOCOL_VERSION, 10, &labels, &agents)
-        .await
-        .unwrap();
+    let worker_id = db::register_worker(
+        &pool,
+        "worker-01",
+        WORKER_PROTOCOL_VERSION,
+        10,
+        &labels,
+        &agents,
+    )
+    .await
+    .unwrap();
 
     let worker = db::get_worker(&pool, worker_id).await.unwrap().unwrap();
     assert_eq!(worker.status, "connected");
@@ -366,7 +373,9 @@ async fn artifact_recording() {
     ];
 
     for m in &manifests {
-        db::insert_artifact(&pool, task_id, run_id, m).await.unwrap();
+        db::insert_artifact(&pool, task_id, run_id, m)
+            .await
+            .unwrap();
     }
 
     let artifacts = db::list_artifacts_for_task(&pool, task_id).await.unwrap();
@@ -393,13 +402,17 @@ async fn worker_drain_and_list() {
     assert_eq!(workers[0].name, "worker-01");
 
     // Set draining.
-    db::set_worker_draining(&pool, worker_id, true).await.unwrap();
+    db::set_worker_draining(&pool, worker_id, true)
+        .await
+        .unwrap();
     let worker = db::get_worker(&pool, worker_id).await.unwrap().unwrap();
     assert!(worker.draining);
     assert_eq!(worker.status, "draining");
 
     // Clear draining.
-    db::set_worker_draining(&pool, worker_id, false).await.unwrap();
+    db::set_worker_draining(&pool, worker_id, false)
+        .await
+        .unwrap();
     let worker = db::get_worker(&pool, worker_id).await.unwrap().unwrap();
     assert!(!worker.draining);
     assert_eq!(worker.status, "connected");

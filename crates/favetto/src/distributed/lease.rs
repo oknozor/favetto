@@ -20,6 +20,7 @@ use crate::state::State;
 #[derive(Debug, Clone)]
 pub struct LeaseManagerConfig {
     /// Lease time-to-live.
+    #[allow(dead_code)]
     pub lease_ttl: TimeDuration,
     /// How often the reaper sweeps for expired leases.
     pub sweep_interval: StdDuration,
@@ -76,10 +77,12 @@ impl LeaseManager {
     }
 
     /// Shut down the reaper.
+    #[allow(dead_code)]
     pub fn shutdown(&self) {
         let _ = self.shutdown.send(());
     }
 
+    #[allow(dead_code)]
     pub fn lease_ttl(&self) -> TimeDuration {
         self.config.lease_ttl
     }

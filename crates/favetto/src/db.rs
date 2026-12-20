@@ -3253,7 +3253,10 @@ pub async fn list_workers(pool: &SqlitePool) -> anyhow::Result<Vec<WorkerRow>> {
 }
 
 /// Get a worker by id.
-pub async fn get_worker(pool: &SqlitePool, worker_id: WorkerId) -> anyhow::Result<Option<WorkerRow>> {
+pub async fn get_worker(
+    pool: &SqlitePool,
+    worker_id: WorkerId,
+) -> anyhow::Result<Option<WorkerRow>> {
     let row = sqlx::query(
         "SELECT id, name, labels_json, slots, free_slots, protocol_version, agent_inventory_json, status, draining, connected_at, last_heartbeat_at, last_seen_at FROM workers WHERE id = ?",
     )
@@ -3264,7 +3267,10 @@ pub async fn get_worker(pool: &SqlitePool, worker_id: WorkerId) -> anyhow::Resul
 }
 
 /// Get a worker by name.
-pub async fn get_worker_by_name(pool: &SqlitePool, name: &str) -> anyhow::Result<Option<WorkerRow>> {
+pub async fn get_worker_by_name(
+    pool: &SqlitePool,
+    name: &str,
+) -> anyhow::Result<Option<WorkerRow>> {
     let row = sqlx::query(
         "SELECT id, name, labels_json, slots, free_slots, protocol_version, agent_inventory_json, status, draining, connected_at, last_heartbeat_at, last_seen_at FROM workers WHERE name = ?",
     )
@@ -3299,12 +3305,11 @@ pub async fn enroll_worker_token(pool: &SqlitePool, name: &str) -> anyhow::Resul
 /// Verify a worker token. Returns the worker name if valid.
 pub async fn verify_worker_token(pool: &SqlitePool, token: &str) -> anyhow::Result<Option<String>> {
     let hash = favetto_core::auth::hash_token(token);
-    let row = sqlx::query(
-        "SELECT name FROM worker_tokens WHERE token_hash = ? AND revoked_at IS NULL",
-    )
-    .bind(&hash)
-    .fetch_optional(pool)
-    .await?;
+    let row =
+        sqlx::query("SELECT name FROM worker_tokens WHERE token_hash = ? AND revoked_at IS NULL")
+            .bind(&hash)
+            .fetch_optional(pool)
+            .await?;
     Ok(row.map(|r| r.get("name")))
 }
 
@@ -3507,6 +3512,7 @@ pub async fn renew_lease(
 
 /// Settle a lease as successfully completed. Fenced by lease_id + status.
 /// Returns false if the lease was already lost (stale worker).
+#[allow(clippy::too_many_arguments)]
 pub async fn settle_lease(
     pool: &SqlitePool,
     lease_id: LeaseId,
@@ -3587,6 +3593,7 @@ pub async fn settle_lease(
 }
 
 /// Fail a lease. Fenced by lease_id + status. Returns false if stale.
+#[allow(clippy::too_many_arguments)]
 pub async fn fail_lease(
     pool: &SqlitePool,
     lease_id: LeaseId,
@@ -3666,7 +3673,9 @@ pub async fn fail_lease(
 }
 
 /// Find leases whose TTL has expired. Returns (lease_id, worker_id, run_id, task_id).
-pub async fn find_expired_leases(pool: &SqlitePool) -> anyhow::Result<Vec<(LeaseId, WorkerId, Uuid, Uuid)>> {
+pub async fn find_expired_leases(
+    pool: &SqlitePool,
+) -> anyhow::Result<Vec<(LeaseId, WorkerId, Uuid, Uuid)>> {
     let now_ms = ts_ms(Timestamp::now());
     let rows = sqlx::query(
         "SELECT lease_id, worker_id, id, task_id FROM task_runs \
@@ -3835,7 +3844,10 @@ pub async fn insert_artifact(
 }
 
 /// List artifacts for a task.
-pub async fn list_artifacts_for_task(pool: &SqlitePool, task_id: Uuid) -> anyhow::Result<Vec<ArtifactInfo>> {
+pub async fn list_artifacts_for_task(
+    pool: &SqlitePool,
+    task_id: Uuid,
+) -> anyhow::Result<Vec<ArtifactInfo>> {
     let rows = sqlx::query(
         "SELECT id, task_id, run_id, kind, path_or_ref, sha256, size_bytes, created_at \
          FROM artifacts WHERE task_id = ? ORDER BY created_at DESC",
@@ -3853,7 +3865,11 @@ pub async fn list_artifacts_for_task(pool: &SqlitePool, task_id: Uuid) -> anyhow
                 kind: r.get("kind"),
                 path_or_ref: r.try_get("path_or_ref").ok().flatten(),
                 sha256: r.try_get("sha256").ok().flatten(),
-                size_bytes: r.try_get::<Option<i64>, _>("size_bytes").ok().flatten().map(|s| s as u64),
+                size_bytes: r
+                    .try_get::<Option<i64>, _>("size_bytes")
+                    .ok()
+                    .flatten()
+                    .map(|s| s as u64),
                 created_at: from_ms(r.get("created_at")),
             })
         })

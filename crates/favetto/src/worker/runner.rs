@@ -6,7 +6,7 @@
 //! 3. Sends the prompt and captures output.
 //! 4. Settles the run (complete/failed) with output and usage.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
 
@@ -38,7 +38,7 @@ pub async fn run_lease(
 
     match result {
         Ok(output) => {
-            let complete = WorkerFrame::RunComplete(RunComplete {
+            let complete = WorkerFrame::RunComplete(Box::new(RunComplete {
                 lease_id: grant.lease_id,
                 run_id: grant.run_id,
                 output,
@@ -50,14 +50,14 @@ pub async fn run_lease(
                 commits: vec![],
                 pushed: false,
                 artifacts: vec![],
-            });
+            }));
             if out_tx.send(complete).await.is_err() {
                 warn!(lease_id = %grant.lease_id, "failed to send run.complete");
             }
         }
         Err(e) => {
             error!(lease_id = %grant.lease_id, error = %e, "lease execution failed");
-            let failed = WorkerFrame::RunFailed(RunFailed {
+            let failed = WorkerFrame::RunFailed(Box::new(RunFailed {
                 lease_id: grant.lease_id,
                 run_id: grant.run_id,
                 failure: Failure::new(FailureKind::Agent, e.to_string()),
@@ -65,7 +65,7 @@ pub async fn run_lease(
                 session_id: None,
                 exit_code: Some(1),
                 usage: None,
-            });
+            }));
             if out_tx.send(failed).await.is_err() {
                 warn!(lease_id = %grant.lease_id, "failed to send run.failed");
             }
@@ -78,8 +78,8 @@ pub async fn run_lease(
 /// Execute the lease: prepare workspace, spawn agent, capture output.
 async fn execute_lease(
     grant: &LeaseGrant,
-    work_dir: &PathBuf,
-    cache_dir: &PathBuf,
+    work_dir: &Path,
+    cache_dir: &Path,
 ) -> anyhow::Result<serde_json::Value> {
     // Prepare the workspace.
     let task_id_str = grant.task_id.to_string();
@@ -136,7 +136,10 @@ async fn execute_lease(
         Ok(c) => c,
         Err(e) => {
             let _ = workspace::cleanup_workspace(&run_dir, None).await;
-            anyhow::bail!("failed to spawn agent '{}': {e}", grant.agent_config.command);
+            anyhow::bail!(
+                "failed to spawn agent '{}': {e}",
+                grant.agent_config.command
+            );
         }
     };
 

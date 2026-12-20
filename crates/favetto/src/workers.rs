@@ -11,7 +11,10 @@ pub async fn run(args: WorkersArgs) -> anyhow::Result<()> {
         }
         WorkersCommand::Drain(drain) => {
             // TODO: Call workers.drain RPC on the daemon.
-            println!("workers drain {} — not yet implemented (requires daemon RPC)", drain.worker);
+            println!(
+                "workers drain {} — not yet implemented (requires daemon RPC)",
+                drain.worker
+            );
             Ok(())
         }
     }

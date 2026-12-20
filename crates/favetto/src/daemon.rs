@@ -181,9 +181,7 @@ pub async fn run(args: DaemonArgs) -> anyhow::Result<()> {
 
         // Start the lease reaper.
         let lease_config = crate::distributed::lease::LeaseManagerConfig {
-            lease_ttl: time::Duration::milliseconds(
-                state.config.distributed.lease_ttl_ms as i64,
-            ),
+            lease_ttl: time::Duration::milliseconds(state.config.distributed.lease_ttl_ms as i64),
             sweep_interval: std::time::Duration::from_millis(
                 state.config.distributed.sweep_interval_ms,
             ),
@@ -344,8 +342,11 @@ pub(crate) fn http_app(state: &Arc<State>) -> Router {
 
     // Mount the /worker endpoint only when distributed mode is enabled.
     if state.config.distributed.enabled {
-        app.route("/worker", get(crate::distributed::worker_server::handle_worker_ws))
-            .with_state(state.clone())
+        app.route(
+            "/worker",
+            get(crate::distributed::worker_server::handle_worker_ws),
+        )
+        .with_state(state.clone())
     } else {
         app.with_state(state.clone())
     }

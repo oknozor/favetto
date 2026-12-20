@@ -344,22 +344,24 @@ pub struct PermissionRequest {
 ///
 /// Worker frames are separate from the client `/rpc` [`Frame`] so the two
 /// auth scopes never mix. They share the same MessagePack codec.
+///
+/// Large variants are boxed to keep the enum size small.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum WorkerFrame {
     // Worker → daemon
-    Hello(WorkerHello),
+    Hello(Box<WorkerHello>),
     Capacity(WorkerCapacity),
     LeaseAccept(LeaseAccept),
     LeaseReject(LeaseReject),
     LeaseHeartbeat(LeaseHeartbeat),
-    RunEvents(RunEventBatch),
-    RunComplete(RunComplete),
-    RunFailed(RunFailed),
+    RunEvents(Box<RunEventBatch>),
+    RunComplete(Box<RunComplete>),
+    RunFailed(Box<RunFailed>),
     PermissionResponse(PermissionResponse),
     // Daemon → worker
     HelloAck(WorkerHelloAck),
-    LeaseGrant(LeaseGrant),
+    LeaseGrant(Box<LeaseGrant>),
     LeaseCancel(LeaseCancel),
     LeaseLost(LeaseLost),
     WorkerDrain(WorkerDrain),
@@ -431,7 +433,7 @@ mod tests {
 
     #[test]
     fn worker_frame_round_trips() {
-        let frame = WorkerFrame::Hello(WorkerHello {
+        let frame = WorkerFrame::Hello(Box::new(WorkerHello {
             name: "worker-01".to_string(),
             protocol_version: WORKER_PROTOCOL_VERSION,
             slots: 10,
@@ -445,7 +447,7 @@ mod tests {
                     catalog_fingerprint: None,
                 },
             )]),
-        });
+        }));
         let bytes = rmp_serde::to_vec_named(&frame).expect("encode");
         let decoded: WorkerFrame = rmp_serde::from_slice(&bytes).expect("decode");
         assert_eq!(
@@ -456,7 +458,7 @@ mod tests {
 
     #[test]
     fn lease_grant_round_trips() {
-        let grant = WorkerFrame::LeaseGrant(LeaseGrant {
+        let grant = WorkerFrame::LeaseGrant(Box::new(LeaseGrant {
             lease_id: Uuid::new_v4(),
             run_id: Uuid::new_v4(),
             task_id: Uuid::new_v4(),
@@ -486,7 +488,7 @@ mod tests {
             artifact_upload: None,
             event_seq_start: 0,
             lease_expires_at: 1_700_000_000_000,
-        });
+        }));
         let bytes = rmp_serde::to_vec_named(&grant).expect("encode");
         let decoded: WorkerFrame = rmp_serde::from_slice(&bytes).expect("decode");
         assert_eq!(

@@ -55,11 +55,6 @@ impl LeaseTracker {
         *seq += 1;
         *seq
     }
-
-    async fn free_slots(&self) -> u32 {
-        let active = self.active.lock().await;
-        self.total_slots.saturating_sub(active.len() as u32)
-    }
 }
 
 /// Run the worker connection loop until interrupted.
@@ -105,13 +100,13 @@ async fn connect_and_serve(config: &ResolvedWorkerConfig, token: &str) -> anyhow
 
     // Send worker.hello.
     let agents = discover_agents(config);
-    let hello = WorkerFrame::Hello(WorkerHello {
+    let hello = WorkerFrame::Hello(Box::new(WorkerHello {
         name: config.name.clone(),
         protocol_version: WORKER_PROTOCOL_VERSION,
         slots: config.slots,
         labels: config.labels.clone(),
         agents,
-    });
+    }));
     let bytes = rmp_serde::to_vec_named(&hello)?;
     sender.send(Message::Binary(bytes.into())).await?;
 
@@ -237,9 +232,9 @@ async fn handle_daemon_frame(
 
             // Accept the lease.
             if out_tx
-                .send(WorkerFrame::LeaseAccept(favetto_core::worker::LeaseAccept {
-                    lease_id,
-                }))
+                .send(WorkerFrame::LeaseAccept(
+                    favetto_core::worker::LeaseAccept { lease_id },
+                ))
                 .await
                 .is_err()
             {
@@ -260,7 +255,8 @@ async fn handle_daemon_frame(
             let cache_dir = config.cache_dir.clone();
             tokio::spawn(async move {
                 let result =
-                    crate::worker::runner::run_lease(grant, out_tx.clone(), work_dir, cache_dir).await;
+                    crate::worker::runner::run_lease(*grant, out_tx.clone(), work_dir, cache_dir)
+                        .await;
                 // Lease finished — remove from tracker and advertise capacity.
                 let free = tracker.remove(lease_id).await;
                 let _ = out_tx

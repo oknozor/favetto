@@ -40,8 +40,7 @@ pub fn resolve_config(args: &WorkerArgs) -> anyhow::Result<ResolvedWorkerConfig>
         .config
         .clone()
         .unwrap_or_else(crate::cli::default_config_path);
-    let config = FavettoConfig::load_from(&config_path)
-        .context("failed to load config")?;
+    let config = FavettoConfig::load_from(&config_path).context("failed to load config")?;
 
     let ws = &config.worker;
 
@@ -70,9 +69,7 @@ pub fn resolve_config(args: &WorkerArgs) -> anyhow::Result<ResolvedWorkerConfig>
         .token_file
         .clone()
         .or_else(|| ws.token_file.clone())
-        .unwrap_or_else(|| {
-            crate::cli::default_data_dir().join("worker-token")
-        });
+        .unwrap_or_else(|| crate::cli::default_data_dir().join("worker-token"));
 
     let mut labels = ws.labels.clone();
     for (k, v) in &args.labels {
@@ -88,10 +85,14 @@ pub fn resolve_config(args: &WorkerArgs) -> anyhow::Result<ResolvedWorkerConfig>
             args.work_dir.clone().unwrap_or_else(|| ws.work_dir.clone()),
         ),
         cache_dir: crate::paths::expand_tilde(
-            args.cache_dir.clone().unwrap_or_else(|| ws.cache_dir.clone()),
+            args.cache_dir
+                .clone()
+                .unwrap_or_else(|| ws.cache_dir.clone()),
         ),
         spool_dir: crate::paths::expand_tilde(
-            args.spool_dir.clone().unwrap_or_else(|| ws.spool_dir.clone()),
+            args.spool_dir
+                .clone()
+                .unwrap_or_else(|| ws.spool_dir.clone()),
         ),
         labels,
         config,

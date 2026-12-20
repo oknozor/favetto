@@ -293,7 +293,8 @@ async fn has_available_worker_capacity(state: &Arc<State>) -> bool {
 
 /// Repeatedly claim pending tasks and run them, honoring the concurrency limit and
 /// per-directory serialization.
-async fn dispatch_loop(state: Arc<State>, cfg: ExecutorSettings) {    let semaphore = Arc::new(Semaphore::new(cfg.concurrency()));
+async fn dispatch_loop(state: Arc<State>, cfg: ExecutorSettings) {
+    let semaphore = Arc::new(Semaphore::new(cfg.concurrency()));
     let dirs = DirLocks::default();
     let mut interval = tokio::time::interval(Duration::from_millis(500));
 
@@ -322,11 +323,12 @@ async fn dispatch_loop(state: Arc<State>, cfg: ExecutorSettings) {    let semaph
 
             // In distributed mode, skip agent tasks when workers have
             // capacity — leave them for the distributed dispatcher.
-            if state.config.distributed.enabled && def.kind == TaskKind::Agent {
-                if has_available_worker_capacity(&state).await {
-                    drop(permit);
-                    continue;
-                }
+            if state.config.distributed.enabled
+                && def.kind == TaskKind::Agent
+                && has_available_worker_capacity(&state).await
+            {
+                drop(permit);
+                continue;
             }
 
             // Required input variables must be present even for unattended starts

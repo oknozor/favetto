@@ -6,9 +6,7 @@ pub async fn run(args: WorkerTokenArgs) -> anyhow::Result<()> {
     match args.command {
         WorkerTokenCommand::Enroll(enroll) => {
             let data_dir = crate::paths::expand_tilde(
-                enroll
-                    .data_dir
-                    .unwrap_or_else(crate::cli::default_data_dir),
+                enroll.data_dir.unwrap_or_else(crate::cli::default_data_dir),
             );
             let db_path = data_dir.join("favetto.db");
             let pool = crate::db::open(&db_path).await?;
@@ -26,9 +24,7 @@ pub async fn run(args: WorkerTokenArgs) -> anyhow::Result<()> {
         }
         WorkerTokenCommand::Revoke(revoke) => {
             let data_dir = crate::paths::expand_tilde(
-                revoke
-                    .data_dir
-                    .unwrap_or_else(crate::cli::default_data_dir),
+                revoke.data_dir.unwrap_or_else(crate::cli::default_data_dir),
             );
             let db_path = data_dir.join("favetto.db");
             let pool = crate::db::open(&db_path).await?;
@@ -43,8 +39,7 @@ pub async fn run(args: WorkerTokenArgs) -> anyhow::Result<()> {
         }
         WorkerTokenCommand::List(list) => {
             let data_dir = crate::paths::expand_tilde(
-                list.data_dir
-                    .unwrap_or_else(crate::cli::default_data_dir),
+                list.data_dir.unwrap_or_else(crate::cli::default_data_dir),
             );
             let db_path = data_dir.join("favetto.db");
             let pool = crate::db::open(&db_path).await?;

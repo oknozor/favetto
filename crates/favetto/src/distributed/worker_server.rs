@@ -259,7 +259,11 @@ async fn try_dispatch_leases(
         // resolved from the catalog — for now we send a minimal grant and
         // the full resolution happens in Phase 2.
         let grant = build_lease_grant(state, &leased).await?;
-        if out_tx.send(WorkerFrame::LeaseGrant(grant)).await.is_err() {
+        if out_tx
+            .send(WorkerFrame::LeaseGrant(Box::new(grant)))
+            .await
+            .is_err()
+        {
             // Worker disconnected; the reaper will handle the expired lease.
             break;
         }
@@ -383,11 +387,8 @@ async fn handle_worker_frame(
         }
         WorkerFrame::LeaseHeartbeat(hb) => {
             db::heartbeat_worker(&state.db, worker_id).await?;
-            let ttl = time::Duration::milliseconds(
-                state.config.distributed.lease_ttl_ms as i64,
-            );
-            let renewed =
-                db::renew_lease(&state.db, hb.lease_id, worker_id, ttl).await?;
+            let ttl = time::Duration::milliseconds(state.config.distributed.lease_ttl_ms as i64);
+            let renewed = db::renew_lease(&state.db, hb.lease_id, worker_id, ttl).await?;
             if !renewed {
                 // Lease was lost; inform the worker.
                 let _ = out_tx
@@ -449,22 +450,17 @@ async fn handle_worker_frame(
             }
             // Record artifacts.
             for manifest in &complete.artifacts {
-                if let Ok(run_row) =
-                    sqlx::query("SELECT task_id FROM task_runs WHERE id = ?")
-                        .bind(complete.run_id.to_string())
-                        .fetch_one(&state.db)
-                        .await
+                if let Ok(run_row) = sqlx::query("SELECT task_id FROM task_runs WHERE id = ?")
+                    .bind(complete.run_id.to_string())
+                    .fetch_one(&state.db)
+                    .await
                 {
                     use sqlx::Row;
                     if let Ok(task_id_str) = run_row.try_get::<String, _>("task_id") {
                         if let Ok(task_id) = Uuid::parse_str(&task_id_str) {
-                            let _ = db::insert_artifact(
-                                &state.db,
-                                task_id,
-                                complete.run_id,
-                                manifest,
-                            )
-                            .await;
+                            let _ =
+                                db::insert_artifact(&state.db, task_id, complete.run_id, manifest)
+                                    .await;
                         }
                     }
                 }

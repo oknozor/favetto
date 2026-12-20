@@ -7,8 +7,14 @@
 //! - **Compatibility:** required agent present, label selectors match.
 //! - **Scoring:** least-loaded worker first, deterministic tie-break by id.
 //! - **Global limits:** per-agent/provider/model caps on top of worker slots.
+//!
+//! Note: the lease dispatch in `worker_server.rs` currently calls
+//! `db::lease_next_task` directly. This scheduler provides the placement
+//! logic for a future centralized dispatch loop.
 
+#[allow(dead_code)]
 use std::collections::BTreeMap;
+#[allow(dead_code)]
 use std::sync::Arc;
 
 use favetto_core::config::DistributedSettings;
@@ -19,17 +25,20 @@ use crate::state::State;
 
 /// A scheduling decision: which worker should get the next lease.
 #[derive(Debug, Clone)]
+#[allow(dead_code)]
 pub struct SchedulingDecision {
     pub worker_id: WorkerId,
     pub worker_name: String,
 }
 
 /// The distributed scheduler.
+#[allow(dead_code)]
 pub struct DistributedScheduler {
     state: Arc<State>,
     settings: DistributedSettings,
 }
 
+#[allow(dead_code)]
 impl DistributedScheduler {
     pub fn new(state: Arc<State>, settings: DistributedSettings) -> Self {
         Self { state, settings }
@@ -57,7 +66,7 @@ impl DistributedScheduler {
                     return false;
                 }
                 // Must not exceed max leases per worker.
-                let active = (w.slots - w.free_slots) as u32;
+                let active = w.slots - w.free_slots;
                 if active >= self.settings.max_leases_per_worker {
                     return false;
                 }

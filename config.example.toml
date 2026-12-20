@@ -199,3 +199,36 @@ task_failed   = "failure"      # descending tone on task failure
 task_started  = "none"
 attention     = "none"         # agent.exit
 awaiting_input = "attention"   # agent blocked on a permission/choice/pinentry prompt
+
+# ---------------------------------------------------------------------------
+# Distributed execution (control plane)
+# ---------------------------------------------------------------------------
+# When enabled, remote workers can dial out over WebSocket to the daemon's
+# /worker endpoint and lease tasks. See docs/guide/distributed.md.
+# [distributed]
+# enabled = false               # master switch (default false)
+# lease_ttl_ms = 30000          # lease time-to-live (default 30s)
+# heartbeat_interval_ms = 10000 # worker heartbeat interval (default 10s)
+# sweep_interval_ms = 2000      # lease reaper sweep interval (default 2s)
+# max_leases_per_worker = 100   # max concurrent leases per worker
+# artifact_dir = "~/.local/share/favetto/artifacts"
+# require_tls = false           # require wss:// for non-loopback workers
+# max_leases_per_root = 0       # optional fairness cap per workflow root
+#
+# Per-agent/provider/model concurrency caps on top of worker slots:
+# [distributed.limits]
+# opencode = 20
+# "provider:anthropic" = 10
+
+# ---------------------------------------------------------------------------
+# Worker (run by `favetto worker`)
+# ---------------------------------------------------------------------------
+# [worker]
+# name = "worker-01"            # default: hostname
+# slots = 10                    # max concurrent ACP processes
+# work_dir = "~/.local/share/favetto/worker/runs"
+# cache_dir = "~/.local/share/favetto/worker/repos"
+# spool_dir = "~/.local/share/favetto/worker/spool"
+# labels = { region = "us-east", repo = "favetto" }
+# control_url = "wss://favetto.example.com/worker"
+# token_file = "~/.local/share/favetto/worker-token"

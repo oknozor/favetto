@@ -3017,7 +3017,10 @@ async fn worker_registration_and_capacity() {
     assert_eq!(worker.slots, 10);
     assert_eq!(worker.free_slots, 10);
     assert_eq!(worker.status, "connected");
-    assert_eq!(worker.labels.get("region").map(|s| s.as_str()), Some("us-east"));
+    assert_eq!(
+        worker.labels.get("region").map(|s| s.as_str()),
+        Some("us-east")
+    );
     assert!(worker.agents.contains_key("opencode"));
 
     // Update capacity.
@@ -3176,15 +3179,9 @@ async fn lease_expiry_and_reap() {
     assert_eq!(expired[0].0, leased.lease_id);
 
     // Reap it.
-    let reaped = reap_lease(
-        &pool,
-        leased.lease_id,
-        worker_id,
-        leased.run.id,
-        task.id,
-    )
-    .await
-    .unwrap();
+    let reaped = reap_lease(&pool, leased.lease_id, worker_id, leased.run.id, task.id)
+        .await
+        .unwrap();
     assert!(reaped);
 
     // Task is back to pending.
@@ -3196,15 +3193,9 @@ async fn lease_expiry_and_reap() {
     assert_eq!(worker.free_slots, 10);
 
     // Reaping again is a no-op (idempotent).
-    let reaped2 = reap_lease(
-        &pool,
-        leased.lease_id,
-        worker_id,
-        leased.run.id,
-        task.id,
-    )
-    .await
-    .unwrap();
+    let reaped2 = reap_lease(&pool, leased.lease_id, worker_id, leased.run.id, task.id)
+        .await
+        .unwrap();
     assert!(!reaped2);
 
     let _ = std::fs::remove_dir_all(&dir);
@@ -3232,9 +3223,14 @@ async fn lease_renewal_extends_expiry() {
         .expect("should lease");
 
     // Renew the lease.
-    let renewed = renew_lease(&pool, leased.lease_id, worker_id, time::Duration::seconds(30))
-        .await
-        .unwrap();
+    let renewed = renew_lease(
+        &pool,
+        leased.lease_id,
+        worker_id,
+        time::Duration::seconds(30),
+    )
+    .await
+    .unwrap();
     assert!(renewed);
 
     // The lease should not be expired anymore.
@@ -3244,9 +3240,14 @@ async fn lease_renewal_extends_expiry() {
 
     // Renewing with the wrong worker id fails.
     let wrong_worker = Uuid::new_v4();
-    let renewed_wrong = renew_lease(&pool, leased.lease_id, wrong_worker, time::Duration::seconds(30))
-        .await
-        .unwrap();
+    let renewed_wrong = renew_lease(
+        &pool,
+        leased.lease_id,
+        wrong_worker,
+        time::Duration::seconds(30),
+    )
+    .await
+    .unwrap();
     assert!(!renewed_wrong);
 
     let _ = std::fs::remove_dir_all(&dir);
