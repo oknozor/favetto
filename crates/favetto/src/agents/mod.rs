@@ -1450,7 +1450,7 @@ impl AgentManager {
     }
 
     /// Answer a pending ACP form elicitation.
-    pub async fn reply_elicitation(
+    pub(crate) async fn reply_elicitation(
         &self,
         session_id: &str,
         request_id: &str,

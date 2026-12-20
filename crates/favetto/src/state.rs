@@ -50,7 +50,7 @@ pub struct State {
     /// The live task catalog.
     pub catalog: Arc<RwLock<Vec<TaskDef>>>,
     pub scheduler: Scheduler,
-    pub pair: PairStore,
+    pub(crate) pair: PairStore,
     /// Per-`(username, client)` failed-login throttling for `POST /auth/login`.
     pub login_limiter: LoginLimiter,
     /// Per-daemon counters rendered on `/metrics`.
