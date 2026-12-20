@@ -469,6 +469,8 @@ pub fn render_remote_api() -> String {
     out.push_str(HTTP_ENDPOINTS_INTRO);
     out.push_str(HTTP_ENDPOINT_METRICS);
     out.push_str(HTTP_ENDPOINT_LOGIN);
+    out.push_str(HTTP_ENDPOINT_OAUTH_LOGIN);
+    out.push_str(HTTP_ENDPOINT_OAUTH_CALLBACK);
     out.push_str(HTTP_ENDPOINT_PAIR);
     let _ = writeln!(out);
     out

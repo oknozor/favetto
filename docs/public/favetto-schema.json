@@ -106,7 +106,12 @@
       "default": {
         "login_rate_limit": 5,
         "login_window_secs": 300,
-        "require_tls": false
+        "require_tls": false,
+        "oauth": {
+          "enabled": false,
+          "scopes": [],
+          "claim_mappings": []
+        }
       }
     },
     "distributed": {
@@ -855,6 +860,81 @@
           "description": "Reject non-loopback logins that did not arrive over HTTPS.",
           "type": "boolean",
           "default": false
+        },
+        "oauth": {
+          "description": "OAuth/OIDC identity provider settings. When enabled, clients can\nauthenticate via an external OIDC provider (e.g. PocketId) instead of\nusername/password.",
+          "$ref": "#/$defs/OAuthSettings",
+          "default": {
+            "enabled": false,
+            "scopes": [],
+            "claim_mappings": []
+          }
+        }
+      }
+    },
+    "OAuthSettings": {
+      "description": "OAuth/OIDC identity provider settings.\n\nWhen `enabled` is true, the daemon exposes `/auth/oauth/login` and\n`/auth/oauth/callback` endpoints and accepts OIDC ID tokens as bearer\ntokens on the `/rpc` and `/worker` endpoints. The provider must support\nOIDC discovery at `<issuer>/.well-known/openid-configuration`.",
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "description": "Enable OAuth/OIDC authentication.",
+          "type": "boolean",
+          "default": false
+        },
+        "issuer": {
+          "description": "OIDC issuer URL (e.g. `https://pocketid.example.com`). The daemon\ndiscovers endpoints via `<issuer>/.well-known/openid-configuration`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "client_id": {
+          "description": "OAuth client ID registered with the provider.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "client_secret": {
+          "description": "OAuth client secret registered with the provider.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "external_url": {
+          "description": "Public base URL of this daemon, used to build the OAuth redirect URI\n(e.g. `https://favetto.example.com`). The redirect URI will be\n`<external_url>/auth/oauth/callback`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "scopes": {
+          "description": "OAuth scopes to request (default: `openid profile email`).",
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [
+            "openid",
+            "profile",
+            "email"
+          ]
+        },
+        "audience": {
+          "description": "Expected audience for ID token validation. Defaults to `client_id`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "claim_mappings": {
+          "description": "Map OIDC claims to favetto roles. When set, only users whose claims\nmatch are allowed. Format: `claim_name=claim_value:role`.\nExample: `groups=favetto-users:admin`",
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
         }
       }
     },

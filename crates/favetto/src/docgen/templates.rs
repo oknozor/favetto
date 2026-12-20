@@ -165,3 +165,11 @@ pub(crate) const HTTP_ENDPOINT_LOGIN: &str =
 /// Pairing HTTP endpoint bullet.
 pub(crate) const HTTP_ENDPOINT_PAIR: &str =
     "- `POST /pair/generate` (bearer-guarded) and `POST /pair/exchange` — pairing.\n";
+
+/// OAuth login HTTP endpoint bullet.
+pub(crate) const HTTP_ENDPOINT_OAUTH_LOGIN: &str =
+    "- `GET /auth/oauth/login` — redirect to the OIDC provider (when `[auth.oauth].enabled`).\n";
+
+/// OAuth callback HTTP endpoint bullet.
+pub(crate) const HTTP_ENDPOINT_OAUTH_CALLBACK: &str =
+    "- `GET /auth/oauth/callback` — OIDC callback; exchanges the code and returns the ID token.\n";

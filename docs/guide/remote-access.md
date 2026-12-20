@@ -87,6 +87,75 @@ arrive over HTTPS (directly or via a proxy that sets `X-Forwarded-Proto:
 https`). If no user exists yet, the daemon refuses remote logins and tells the
 client to run `favetto user add`.
 
+## OAuth/OIDC login
+
+For deployments with an existing identity provider (e.g. PocketId, Keycloak,
+Authentik), the daemon can delegate authentication to an OIDC provider instead
+of managing local username/password accounts.
+
+### Daemon configuration
+
+```toml
+[auth.oauth]
+enabled = true
+issuer = "https://pocketid.example.com"
+client_id = "favetto"
+client_secret = "your-client-secret"
+external_url = "https://favetto.example.com"  # public URL of this daemon
+scopes = ["openid", "profile", "email"]
+# Optional: restrict access by claim
+# claim_mappings = ["groups=favetto-users:admin"]
+```
+
+The daemon discovers the provider's endpoints via
+`<issuer>/.well-known/openid-configuration`. Register a client with your
+provider using:
+
+- **Redirect URI:** `<external_url>/auth/oauth/callback`
+- **Grant type:** Authorization Code
+- **Scopes:** `openid profile email` (or as configured)
+
+### Login flow
+
+1. The client directs the user to `GET /auth/oauth/login` on the daemon.
+2. The daemon redirects to the provider's authorization endpoint.
+3. The user authenticates with the provider.
+4. The provider redirects back to `/auth/oauth/callback` with an authorization code.
+5. The daemon exchanges the code for tokens, validates the ID token against the
+   provider's JWKS, and returns the ID token to the client.
+6. The client uses the ID token as a bearer token on `/rpc` and `/worker` endpoints.
+
+### Client usage
+
+```bash
+# 1. Open the login URL in a browser
+open https://favetto.example.com/auth/oauth/login
+
+# 2. After successful login, the callback returns JSON with the id_token.
+#    Use it as the bearer token:
+favetto tui --remote wss://favetto.example.com/rpc --token-file /path/to/id_token
+```
+
+The ID token is a JWT signed by the provider. The daemon validates its signature
+against the provider's JWKS, checks the issuer and audience, and enforces any
+configured `claim_mappings` before accepting it.
+
+### Claim mappings
+
+Use `claim_mappings` to restrict which users can authenticate. Each entry has
+the format `claim_name=claim_value:role`:
+
+```toml
+# Only allow users in the "favetto-users" group
+claim_mappings = ["groups=favetto-users:admin"]
+
+# Only allow a specific email
+claim_mappings = ["email=alice@example.com:admin"]
+```
+
+When `claim_mappings` is empty (the default), any user who can authenticate
+with the provider is accepted.
+
 ## Pairing
 
 Copying the token is fine for a trusted machine. For a one-off session, ask the
@@ -140,6 +209,11 @@ rotate a token outside the default location.
 - Username/password login is rate-limited per `(username, client)` and hashes
   passwords with argon2id. Enable `[auth].require_tls` and put the daemon behind
   a TLS-terminating proxy when the network is not trusted.
+- OAuth/OIDC ID tokens are validated against the provider's JWKS with issuer
+  and audience checks. Use `claim_mappings` to restrict access to specific
+  users or groups. Always use `wss://` (or a TLS-terminating proxy) when OAuth
+  is enabled, since the authorization code and ID token are transmitted over
+  the wire.
 
 See the [CLI reference](../reference/cli) for every flag, and the
 [remote API reference](../reference/remote-api) for the protocol.

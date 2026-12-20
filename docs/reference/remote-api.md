@@ -1770,5 +1770,7 @@ The daemon also serves HTTP endpoints alongside the RPC transports:
 
 - `GET /metrics` — Prometheus metrics.
 - `POST /auth/login` — username/password login (returns the bearer token).
+- `GET /auth/oauth/login` — redirect to the OIDC provider (when `[auth.oauth].enabled`).
+- `GET /auth/oauth/callback` — OIDC callback; exchanges the code and returns the ID token.
 - `POST /pair/generate` (bearer-guarded) and `POST /pair/exchange` — pairing.
 

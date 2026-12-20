@@ -16,7 +16,7 @@ Every section is optional; favetto falls back to built-in defaults for anything 
 | `executor` | ExecutorSettings | `{"parallel":false,"max_concurrency":4,"worktree":true,"worktree_retention":{"days":30,"min_worktrees":0},"keep_worktree":false,"max_output_bytes":262144,"stale_run":"fail","retry":{"max_attempts":1,"backoff":"exponential","initial_ms":5000,"max_ms":300000,"retry_on":["infrastructure","timeout"]}}` | no | Task executor concurrency / isolation. |
 | `git` | GitSettings | `{}` | no | Non-interactive git provisioning for agent processes. Defaults to `signing = "off"`, which forces `commit.gpgsign = false` so an agent commit can never block on an interactive pinentry/askpass prompt. |
 | `tui` | TuiSettings | `{"sound":{"enabled":true,"player":"auto","min_interval_ms":400,"only_when_unfocused":false,"events":{"attention":"none","awaiting_input":"attention","task_failed":"failure","task_finished":"success","task_started":"none"}},"theme":"opencode","theme_mode":"system","show_header":true,"show_footer":true}` | no | Client-side TUI settings. Ignored by the daemon, which reads the same file. |
-| `auth` | AuthSettings | `{"login_rate_limit":5,"login_window_secs":300,"require_tls":false}` | no | Authentication settings for the username/password login policy. |
+| `auth` | AuthSettings | `{"login_rate_limit":5,"login_window_secs":300,"require_tls":false,"oauth":{"enabled":false,"scopes":[],"claim_mappings":[]}}` | no | Authentication settings for the username/password login policy. |
 | `distributed` | DistributedSettings | `{"enabled":false,"lease_ttl_ms":30000,"heartbeat_interval_ms":10000,"sweep_interval_ms":2000,"max_leases_per_worker":100,"artifact_dir":"~/.local/share/favetto/artifacts","require_tls":false,"limits":{}}` | no | Distributed execution control-plane settings. When disabled (default), all tasks run locally and `/worker` connections are rejected. |
 | `worker` | WorkerSettings | `{"slots":10,"work_dir":"~/.local/share/favetto/worker/runs","cache_dir":"~/.local/share/favetto/worker/repos","spool_dir":"~/.local/share/favetto/worker/spool","labels":{}}` | no | Worker-side settings for `favetto worker`. Ignored by the daemon. |
 
@@ -307,6 +307,27 @@ a proxy that sets `X-Forwarded-Proto: https`).
 | `login_rate_limit` | integer | `5` | no | Failed `POST /auth/login` attempts allowed per `(username, client)` in `login_window_secs` before the client is locked out (0 disables the limit). |
 | `login_window_secs` | integer | `300` | no | Window, in seconds, over which `login_rate_limit` failures accumulate. |
 | `require_tls` | boolean | `false` | no | Reject non-loopback logins that did not arrive over HTTPS. |
+| `oauth` | OAuthSettings | `{"enabled":false,"scopes":[],"claim_mappings":[]}` | no | OAuth/OIDC identity provider settings. When enabled, clients can authenticate via an external OIDC provider (e.g. PocketId) instead of username/password. |
+
+## OAuthSettings
+
+OAuth/OIDC identity provider settings.
+
+When `enabled` is true, the daemon exposes `/auth/oauth/login` and
+`/auth/oauth/callback` endpoints and accepts OIDC ID tokens as bearer
+tokens on the `/rpc` and `/worker` endpoints. The provider must support
+OIDC discovery at `<issuer>/.well-known/openid-configuration`.
+
+| Field | Type | Default | Required | Description |
+|-------|------|---------|----------|-------------|
+| `enabled` | boolean | `false` | no | Enable OAuth/OIDC authentication. |
+| `issuer` | string (optional) | — | no | OIDC issuer URL (e.g. `https://pocketid.example.com`). The daemon discovers endpoints via `<issuer>/.well-known/openid-configuration`. |
+| `client_id` | string (optional) | — | no | OAuth client ID registered with the provider. |
+| `client_secret` | string (optional) | — | no | OAuth client secret registered with the provider. |
+| `external_url` | string (optional) | — | no | Public base URL of this daemon, used to build the OAuth redirect URI (e.g. `https://favetto.example.com`). The redirect URI will be `<external_url>/auth/oauth/callback`. |
+| `scopes` | string[] | `["openid","profile","email"]` | no | OAuth scopes to request (default: `openid profile email`). |
+| `audience` | string (optional) | — | no | Expected audience for ID token validation. Defaults to `client_id`. |
+| `claim_mappings` | string[] | `[]` | no | Map OIDC claims to favetto roles. When set, only users whose claims match are allowed. Format: `claim_name=claim_value:role`. Example: `groups=favetto-users:admin` |
 
 ## DistributedSettings
 
