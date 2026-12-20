@@ -346,6 +346,14 @@ pub(crate) fn http_app(state: &Arc<State>) -> Router {
             "/worker",
             get(crate::distributed::worker_server::handle_worker_ws),
         )
+        .route(
+            "/artifacts/{task_id}/{run_id}/{kind}",
+            axum::routing::post(crate::distributed::artifacts::upload_artifact),
+        )
+        .route(
+            "/artifacts/{task_id}/{run_id}/{artifact_id}",
+            get(crate::distributed::artifacts::download_artifact),
+        )
         .with_state(state.clone())
     } else {
         app.with_state(state.clone())
