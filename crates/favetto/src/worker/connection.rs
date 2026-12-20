@@ -257,9 +257,10 @@ async fn handle_daemon_frame(
             let out_tx = out_tx.clone();
             let tracker = tracker.clone();
             let work_dir = config.work_dir.clone();
+            let cache_dir = config.cache_dir.clone();
             tokio::spawn(async move {
                 let result =
-                    crate::worker::runner::run_lease(grant, out_tx.clone(), work_dir).await;
+                    crate::worker::runner::run_lease(grant, out_tx.clone(), work_dir, cache_dir).await;
                 // Lease finished — remove from tracker and advertise capacity.
                 let free = tracker.remove(lease_id).await;
                 let _ = out_tx

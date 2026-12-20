@@ -5,6 +5,10 @@
 //! worktree under `<work_dir>/runs/<task>-<attempt>`.
 
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
+
+use tokio::process::Command;
+use tracing::debug;
 
 use favetto_core::worker::WorkspaceSpec;
 
@@ -22,13 +26,47 @@ pub async fn prepare_workspace(
             commit,
             branch,
             ..
-        } => prepare_git_workspace(remote, commit, branch, cache_dir, work_dir, task_id, attempt)
-            .await,
-        WorkspaceSpec::Bundle { url, sha256, commit, branch } => {
-            prepare_bundle_workspace(url, sha256, commit, branch, cache_dir, work_dir, task_id, attempt)
+        } => {
+            prepare_git_workspace(remote, commit, branch, cache_dir, work_dir, task_id, attempt)
                 .await
         }
+        WorkspaceSpec::Bundle {
+            url,
+            sha256,
+            commit,
+            branch,
+        } => {
+            prepare_bundle_workspace(
+                url, sha256, commit, branch, cache_dir, work_dir, task_id, attempt,
+            )
+            .await
+        }
     }
+}
+
+/// Hash a remote URL to a stable directory name.
+fn mirror_dir_name(remote: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(remote.as_bytes());
+    hex::encode(&digest[..8])
+}
+
+async fn run_git(args: &[&str], cwd: Option<&Path>) -> anyhow::Result<String> {
+    let mut cmd = Command::new("git");
+    cmd.args(args);
+    if let Some(dir) = cwd {
+        cmd.current_dir(dir);
+    }
+    cmd.stdin(Stdio::null());
+    cmd.stdout(Stdio::piped());
+    cmd.stderr(Stdio::piped());
+
+    let output = cmd.output().await?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        anyhow::bail!("git {} failed: {}", args.join(" "), stderr);
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
 }
 
 async fn prepare_git_workspace(
@@ -40,14 +78,61 @@ async fn prepare_git_workspace(
     task_id: &str,
     attempt: u32,
 ) -> anyhow::Result<PathBuf> {
-    // TODO: Phase 2 — implement git mirror + worktree.
-    // 1. Compute mirror path: <cache_dir>/repos/<hash-of-remote>
-    // 2. If mirror doesn't exist: git clone --bare <remote> <mirror>
-    // 3. Otherwise: git -C <mirror> fetch origin
-    // 4. Create worktree: git -C <mirror> worktree add <work_dir>/runs/<task>-<attempt> <commit>
-    // 5. Create branch: git -C <worktree> checkout -b <branch>
-    let _ = (remote, commit, branch, cache_dir, work_dir, task_id, attempt);
-    anyhow::bail!("workspace preparation not yet implemented (Phase 2)")
+    if remote.is_empty() {
+        anyhow::bail!("git workspace spec has empty remote");
+    }
+
+    let repos_dir = cache_dir.join("repos");
+    std::fs::create_dir_all(&repos_dir)?;
+
+    let mirror = repos_dir.join(mirror_dir_name(remote));
+
+    // Clone or fetch the mirror.
+    if mirror.exists() {
+        debug!(mirror = %mirror.display(), "fetching existing mirror");
+        run_git(&["fetch", "origin", "--prune"], Some(&mirror)).await?;
+    } else {
+        debug!(mirror = %mirror.display(), remote = %remote, "cloning mirror");
+        run_git(&["clone", "--bare", remote, mirror.to_str().unwrap_or("")], None).await?;
+    }
+
+    // Resolve the commit.
+    let commit = if commit == "HEAD" || commit.is_empty() {
+        run_git(&["rev-parse", "HEAD"], Some(&mirror)).await?
+    } else {
+        commit.to_string()
+    };
+
+    // Create the run worktree.
+    let runs_dir = work_dir.join("runs");
+    std::fs::create_dir_all(&runs_dir)?;
+    let run_path = runs_dir.join(format!("{task_id}-{attempt}"));
+
+    // Remove any stale worktree at this path.
+    if run_path.exists() {
+        let _ = run_git(&["worktree", "remove", "--force", run_path.to_str().unwrap_or("")], Some(&mirror)).await;
+        let _ = std::fs::remove_dir_all(&run_path);
+    }
+
+    debug!(run_path = %run_path.display(), commit = %commit, "creating worktree");
+    run_git(
+        &[
+            "worktree",
+            "add",
+            "--detach",
+            run_path.to_str().unwrap_or(""),
+            &commit,
+        ],
+        Some(&mirror),
+    )
+    .await?;
+
+    // Create and checkout the run branch.
+    if !branch.is_empty() {
+        run_git(&["checkout", "-b", branch], Some(&run_path)).await?;
+    }
+
+    Ok(run_path)
 }
 
 async fn prepare_bundle_workspace(
@@ -60,14 +145,85 @@ async fn prepare_bundle_workspace(
     task_id: &str,
     attempt: u32,
 ) -> anyhow::Result<PathBuf> {
-    // TODO: Phase 2 — download bundle, verify SHA-256, unpack into mirror.
-    let _ = (url, sha256, commit, branch, cache_dir, work_dir, task_id, attempt);
-    anyhow::bail!("bundle workspace not yet implemented (Phase 2)")
+    // Download the bundle to a temp file.
+    let bundle_path = cache_dir.join(format!("bundle-{task_id}-{attempt}.git"));
+    std::fs::create_dir_all(cache_dir)?;
+
+    debug!(url = %url, path = %bundle_path.display(), "downloading bundle");
+
+    let response = reqwest::get(url).await?;
+    if !response.status().is_success() {
+        anyhow::bail!("bundle download failed: HTTP {}", response.status());
+    }
+    let bytes = response.bytes().await?;
+
+    // Verify SHA-256.
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(&bytes);
+    let actual = hex::encode(digest);
+    if actual != sha256 {
+        anyhow::bail!("bundle SHA-256 mismatch: expected {sha256}, got {actual}");
+    }
+
+    std::fs::write(&bundle_path, &bytes)?;
+
+    // Clone from the bundle into a mirror.
+    let repos_dir = cache_dir.join("repos");
+    std::fs::create_dir_all(&repos_dir)?;
+    let mirror = repos_dir.join(mirror_dir_name(url));
+
+    if mirror.exists() {
+        let _ = std::fs::remove_dir_all(&mirror);
+    }
+
+    run_git(
+        &["clone", "--bare", bundle_path.to_str().unwrap_or(""), mirror.to_str().unwrap_or("")],
+        None,
+    )
+    .await?;
+
+    // Clean up the bundle file.
+    let _ = std::fs::remove_file(&bundle_path);
+
+    // Now create the worktree from the mirror.
+    let runs_dir = work_dir.join("runs");
+    std::fs::create_dir_all(&runs_dir)?;
+    let run_path = runs_dir.join(format!("{task_id}-{attempt}"));
+
+    let commit = if commit == "HEAD" || commit.is_empty() {
+        run_git(&["rev-parse", "HEAD"], Some(&mirror)).await?
+    } else {
+        commit.to_string()
+    };
+
+    run_git(
+        &[
+            "worktree",
+            "add",
+            "--detach",
+            run_path.to_str().unwrap_or(""),
+            &commit,
+        ],
+        Some(&mirror),
+    )
+    .await?;
+
+    if !branch.is_empty() {
+        run_git(&["checkout", "-b", branch], Some(&run_path)).await?;
+    }
+
+    Ok(run_path)
 }
 
-/// Clean up a run workspace.
-pub async fn cleanup_workspace(path: &Path) -> anyhow::Result<()> {
-    // TODO: Phase 2 — remove worktree, prune mirror if unused.
-    let _ = path;
+/// Clean up a run workspace: remove the worktree and its directory.
+pub async fn cleanup_workspace(path: &Path, mirror: Option<&Path>) -> anyhow::Result<()> {
+    if let Some(mirror) = mirror {
+        let _ = run_git(
+            &["worktree", "remove", "--force", path.to_str().unwrap_or("")],
+            Some(mirror),
+        )
+        .await;
+    }
+    let _ = std::fs::remove_dir_all(path);
     Ok(())
 }

@@ -18,11 +18,14 @@ use tracing::{debug, error, info, warn};
 use favetto_core::model::{Failure, FailureKind};
 use favetto_core::worker::{LeaseGrant, RunComplete, RunFailed, WorkerFrame};
 
+use crate::worker::workspace;
+
 /// Handle a single lease grant: prepare workspace, run agent, settle.
 pub async fn run_lease(
     grant: LeaseGrant,
     out_tx: Arc<mpsc::Sender<WorkerFrame>>,
     work_dir: PathBuf,
+    cache_dir: PathBuf,
 ) -> anyhow::Result<()> {
     info!(
         lease_id = %grant.lease_id,
@@ -31,7 +34,7 @@ pub async fn run_lease(
         "starting lease execution"
     );
 
-    let result = execute_lease(&grant, &work_dir).await;
+    let result = execute_lease(&grant, &work_dir, &cache_dir).await;
 
     match result {
         Ok(output) => {
@@ -76,15 +79,35 @@ pub async fn run_lease(
 async fn execute_lease(
     grant: &LeaseGrant,
     work_dir: &PathBuf,
+    cache_dir: &PathBuf,
 ) -> anyhow::Result<serde_json::Value> {
-    // Create a per-run working directory.
-    let run_dir = work_dir.join(format!("{}-{}", grant.task_id, grant.attempt));
-    std::fs::create_dir_all(&run_dir)?;
+    // Prepare the workspace.
+    let task_id_str = grant.task_id.to_string();
+    let run_dir = match workspace::prepare_workspace(
+        &grant.workspace,
+        cache_dir,
+        work_dir,
+        &task_id_str,
+        grant.attempt,
+    )
+    .await
+    {
+        Ok(dir) => dir,
+        Err(e) => {
+            // If workspace prep fails (e.g. empty remote), fall back to a
+            // plain directory so the agent can still run.
+            warn!(error = %e, "workspace preparation failed, using plain directory");
+            let dir = work_dir.join(format!("{}-{}", grant.task_id, grant.attempt));
+            std::fs::create_dir_all(&dir)?;
+            dir
+        }
+    };
 
-    debug!(run_dir = %run_dir.display(), "created run directory");
+    debug!(run_dir = %run_dir.display(), "prepared run directory");
 
     // If the agent command is empty, fail fast.
     if grant.agent_config.command.is_empty() {
+        let _ = workspace::cleanup_workspace(&run_dir, None).await;
         anyhow::bail!("no agent command configured for lease");
     }
 
@@ -112,6 +135,7 @@ async fn execute_lease(
     let mut child = match cmd.spawn() {
         Ok(c) => c,
         Err(e) => {
+            let _ = workspace::cleanup_workspace(&run_dir, None).await;
             anyhow::bail!("failed to spawn agent '{}': {e}", grant.agent_config.command);
         }
     };
@@ -128,6 +152,7 @@ async fn execute_lease(
     let output = match child.wait_with_output().await {
         Ok(o) => o,
         Err(e) => {
+            let _ = workspace::cleanup_workspace(&run_dir, None).await;
             anyhow::bail!("failed waiting for agent: {e}");
         }
     };
@@ -143,7 +168,7 @@ async fn execute_lease(
     );
 
     // Clean up the run directory.
-    let _ = std::fs::remove_dir_all(&run_dir);
+    let _ = workspace::cleanup_workspace(&run_dir, None).await;
 
     if !output.status.success() {
         anyhow::bail!(
