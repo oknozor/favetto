@@ -183,13 +183,25 @@ async fn handle_daemon_frame(
                 task_name = %grant.task_name,
                 "received lease grant"
             );
-            // For now, accept all leases. The runner will be spawned here.
-            let _ = out_tx
+            // Accept the lease.
+            if out_tx
                 .send(WorkerFrame::LeaseAccept(favetto_core::worker::LeaseAccept {
                     lease_id: grant.lease_id,
                 }))
-                .await;
-            // TODO: spawn the lease runner (workspace prep + ACP agent).
+                .await
+                .is_err()
+            {
+                warn!("failed to send lease.accept");
+                return;
+            }
+            // Spawn the lease runner.
+            let out_tx = out_tx.clone();
+            let work_dir = config.work_dir.clone();
+            tokio::spawn(async move {
+                if let Err(e) = crate::worker::runner::run_lease(grant, out_tx, work_dir).await {
+                    error!(error = %e, "lease runner failed");
+                }
+            });
         }
         WorkerFrame::LeaseCancel(cancel) => {
             info!(lease_id = %cancel.lease_id, reason = %cancel.reason, "lease cancelled");

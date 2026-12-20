@@ -1,22 +1,28 @@
 //! Lease runner: executes one leased task on the worker.
 //!
 //! For each accepted lease the runner:
-//! 1. Prepares an isolated git workspace (mirror + worktree).
+//! 1. Prepares an isolated workspace directory.
 //! 2. Spawns the ACP agent process.
-//! 3. Streams normalized events back to the daemon.
+//! 3. Sends the prompt and captures output.
 //! 4. Settles the run (complete/failed) with output and usage.
 
+use std::path::PathBuf;
+use std::process::Stdio;
 use std::sync::Arc;
 
+use tokio::io::AsyncWriteExt;
+use tokio::process::Command;
 use tokio::sync::mpsc;
-use tracing::{debug, info};
+use tracing::{debug, error, info, warn};
 
-use favetto_core::worker::{LeaseGrant, WorkerFrame};
+use favetto_core::model::{Failure, FailureKind};
+use favetto_core::worker::{LeaseGrant, RunComplete, RunFailed, WorkerFrame};
 
 /// Handle a single lease grant: prepare workspace, run agent, settle.
 pub async fn run_lease(
     grant: LeaseGrant,
     out_tx: Arc<mpsc::Sender<WorkerFrame>>,
+    work_dir: PathBuf,
 ) -> anyhow::Result<()> {
     info!(
         lease_id = %grant.lease_id,
@@ -25,9 +31,131 @@ pub async fn run_lease(
         "starting lease execution"
     );
 
-    // TODO: Phase 2 — workspace preparation, ACP agent spawn, event streaming.
-    // For now this is a stub that immediately reports success.
+    let result = execute_lease(&grant, &work_dir).await;
 
-    debug!(lease_id = %grant.lease_id, "lease runner stub — not yet implemented");
+    match result {
+        Ok(output) => {
+            let complete = WorkerFrame::RunComplete(RunComplete {
+                lease_id: grant.lease_id,
+                run_id: grant.run_id,
+                output,
+                session_id: None,
+                session_title: None,
+                exit_code: Some(0),
+                usage: None,
+                branch: None,
+                commits: vec![],
+                pushed: false,
+                artifacts: vec![],
+            });
+            if out_tx.send(complete).await.is_err() {
+                warn!(lease_id = %grant.lease_id, "failed to send run.complete");
+            }
+        }
+        Err(e) => {
+            error!(lease_id = %grant.lease_id, error = %e, "lease execution failed");
+            let failed = WorkerFrame::RunFailed(RunFailed {
+                lease_id: grant.lease_id,
+                run_id: grant.run_id,
+                failure: Failure::new(FailureKind::Agent, e.to_string()),
+                output: None,
+                session_id: None,
+                exit_code: Some(1),
+                usage: None,
+            });
+            if out_tx.send(failed).await.is_err() {
+                warn!(lease_id = %grant.lease_id, "failed to send run.failed");
+            }
+        }
+    }
+
     Ok(())
+}
+
+/// Execute the lease: prepare workspace, spawn agent, capture output.
+async fn execute_lease(
+    grant: &LeaseGrant,
+    work_dir: &PathBuf,
+) -> anyhow::Result<serde_json::Value> {
+    // Create a per-run working directory.
+    let run_dir = work_dir.join(format!("{}-{}", grant.task_id, grant.attempt));
+    std::fs::create_dir_all(&run_dir)?;
+
+    debug!(run_dir = %run_dir.display(), "created run directory");
+
+    // If the agent command is empty, fail fast.
+    if grant.agent_config.command.is_empty() {
+        anyhow::bail!("no agent command configured for lease");
+    }
+
+    // Build the agent command.
+    let mut cmd = Command::new(&grant.agent_config.command);
+    cmd.args(&grant.agent_config.args);
+    cmd.current_dir(&run_dir);
+    cmd.stdin(Stdio::piped());
+    cmd.stdout(Stdio::piped());
+    cmd.stderr(Stdio::piped());
+
+    // Apply environment overrides.
+    for (k, v) in &grant.agent_config.env_overrides {
+        cmd.env(k, v);
+    }
+    // Forward named environment variables from the worker's environment.
+    for name in &grant.agent_config.env_names {
+        if let Ok(val) = std::env::var(name) {
+            cmd.env(name, val);
+        }
+    }
+
+    debug!(command = %grant.agent_config.command, "spawning agent process");
+
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(e) => {
+            anyhow::bail!("failed to spawn agent '{}': {e}", grant.agent_config.command);
+        }
+    };
+
+    // Send the prompt to the agent's stdin.
+    if let Some(mut stdin) = child.stdin.take() {
+        if let Err(e) = stdin.write_all(grant.prompt.as_bytes()).await {
+            warn!(error = %e, "failed to write prompt to agent stdin");
+        }
+        let _ = stdin.shutdown().await;
+    }
+
+    // Wait for the agent to finish, capturing output.
+    let output = match child.wait_with_output().await {
+        Ok(o) => o,
+        Err(e) => {
+            anyhow::bail!("failed waiting for agent: {e}");
+        }
+    };
+
+    let stdout = String::from_utf8_lossy(&output.stdout).to_string();
+    let stderr = String::from_utf8_lossy(&output.stderr).to_string();
+
+    debug!(
+        exit_code = output.status.code(),
+        stdout_len = stdout.len(),
+        stderr_len = stderr.len(),
+        "agent process exited"
+    );
+
+    // Clean up the run directory.
+    let _ = std::fs::remove_dir_all(&run_dir);
+
+    if !output.status.success() {
+        anyhow::bail!(
+            "agent exited with status {}: {}",
+            output.status.code().unwrap_or(-1),
+            stderr
+        );
+    }
+
+    Ok(serde_json::json!({
+        "stdout": stdout,
+        "stderr": stderr,
+        "exit_code": output.status.code(),
+    }))
 }
