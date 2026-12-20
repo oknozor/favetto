@@ -34,6 +34,12 @@ pub enum Command {
     TokenRotate(TokenRotateArgs),
     /// Validate a task-definition file without starting a daemon.
     Validate(ValidateArgs),
+    /// Run a distributed worker that dials out to a favetto daemon.
+    Worker(WorkerArgs),
+    /// Manage worker enrollment tokens.
+    WorkerToken(WorkerTokenArgs),
+    /// Inspect registered workers on a running daemon.
+    Workers(WorkersArgs),
     /// Internal: regenerate the generated documentation reference.
     #[command(name = "__doc", hide = true)]
     Doc(DocArgs),
@@ -144,4 +150,122 @@ pub struct ValidateArgs {
     /// Task identity to validate under; defaults to the file stem.
     #[arg(long)]
     pub name: Option<String>,
+}
+
+/// `favetto worker`: run a distributed worker that dials out to a daemon.
+#[derive(Args)]
+pub struct WorkerArgs {
+    /// Path to the config file (default `~/.config/favetto/config.toml`).
+    #[arg(long)]
+    pub config: Option<PathBuf>,
+    /// Daemon worker endpoint URL (e.g. `wss://favetto.example.com/worker`).
+    #[arg(long)]
+    pub control: Option<String>,
+    /// Stable worker name (default: hostname).
+    #[arg(long)]
+    pub name: Option<String>,
+    /// Maximum concurrent ACP processes.
+    #[arg(long)]
+    pub slots: Option<u32>,
+    /// Scheduling labels as `key=value` pairs.
+    #[arg(long = "label", value_parser = parse_key_value)]
+    pub labels: Vec<(String, String)>,
+    /// Directory for per-run worktrees/checkouts.
+    #[arg(long)]
+    pub work_dir: Option<PathBuf>,
+    /// Directory for bare repo mirrors.
+    #[arg(long)]
+    pub cache_dir: Option<PathBuf>,
+    /// Directory for the local event/outcome spool.
+    #[arg(long)]
+    pub spool_dir: Option<PathBuf>,
+    /// Path to the worker credential file (mode 0600).
+    #[arg(long)]
+    pub token_file: Option<PathBuf>,
+}
+
+/// `favetto worker token`: enroll, issue, or revoke worker credentials.
+#[derive(Args)]
+pub struct WorkerTokenArgs {
+    #[command(subcommand)]
+    pub command: WorkerTokenCommand,
+}
+
+#[derive(Subcommand)]
+pub enum WorkerTokenCommand {
+    /// Enroll a new worker and issue its credential.
+    Enroll(WorkerTokenEnrollArgs),
+    /// Revoke a worker's credential.
+    Revoke(WorkerTokenRevokeArgs),
+    /// List issued worker credentials.
+    List(WorkerTokenListArgs),
+}
+
+#[derive(Args)]
+pub struct WorkerTokenEnrollArgs {
+    /// Worker name to enroll.
+    pub name: String,
+    /// Directory for the SQLite database (default `~/.local/share/favetto`).
+    #[arg(long)]
+    pub data_dir: Option<PathBuf>,
+}
+
+#[derive(Args)]
+pub struct WorkerTokenRevokeArgs {
+    /// Worker name whose credential to revoke.
+    pub name: String,
+    /// Directory for the SQLite database (default `~/.local/share/favetto`).
+    #[arg(long)]
+    pub data_dir: Option<PathBuf>,
+}
+
+#[derive(Args)]
+pub struct WorkerTokenListArgs {
+    /// Directory for the SQLite database (default `~/.local/share/favetto`).
+    #[arg(long)]
+    pub data_dir: Option<PathBuf>,
+}
+
+/// `favetto workers`: inspect registered workers on a running daemon.
+#[derive(Args)]
+pub struct WorkersArgs {
+    #[command(subcommand)]
+    pub command: WorkersCommand,
+}
+
+#[derive(Subcommand)]
+pub enum WorkersCommand {
+    /// List registered workers.
+    List(WorkersListArgs),
+    /// Request a worker to drain (stop accepting new leases).
+    Drain(WorkersDrainArgs),
+}
+
+#[derive(Args)]
+pub struct WorkersListArgs {
+    /// Daemon HTTP base URL (e.g. http://127.0.0.1:7878).
+    #[arg(long, default_value = "http://127.0.0.1:7878")]
+    pub url: String,
+    /// Bearer token file (defaults to `<data_dir>/token`).
+    #[arg(long)]
+    pub token_file: Option<PathBuf>,
+}
+
+#[derive(Args)]
+pub struct WorkersDrainArgs {
+    /// Worker name or id to drain.
+    pub worker: String,
+    /// Daemon HTTP base URL (e.g. http://127.0.0.1:7878).
+    #[arg(long, default_value = "http://127.0.0.1:7878")]
+    pub url: String,
+    /// Bearer token file (defaults to `<data_dir>/token`).
+    #[arg(long)]
+    pub token_file: Option<PathBuf>,
+}
+
+fn parse_key_value(s: &str) -> Result<(String, String), String> {
+    let (key, value) = s
+        .split_once('=')
+        .ok_or_else(|| format!("expected key=value, got `{s}`"))?;
+    Ok((key.to_string(), value.to_string()))
 }

@@ -32,6 +32,9 @@ pub mod docgen;
 pub mod pair;
 pub mod user;
 pub mod validate;
+pub mod worker;
+pub mod worker_token;
+pub mod workers;
 
 // Modules shared between the daemon and the TUI client live in `favetto-core`
 // and are re-exported here so the daemon keeps its `crate::{config,tasks,…}`
@@ -44,7 +47,8 @@ mod actions;
 mod agents;
 mod catalog_watch;
 mod context;
-mod db;
+pub mod db;
+pub(crate) mod distributed;
 mod event_bus;
 mod executor;
 mod git;
@@ -58,5 +62,5 @@ mod repo_watch;
 mod repos;
 mod scheduler;
 mod server;
-mod state;
+pub(crate) mod state;
 mod transport;

@@ -1635,6 +1635,27 @@ async fn dispatch_method(state: &Arc<State>, req: &Request) -> Result<serde_json
                 .and_then(to_value)
         }
 
+        method::WORKERS_LIST => {
+            let workers = db::list_workers(&state.db)
+                .await
+                .map_err(|e| RpcError::Internal(e.to_string()))?;
+            let infos: Vec<favetto_core::worker::WorkerInfo> =
+                workers.into_iter().map(Into::into).collect();
+            to_value(serde_json::json!({ "workers": infos }))
+        }
+
+        method::WORKERS_DRAIN => {
+            let p: WorkersDrainParams = parse_params(&req.method, &req.params)?;
+            let worker = db::get_worker_by_name(&state.db, &p.worker)
+                .await
+                .map_err(|e| RpcError::Internal(e.to_string()))?
+                .ok_or_else(|| RpcError::InvalidParams(format!("unknown worker: {}", p.worker)))?;
+            db::set_worker_draining(&state.db, worker.id, true)
+                .await
+                .map_err(|e| RpcError::Internal(e.to_string()))?;
+            to_value(serde_json::json!({ "worker_id": worker.id, "draining": true }))
+        }
+
         _ => Err(RpcError::MethodNotFound(format!(
             "unknown method: {}",
             req.method

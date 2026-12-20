@@ -1601,6 +1601,14 @@ pub struct McpApproveParams {
 /// `mcp.approve` result: the updated definition.
 pub type McpApproveResult = McpServerInfo;
 
+/// `workers.drain` params.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct WorkersDrainParams {
+    /// Worker name or id to drain.
+    pub worker: String,
+}
+
 // ---------------------------------------------------------------------------
 // push payloads
 // ---------------------------------------------------------------------------
@@ -1835,6 +1843,10 @@ rpc_calls! {
     McpSetEnabledCall => method::MCP_SET_ENABLED, McpSetEnabledParams, McpSetEnabledResult;
     /// Typed call for `mcp.approve`.
     McpApproveCall => method::MCP_APPROVE, McpApproveParams, McpApproveResult;
+    /// Typed call for `workers.list`.
+    WorkersListCall => method::WORKERS_LIST, EmptyParams, serde_json::Value;
+    /// Typed call for `workers.drain`.
+    WorkersDrainCall => method::WORKERS_DRAIN, WorkersDrainParams, serde_json::Value;
 }
 
 /// The JSON Schema of a type, as a plain JSON value. Used by the doc generator.
@@ -2213,6 +2225,16 @@ pub const CLIENT_CALLS: &[RpcCallSpec] = &[
         method: method::MCP_APPROVE,
         params_schema: schema_of::<McpApproveParams>,
         result_schema: schema_of::<McpApproveResult>,
+    },
+    RpcCallSpec {
+        method: method::WORKERS_LIST,
+        params_schema: schema_of::<EmptyParams>,
+        result_schema: schema_of::<serde_json::Value>,
+    },
+    RpcCallSpec {
+        method: method::WORKERS_DRAIN,
+        params_schema: schema_of::<WorkersDrainParams>,
+        result_schema: schema_of::<serde_json::Value>,
     },
 ];
 

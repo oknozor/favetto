@@ -168,6 +168,32 @@ pub async fn run(args: DaemonArgs) -> anyhow::Result<()> {
     crate::executor::spawn(state.clone());
     crate::scheduler::reconcile_catalog_schedules(&state).await?;
 
+    // Start distributed execution infrastructure when enabled.
+    if state.config.distributed.enabled {
+        // Reconcile orphaned leases from a previous daemon lifetime.
+        match crate::distributed::lease::reconcile_on_startup(&state).await {
+            Ok(n) if n > 0 => {
+                tracing::info!(reconciled = n, "reconciled orphaned distributed leases");
+            }
+            Ok(_) => {}
+            Err(e) => tracing::warn!(error = %e, "distributed lease reconciliation failed"),
+        }
+
+        // Start the lease reaper.
+        let lease_config = crate::distributed::lease::LeaseManagerConfig {
+            lease_ttl: time::Duration::milliseconds(
+                state.config.distributed.lease_ttl_ms as i64,
+            ),
+            sweep_interval: std::time::Duration::from_millis(
+                state.config.distributed.sweep_interval_ms,
+            ),
+        };
+        let lease_manager =
+            crate::distributed::lease::LeaseManager::new(state.clone(), lease_config);
+        lease_manager.start_reaper();
+        tracing::info!("distributed execution enabled: lease reaper started");
+    }
+
     // Re-estimate historical runs that stored a false zero from an adapter that
     // reports `cost.amount = 0` while sending real token totals. The catalog is
     // fetched once (cached process-wide) and a failure leaves the rows untouched.
@@ -309,11 +335,18 @@ async fn ctrl_c() -> &'static str {
 
 /// Assemble the daemon's HTTP/WebSocket router.
 pub(crate) fn http_app(state: &Arc<State>) -> Router {
-    Router::new()
+    let app = Router::new()
         .merge(transport::routes())
         .route("/events", get(crate::server::events_handler))
         .route("/metrics", get(crate::metrics::metrics_handler))
         .merge(crate::auth::routes())
-        .merge(crate::pair::routes())
-        .with_state(state.clone())
+        .merge(crate::pair::routes());
+
+    // Mount the /worker endpoint only when distributed mode is enabled.
+    if state.config.distributed.enabled {
+        app.route("/worker", get(crate::distributed::worker_server::handle_worker_ws))
+            .with_state(state.clone())
+    } else {
+        app.with_state(state.clone())
+    }
 }

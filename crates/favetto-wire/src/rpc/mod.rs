@@ -272,6 +272,10 @@ pub mod method {
     pub const MCP_SET_ENABLED: &str = "mcp.set_enabled";
     /// Approve (or revoke) launching a stdio MCP command.
     pub const MCP_APPROVE: &str = "mcp.approve";
+    /// List registered distributed workers.
+    pub const WORKERS_LIST: &str = "workers.list";
+    /// Request a worker to drain (stop accepting new leases).
+    pub const WORKERS_DRAIN: &str = "workers.drain";
 }
 
 /// Well-known server → client push (notification) method names.
@@ -615,6 +619,11 @@ pub const CLIENT_METHODS: &[(&str, &str)] = &[
         "Approve (or revoke) launching a stdio MCP command at the current \
          definition fingerprint.",
     ),
+    (method::WORKERS_LIST, "List registered distributed workers."),
+    (
+        method::WORKERS_DRAIN,
+        "Request a worker to drain (stop accepting new leases).",
+    ),
 ];
 
 /// Every server → client push (notification), paired with a one-line purpose.
@@ -814,6 +823,8 @@ mod tests {
             method::MCP_REMOVE,
             method::MCP_SET_ENABLED,
             method::MCP_APPROVE,
+            method::WORKERS_LIST,
+            method::WORKERS_DRAIN,
         ]
         .into_iter()
         .collect();

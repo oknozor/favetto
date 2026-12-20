@@ -2988,3 +2988,377 @@ async fn delete_task_refuses_non_terminal_rows_and_is_idempotent_for_missing_ids
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+// ---------------------------------------------------------------------------
+// Distributed execution tests
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn worker_registration_and_capacity() {
+    let (dir, pool) = scratch_pool("worker-reg").await;
+
+    let labels = std::collections::BTreeMap::from([("region".to_string(), "us-east".to_string())]);
+    let agents = std::collections::BTreeMap::from([(
+        "opencode".to_string(),
+        favetto_core::worker::WorkerAgentInfo {
+            command: "opencode".to_string(),
+            args: vec!["acp".to_string()],
+            version: Some("1.0.0".to_string()),
+            catalog_fingerprint: None,
+        },
+    )]);
+
+    let worker_id = register_worker(&pool, "worker-01", 1, 10, &labels, &agents)
+        .await
+        .unwrap();
+
+    let worker = get_worker(&pool, worker_id).await.unwrap().unwrap();
+    assert_eq!(worker.name, "worker-01");
+    assert_eq!(worker.slots, 10);
+    assert_eq!(worker.free_slots, 10);
+    assert_eq!(worker.status, "connected");
+    assert_eq!(worker.labels.get("region").map(|s| s.as_str()), Some("us-east"));
+    assert!(worker.agents.contains_key("opencode"));
+
+    // Update capacity.
+    update_worker_capacity(&pool, worker_id, 5).await.unwrap();
+    let worker = get_worker(&pool, worker_id).await.unwrap().unwrap();
+    assert_eq!(worker.free_slots, 5);
+
+    // Re-registering the same name returns the same id.
+    let worker_id2 = register_worker(&pool, "worker-01", 1, 10, &labels, &agents)
+        .await
+        .unwrap();
+    assert_eq!(worker_id, worker_id2);
+
+    // Mark lost.
+    mark_worker_lost(&pool, worker_id).await.unwrap();
+    let worker = get_worker(&pool, worker_id).await.unwrap().unwrap();
+    assert_eq!(worker.status, "lost");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn worker_token_enroll_verify_revoke() {
+    let (dir, pool) = scratch_pool("worker-token").await;
+
+    let token = enroll_worker_token(&pool, "worker-01").await.unwrap();
+    assert!(!token.is_empty());
+
+    // Verify the token.
+    let name = verify_worker_token(&pool, &token).await.unwrap();
+    assert_eq!(name.as_deref(), Some("worker-01"));
+
+    // Wrong token fails.
+    let name = verify_worker_token(&pool, "wrong-token").await.unwrap();
+    assert!(name.is_none());
+
+    // Revoke.
+    let revoked = revoke_worker_token(&pool, "worker-01").await.unwrap();
+    assert!(revoked);
+
+    // Revoked token no longer verifies.
+    let name = verify_worker_token(&pool, &token).await.unwrap();
+    assert!(name.is_none());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn lease_next_task_claims_and_fences() {
+    let (dir, pool) = scratch_pool("lease-claim").await;
+
+    // Register a worker.
+    let labels = std::collections::BTreeMap::new();
+    let agents = std::collections::BTreeMap::new();
+    let worker_id = register_worker(&pool, "worker-01", 1, 10, &labels, &agents)
+        .await
+        .unwrap();
+
+    // Insert a pending task.
+    let mut task = task_at(Timestamp::now(), None, None);
+    task.status = TaskStatus::Pending;
+    task.started_at = None;
+    insert_task(&pool, &task).await.unwrap();
+
+    // Lease it.
+    let ttl = time::Duration::seconds(30);
+    let leased = lease_next_task(&pool, worker_id, ttl, None)
+        .await
+        .unwrap()
+        .expect("should lease the pending task");
+
+    assert_eq!(leased.task.id, task.id);
+    assert_eq!(leased.worker_id, worker_id);
+    assert_eq!(leased.task.status, TaskStatus::Running);
+
+    // The worker's free slots decremented.
+    let worker = get_worker(&pool, worker_id).await.unwrap().unwrap();
+    assert_eq!(worker.free_slots, 9);
+
+    // No more pending tasks.
+    let leased2 = lease_next_task(&pool, worker_id, ttl, None).await.unwrap();
+    assert!(leased2.is_none());
+
+    // Settle the lease.
+    let output = serde_json::json!({"result": "ok"});
+    let settled = settle_lease(
+        &pool,
+        leased.lease_id,
+        worker_id,
+        leased.run.id,
+        &output,
+        Some("session-1"),
+        Some("Test Session"),
+        Some(0),
+        None,
+    )
+    .await
+    .unwrap();
+    assert!(settled);
+
+    // Task is now succeeded.
+    let task = get_task(&pool, task.id).await.unwrap().unwrap();
+    assert_eq!(task.status, TaskStatus::Succeeded);
+
+    // Worker's slot returned.
+    let worker = get_worker(&pool, worker_id).await.unwrap().unwrap();
+    assert_eq!(worker.free_slots, 10);
+
+    // Late settlement from a stale worker is rejected.
+    let settled_stale = settle_lease(
+        &pool,
+        leased.lease_id,
+        worker_id,
+        leased.run.id,
+        &output,
+        None,
+        None,
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    assert!(!settled_stale, "stale settlement must be rejected");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn lease_expiry_and_reap() {
+    let (dir, pool) = scratch_pool("lease-reap").await;
+
+    let labels = std::collections::BTreeMap::new();
+    let agents = std::collections::BTreeMap::new();
+    let worker_id = register_worker(&pool, "worker-01", 1, 10, &labels, &agents)
+        .await
+        .unwrap();
+
+    let mut task = task_at(Timestamp::now(), None, None);
+    task.status = TaskStatus::Pending;
+    task.started_at = None;
+    insert_task(&pool, &task).await.unwrap();
+
+    // Lease with a very short TTL.
+    let ttl = time::Duration::milliseconds(1);
+    let leased = lease_next_task(&pool, worker_id, ttl, None)
+        .await
+        .unwrap()
+        .expect("should lease");
+
+    // Wait for expiry.
+    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+
+    // Find expired leases.
+    let expired = find_expired_leases(&pool).await.unwrap();
+    assert_eq!(expired.len(), 1);
+    assert_eq!(expired[0].0, leased.lease_id);
+
+    // Reap it.
+    let reaped = reap_lease(
+        &pool,
+        leased.lease_id,
+        worker_id,
+        leased.run.id,
+        task.id,
+    )
+    .await
+    .unwrap();
+    assert!(reaped);
+
+    // Task is back to pending.
+    let task = get_task(&pool, task.id).await.unwrap().unwrap();
+    assert_eq!(task.status, TaskStatus::Pending);
+
+    // Worker's slot returned.
+    let worker = get_worker(&pool, worker_id).await.unwrap().unwrap();
+    assert_eq!(worker.free_slots, 10);
+
+    // Reaping again is a no-op (idempotent).
+    let reaped2 = reap_lease(
+        &pool,
+        leased.lease_id,
+        worker_id,
+        leased.run.id,
+        task.id,
+    )
+    .await
+    .unwrap();
+    assert!(!reaped2);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn lease_renewal_extends_expiry() {
+    let (dir, pool) = scratch_pool("lease-renew").await;
+
+    let labels = std::collections::BTreeMap::new();
+    let agents = std::collections::BTreeMap::new();
+    let worker_id = register_worker(&pool, "worker-01", 1, 10, &labels, &agents)
+        .await
+        .unwrap();
+
+    let mut task = task_at(Timestamp::now(), None, None);
+    task.status = TaskStatus::Pending;
+    task.started_at = None;
+    insert_task(&pool, &task).await.unwrap();
+
+    let ttl = time::Duration::milliseconds(50);
+    let leased = lease_next_task(&pool, worker_id, ttl, None)
+        .await
+        .unwrap()
+        .expect("should lease");
+
+    // Renew the lease.
+    let renewed = renew_lease(&pool, leased.lease_id, worker_id, time::Duration::seconds(30))
+        .await
+        .unwrap();
+    assert!(renewed);
+
+    // The lease should not be expired anymore.
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    let expired = find_expired_leases(&pool).await.unwrap();
+    assert!(expired.is_empty(), "renewed lease should not be expired");
+
+    // Renewing with the wrong worker id fails.
+    let wrong_worker = Uuid::new_v4();
+    let renewed_wrong = renew_lease(&pool, leased.lease_id, wrong_worker, time::Duration::seconds(30))
+        .await
+        .unwrap();
+    assert!(!renewed_wrong);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn fail_lease_marks_task_failed() {
+    let (dir, pool) = scratch_pool("lease-fail").await;
+
+    let labels = std::collections::BTreeMap::new();
+    let agents = std::collections::BTreeMap::new();
+    let worker_id = register_worker(&pool, "worker-01", 1, 10, &labels, &agents)
+        .await
+        .unwrap();
+
+    let mut task = task_at(Timestamp::now(), None, None);
+    task.status = TaskStatus::Pending;
+    task.started_at = None;
+    insert_task(&pool, &task).await.unwrap();
+
+    let ttl = time::Duration::seconds(30);
+    let leased = lease_next_task(&pool, worker_id, ttl, None)
+        .await
+        .unwrap()
+        .expect("should lease");
+
+    let failure = Failure::new(FailureKind::Agent, "agent crashed");
+    let settled = fail_lease(
+        &pool,
+        leased.lease_id,
+        worker_id,
+        leased.run.id,
+        &failure,
+        Some(&serde_json::json!({"partial": true})),
+        Some("session-1"),
+        Some(1),
+        None,
+    )
+    .await
+    .unwrap();
+    assert!(settled);
+
+    let task = get_task(&pool, task.id).await.unwrap().unwrap();
+    assert_eq!(task.status, TaskStatus::Failed);
+    assert_eq!(task.error.as_deref(), Some("agent crashed"));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn cancel_lease_returns_worker_id() {
+    let (dir, pool) = scratch_pool("lease-cancel").await;
+
+    let labels = std::collections::BTreeMap::new();
+    let agents = std::collections::BTreeMap::new();
+    let worker_id = register_worker(&pool, "worker-01", 1, 10, &labels, &agents)
+        .await
+        .unwrap();
+
+    let mut task = task_at(Timestamp::now(), None, None);
+    task.status = TaskStatus::Pending;
+    task.started_at = None;
+    insert_task(&pool, &task).await.unwrap();
+
+    let ttl = time::Duration::seconds(30);
+    let leased = lease_next_task(&pool, worker_id, ttl, None)
+        .await
+        .unwrap()
+        .expect("should lease");
+
+    let cancelled_worker = cancel_lease(&pool, leased.lease_id, leased.run.id)
+        .await
+        .unwrap();
+    assert_eq!(cancelled_worker, Some(worker_id));
+
+    let task = get_task(&pool, task.id).await.unwrap().unwrap();
+    assert_eq!(task.status, TaskStatus::Cancelled);
+
+    // Cancelling again returns None.
+    let cancelled2 = cancel_lease(&pool, leased.lease_id, leased.run.id)
+        .await
+        .unwrap();
+    assert!(cancelled2.is_none());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn artifact_insert_and_list() {
+    let (dir, pool) = scratch_pool("artifacts").await;
+
+    let task_id = Uuid::new_v4();
+    let run_id = Uuid::new_v4();
+
+    let manifest = favetto_core::worker::ArtifactManifest {
+        kind: "bundle".to_string(),
+        path_or_ref: "artifacts/bundle.git".to_string(),
+        sha256: Some("abc123".to_string()),
+        size_bytes: Some(1024),
+    };
+
+    let info = insert_artifact(&pool, task_id, run_id, &manifest)
+        .await
+        .unwrap();
+    assert_eq!(info.task_id, task_id);
+    assert_eq!(info.run_id, run_id);
+    assert_eq!(info.kind, "bundle");
+
+    let artifacts = list_artifacts_for_task(&pool, task_id).await.unwrap();
+    assert_eq!(artifacts.len(), 1);
+    assert_eq!(artifacts[0].kind, "bundle");
+    assert_eq!(artifacts[0].sha256.as_deref(), Some("abc123"));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

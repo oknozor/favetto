@@ -52,6 +52,17 @@ pub fn verify_password(password: &str, stored_hash: &str) -> bool {
     bool::from(actual.ct_eq(expected.as_slice()))
 }
 
+/// Hash a bearer/worker token for storage with SHA-256, returning hex.
+///
+/// Unlike password hashing this is a fast, unsalted digest: bearer tokens are
+/// high-entropy random values, so a fast hash is sufficient and lets us look up
+/// a presented token by hash without a per-row argon2 pass.
+pub fn hash_token(token: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(token.as_bytes());
+    hex::encode(digest)
+}
+
 /// A bearer token used to authenticate remote (WebSocket/TCP) clients.
 #[derive(Debug, Clone)]
 pub struct Token {

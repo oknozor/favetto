@@ -458,6 +458,14 @@ event_kinds! {
     CheckSuiteCompleted => "check_suite_completed", "CheckSuiteCompleted", "A check suite completed.";
     CheckRunCompleted => "check_run_completed", "CheckRunCompleted", "A check run completed.";
     EmailReceived => "email_received", "EmailReceived", "An email was received (integration event).";
+    /// A distributed worker connected to the daemon.
+    WorkerConnected => "worker_connected", "WorkerConnected", "A distributed worker connected and registered.";
+    /// A distributed worker disconnected or was marked lost.
+    WorkerLost => "worker_lost", "WorkerLost", "A distributed worker disconnected or was marked lost.";
+    /// A task was leased to a distributed worker.
+    TaskLeased => "task_leased", "TaskLeased", "A pending task was leased to a distributed worker.";
+    /// A distributed lease expired without renewal.
+    LeaseExpired => "lease_expired", "LeaseExpired", "A distributed worker lease expired; the task was requeued.";
     /// Fallback for a persisted event whose kind is not recognised.
     Unknown => "unknown", "Unknown", "An unrecognised persisted event kind (decode fallback).";
 }

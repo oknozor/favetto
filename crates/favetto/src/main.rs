@@ -38,6 +38,9 @@ async fn main() -> anyhow::Result<()> {
         Command::User(args) => favetto::user::run(args).await,
         Command::TokenRotate(args) => token_rotate(args),
         Command::Validate(args) => favetto::validate::run(&args),
+        Command::Worker(args) => favetto::worker::run(args).await,
+        Command::WorkerToken(args) => favetto::worker_token::run(args).await,
+        Command::Workers(args) => favetto::workers::run(args).await,
         Command::Doc(args) => favetto::docgen::run(&args),
         Command::InternalAgentExec { argv } => agent_exec(argv),
     }

@@ -64,6 +64,13 @@ pub struct FavettoConfig {
     /// Authentication settings for the username/password login policy.
     #[serde(default)]
     pub auth: AuthSettings,
+    /// Distributed execution control-plane settings. When disabled (default),
+    /// all tasks run locally and `/worker` connections are rejected.
+    #[serde(default)]
+    pub distributed: DistributedSettings,
+    /// Worker-side settings for `favetto worker`. Ignored by the daemon.
+    #[serde(default)]
+    pub worker: WorkerSettings,
 }
 
 /// Authentication settings: the username/password login policy.
@@ -681,6 +688,147 @@ impl ExecutorSettings {
             self.max_concurrency.max(1)
         } else {
             1
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Distributed execution settings
+// ---------------------------------------------------------------------------
+
+fn default_lease_ttl_ms() -> u64 {
+    30_000
+}
+
+fn default_heartbeat_interval_ms() -> u64 {
+    10_000
+}
+
+fn default_sweep_interval_ms() -> u64 {
+    2_000
+}
+
+fn default_max_leases_per_worker() -> u32 {
+    100
+}
+
+fn default_artifact_dir() -> PathBuf {
+    PathBuf::from("~/.local/share/favetto/artifacts")
+}
+
+/// Distributed execution control-plane settings (`[distributed]`).
+///
+/// When `enabled` is false (the default), the daemon runs all tasks locally
+/// exactly as before and rejects any `/worker` connection. Enabling distributed
+/// mode lets remote workers dial out over WebSocket and lease tasks.
+#[derive(Debug, Clone, JsonSchema, Serialize, Deserialize)]
+pub struct DistributedSettings {
+    /// Master switch for distributed execution. Default false.
+    #[serde(default)]
+    pub enabled: bool,
+    /// Lease time-to-live in milliseconds. Default 30 s.
+    #[serde(default = "default_lease_ttl_ms")]
+    pub lease_ttl_ms: u64,
+    /// Worker heartbeat interval in milliseconds. Default 10 s.
+    #[serde(default = "default_heartbeat_interval_ms")]
+    pub heartbeat_interval_ms: u64,
+    /// Lease reaper sweep interval in milliseconds. Default 2 s.
+    #[serde(default = "default_sweep_interval_ms")]
+    pub sweep_interval_ms: u64,
+    /// Maximum concurrent leases the daemon grants a single worker.
+    #[serde(default = "default_max_leases_per_worker")]
+    pub max_leases_per_worker: u32,
+    /// Directory for uploaded artifacts (bundles, patches, output files).
+    #[serde(default = "default_artifact_dir")]
+    pub artifact_dir: PathBuf,
+    /// Require TLS (wss://) for non-loopback worker connections.
+    #[serde(default)]
+    pub require_tls: bool,
+    /// Per-agent / per-provider / per-model concurrency caps applied on top of
+    /// worker slots. Keys are agent names, `provider:<name>`, or `model:<id>`.
+    #[serde(default)]
+    pub limits: BTreeMap<String, u32>,
+    /// Optional cap on active leases per workflow root, for fairness.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_leases_per_root: Option<u32>,
+}
+
+impl Default for DistributedSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            lease_ttl_ms: default_lease_ttl_ms(),
+            heartbeat_interval_ms: default_heartbeat_interval_ms(),
+            sweep_interval_ms: default_sweep_interval_ms(),
+            max_leases_per_worker: default_max_leases_per_worker(),
+            artifact_dir: default_artifact_dir(),
+            require_tls: false,
+            limits: BTreeMap::new(),
+            max_leases_per_root: None,
+        }
+    }
+}
+
+fn default_worker_slots() -> u32 {
+    10
+}
+
+fn default_worker_work_dir() -> PathBuf {
+    PathBuf::from("~/.local/share/favetto/worker/runs")
+}
+
+fn default_worker_cache_dir() -> PathBuf {
+    PathBuf::from("~/.local/share/favetto/worker/repos")
+}
+
+fn default_worker_spool_dir() -> PathBuf {
+    PathBuf::from("~/.local/share/favetto/worker/spool")
+}
+
+/// Worker-side settings (`[worker]`), used by `favetto worker`.
+///
+/// The worker dials out to the daemon; it never opens inbound ports. Secrets
+/// (API keys, git credentials) stay in the worker's own environment or config
+/// and are never sent to the daemon.
+#[derive(Debug, Clone, JsonSchema, Serialize, Deserialize)]
+pub struct WorkerSettings {
+    /// Stable worker name (default: hostname).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// Maximum concurrent ACP processes this worker runs.
+    #[serde(default = "default_worker_slots")]
+    pub slots: u32,
+    /// Directory for per-run worktrees/checkouts.
+    #[serde(default = "default_worker_work_dir")]
+    pub work_dir: PathBuf,
+    /// Directory for bare repo mirrors (one per canonical remote).
+    #[serde(default = "default_worker_cache_dir")]
+    pub cache_dir: PathBuf,
+    /// Directory for the local event/outcome spool across disconnects.
+    #[serde(default = "default_worker_spool_dir")]
+    pub spool_dir: PathBuf,
+    /// Free-form labels for scheduling (region, arch, repo, tier, …).
+    #[serde(default)]
+    pub labels: BTreeMap<String, String>,
+    /// Daemon worker endpoint URL (e.g. `wss://favetto.example.com/worker`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub control_url: Option<String>,
+    /// Path to the worker credential file (mode 0600).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token_file: Option<PathBuf>,
+}
+
+impl Default for WorkerSettings {
+    fn default() -> Self {
+        Self {
+            name: None,
+            slots: default_worker_slots(),
+            work_dir: default_worker_work_dir(),
+            cache_dir: default_worker_cache_dir(),
+            spool_dir: default_worker_spool_dir(),
+            labels: BTreeMap::new(),
+            control_url: None,
+            token_file: None,
         }
     }
 }

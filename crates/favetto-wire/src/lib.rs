@@ -12,6 +12,7 @@ pub mod model;
 pub mod rpc;
 pub mod task_var;
 pub mod timestamp;
+pub mod worker;
 pub mod workflow;
 
 pub use timestamp::Timestamp;

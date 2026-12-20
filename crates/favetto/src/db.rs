@@ -234,6 +234,42 @@ CREATE INDEX IF NOT EXISTS idx_notifications_sent_at ON notifications(sent_at);
 CREATE INDEX IF NOT EXISTS idx_task_runs_task_attempt ON task_runs(task_id, attempt);
 CREATE INDEX IF NOT EXISTS idx_task_runs_status ON task_runs(status);
 CREATE INDEX IF NOT EXISTS idx_task_runs_finished_at ON task_runs(finished_at);
+
+-- Registered distributed workers. Workers dial out over WebSocket to the
+-- daemon's /worker endpoint; this table is the daemon's registry of known
+-- workers, their capacity, and their liveness.
+CREATE TABLE IF NOT EXISTS workers (
+    id                  TEXT PRIMARY KEY,
+    name                TEXT NOT NULL UNIQUE,
+    labels_json         TEXT NOT NULL DEFAULT '{}',
+    slots               INTEGER NOT NULL,
+    free_slots          INTEGER NOT NULL DEFAULT 0,
+    protocol_version    INTEGER NOT NULL,
+    agent_inventory_json TEXT NOT NULL DEFAULT '{}',
+    status              TEXT NOT NULL DEFAULT 'lost',
+    draining            INTEGER NOT NULL DEFAULT 0,
+    connected_at        INTEGER,
+    last_heartbeat_at   INTEGER,
+    last_seen_at        INTEGER
+);
+
+CREATE INDEX IF NOT EXISTS idx_workers_status ON workers(status);
+
+-- Artifacts produced by task runs (git bundles, patches, output files)
+-- uploaded by workers or created locally.
+CREATE TABLE IF NOT EXISTS artifacts (
+    id           TEXT PRIMARY KEY,
+    task_id      TEXT NOT NULL,
+    run_id       TEXT NOT NULL,
+    kind         TEXT NOT NULL,
+    path_or_ref  TEXT,
+    sha256       TEXT,
+    size_bytes   INTEGER,
+    created_at   INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_artifacts_task_id ON artifacts(task_id);
+CREATE INDEX IF NOT EXISTS idx_artifacts_run_id ON artifacts(run_id);
 "#;
 
 fn ts_ms(dt: Timestamp) -> i64 {
@@ -367,6 +403,53 @@ pub async fn migrate(pool: &SqlitePool) -> anyhow::Result<()> {
     let _ = sqlx::query("ALTER TABLE agent_sessions ADD COLUMN workspace TEXT")
         .execute(pool)
         .await;
+    // Distributed execution: lease fencing columns on task_runs. Legacy rows
+    // keep NULL (local execution has no lease).
+    for column in [
+        "worker_id TEXT",
+        "lease_id TEXT",
+        "lease_expires_at INTEGER",
+        "heartbeat_at INTEGER",
+        "queued_at INTEGER",
+    ] {
+        let _ = sqlx::query(sqlx::AssertSqlSafe(format!(
+            "ALTER TABLE task_runs ADD COLUMN {column}"
+        )))
+        .execute(pool)
+        .await;
+    }
+    let _ = sqlx::query(
+        "CREATE INDEX IF NOT EXISTS idx_task_runs_lease ON task_runs(status, lease_expires_at)",
+    )
+    .execute(pool)
+    .await;
+    let _ = sqlx::query(
+        "CREATE INDEX IF NOT EXISTS idx_task_runs_worker ON task_runs(worker_id, status)",
+    )
+    .execute(pool)
+    .await;
+    // Worker enrollment tokens. The token hash is stored (never the plaintext);
+    // the plaintext is shown once at enrollment time.
+    let _ = sqlx::query(
+        r#"CREATE TABLE IF NOT EXISTS worker_tokens (
+            id         TEXT PRIMARY KEY,
+            name       TEXT NOT NULL UNIQUE,
+            token_hash TEXT NOT NULL,
+            created_at INTEGER NOT NULL,
+            revoked_at INTEGER
+        )"#,
+    )
+    .execute(pool)
+    .await;
+    // Distributed execution marker on agent_sessions.
+    let _ = sqlx::query("ALTER TABLE agent_sessions ADD COLUMN worker_id TEXT")
+        .execute(pool)
+        .await;
+    let _ = sqlx::query(
+        "ALTER TABLE agent_sessions ADD COLUMN execution TEXT NOT NULL DEFAULT 'local'",
+    )
+    .execute(pool)
+    .await;
     Ok(())
 }
 
@@ -2975,6 +3058,806 @@ fn row_to_worktree(row: &SqliteRow) -> WorktreeRecord {
         branch: row.get("branch"),
         created_at: from_ms(row.get("created_at")),
     }
+}
+
+// ---------------------------------------------------------------------------
+// Distributed execution: worker registry
+// ---------------------------------------------------------------------------
+
+use favetto_core::worker::{WorkerAgentInfo, WorkerId, WorkerInfo};
+
+/// A row in the `workers` table.
+#[derive(Debug, Clone)]
+pub struct WorkerRow {
+    pub id: WorkerId,
+    pub name: String,
+    pub labels: std::collections::BTreeMap<String, String>,
+    pub slots: u32,
+    pub free_slots: u32,
+    pub protocol_version: u32,
+    pub agents: std::collections::BTreeMap<String, WorkerAgentInfo>,
+    pub status: String,
+    pub draining: bool,
+    pub connected_at: Option<Timestamp>,
+    pub last_heartbeat_at: Option<Timestamp>,
+    pub last_seen_at: Option<Timestamp>,
+}
+
+fn row_to_worker(row: &SqliteRow) -> WorkerRow {
+    let labels_json: String = row.get("labels_json");
+    let agents_json: String = row.get("agent_inventory_json");
+    WorkerRow {
+        id: Uuid::parse_str(&row.get::<String, _>("id")).unwrap_or_default(),
+        name: row.get("name"),
+        labels: serde_json::from_str(&labels_json).unwrap_or_default(),
+        slots: row.get::<i64, _>("slots") as u32,
+        free_slots: row.get::<i64, _>("free_slots") as u32,
+        protocol_version: row.get::<i64, _>("protocol_version") as u32,
+        agents: serde_json::from_str(&agents_json).unwrap_or_default(),
+        status: row.get("status"),
+        draining: row.get::<i64, _>("draining") != 0,
+        connected_at: row
+            .try_get::<Option<i64>, _>("connected_at")
+            .ok()
+            .flatten()
+            .map(from_ms),
+        last_heartbeat_at: row
+            .try_get::<Option<i64>, _>("last_heartbeat_at")
+            .ok()
+            .flatten()
+            .map(from_ms),
+        last_seen_at: row
+            .try_get::<Option<i64>, _>("last_seen_at")
+            .ok()
+            .flatten()
+            .map(from_ms),
+    }
+}
+
+impl From<WorkerRow> for WorkerInfo {
+    fn from(row: WorkerRow) -> Self {
+        WorkerInfo {
+            id: row.id,
+            name: row.name,
+            labels: row.labels,
+            slots: row.slots,
+            free_slots: row.free_slots,
+            protocol_version: row.protocol_version,
+            agents: row.agents,
+            status: row.status,
+            draining: row.draining,
+            connected_at: row.connected_at,
+            last_heartbeat_at: row.last_heartbeat_at,
+            last_seen_at: row.last_seen_at,
+        }
+    }
+}
+
+/// Register or refresh a worker. Returns the daemon-issued worker id.
+pub async fn register_worker(
+    pool: &SqlitePool,
+    name: &str,
+    protocol_version: u32,
+    slots: u32,
+    labels: &std::collections::BTreeMap<String, String>,
+    agents: &std::collections::BTreeMap<String, WorkerAgentInfo>,
+) -> anyhow::Result<WorkerId> {
+    let now = ts_ms(Timestamp::now());
+    let labels_json = serde_json::to_string(labels)?;
+    let agents_json = serde_json::to_string(agents)?;
+
+    // Try to find an existing worker by name.
+    let existing = sqlx::query("SELECT id FROM workers WHERE name = ?")
+        .bind(name)
+        .fetch_optional(pool)
+        .await?;
+
+    let worker_id = match existing {
+        Some(row) => Uuid::parse_str(&row.get::<String, _>("id")).unwrap_or_default(),
+        None => Uuid::new_v4(),
+    };
+
+    sqlx::query(
+        r#"INSERT INTO workers
+           (id, name, labels_json, slots, free_slots, protocol_version, agent_inventory_json, status, draining, connected_at, last_heartbeat_at, last_seen_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, 'connected', 0, ?, ?, ?)
+           ON CONFLICT(name) DO UPDATE SET
+             labels_json = excluded.labels_json,
+             slots = excluded.slots,
+             protocol_version = excluded.protocol_version,
+             agent_inventory_json = excluded.agent_inventory_json,
+             status = 'connected',
+             connected_at = excluded.connected_at,
+             last_heartbeat_at = excluded.last_heartbeat_at,
+             last_seen_at = excluded.last_seen_at"#,
+    )
+    .bind(worker_id.to_string())
+    .bind(name)
+    .bind(&labels_json)
+    .bind(slots as i64)
+    .bind(slots as i64) // free_slots starts at slots
+    .bind(protocol_version as i64)
+    .bind(&agents_json)
+    .bind(now)
+    .bind(now)
+    .bind(now)
+    .execute(pool)
+    .await?;
+
+    Ok(worker_id)
+}
+
+/// Update a worker's free slot count and heartbeat timestamp.
+pub async fn update_worker_capacity(
+    pool: &SqlitePool,
+    worker_id: WorkerId,
+    free_slots: u32,
+) -> anyhow::Result<()> {
+    let now = ts_ms(Timestamp::now());
+    sqlx::query(
+        "UPDATE workers SET free_slots = ?, last_heartbeat_at = ?, last_seen_at = ? WHERE id = ?",
+    )
+    .bind(free_slots as i64)
+    .bind(now)
+    .bind(now)
+    .bind(worker_id.to_string())
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// Record a worker heartbeat.
+pub async fn heartbeat_worker(pool: &SqlitePool, worker_id: WorkerId) -> anyhow::Result<()> {
+    let now = ts_ms(Timestamp::now());
+    sqlx::query("UPDATE workers SET last_heartbeat_at = ?, last_seen_at = ? WHERE id = ?")
+        .bind(now)
+        .bind(now)
+        .bind(worker_id.to_string())
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+/// Mark a worker as lost (disconnected).
+pub async fn mark_worker_lost(pool: &SqlitePool, worker_id: WorkerId) -> anyhow::Result<()> {
+    sqlx::query("UPDATE workers SET status = 'lost' WHERE id = ?")
+        .bind(worker_id.to_string())
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+/// Set a worker's draining flag.
+pub async fn set_worker_draining(
+    pool: &SqlitePool,
+    worker_id: WorkerId,
+    draining: bool,
+) -> anyhow::Result<()> {
+    sqlx::query("UPDATE workers SET draining = ?, status = ? WHERE id = ?")
+        .bind(draining as i64)
+        .bind(if draining { "draining" } else { "connected" })
+        .bind(worker_id.to_string())
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+/// List all registered workers.
+pub async fn list_workers(pool: &SqlitePool) -> anyhow::Result<Vec<WorkerRow>> {
+    let rows = sqlx::query(
+        "SELECT id, name, labels_json, slots, free_slots, protocol_version, agent_inventory_json, status, draining, connected_at, last_heartbeat_at, last_seen_at FROM workers ORDER BY name",
+    )
+    .fetch_all(pool)
+    .await?;
+    Ok(rows.iter().map(row_to_worker).collect())
+}
+
+/// Get a worker by id.
+pub async fn get_worker(pool: &SqlitePool, worker_id: WorkerId) -> anyhow::Result<Option<WorkerRow>> {
+    let row = sqlx::query(
+        "SELECT id, name, labels_json, slots, free_slots, protocol_version, agent_inventory_json, status, draining, connected_at, last_heartbeat_at, last_seen_at FROM workers WHERE id = ?",
+    )
+    .bind(worker_id.to_string())
+    .fetch_optional(pool)
+    .await?;
+    Ok(row.as_ref().map(row_to_worker))
+}
+
+/// Get a worker by name.
+pub async fn get_worker_by_name(pool: &SqlitePool, name: &str) -> anyhow::Result<Option<WorkerRow>> {
+    let row = sqlx::query(
+        "SELECT id, name, labels_json, slots, free_slots, protocol_version, agent_inventory_json, status, draining, connected_at, last_heartbeat_at, last_seen_at FROM workers WHERE name = ?",
+    )
+    .bind(name)
+    .fetch_optional(pool)
+    .await?;
+    Ok(row.as_ref().map(row_to_worker))
+}
+
+// ---------------------------------------------------------------------------
+// Distributed execution: worker tokens
+// ---------------------------------------------------------------------------
+
+/// Enroll a worker token. Returns the plaintext token (shown once).
+pub async fn enroll_worker_token(pool: &SqlitePool, name: &str) -> anyhow::Result<String> {
+    let token = favetto_core::auth::Token::generate();
+    let hash = favetto_core::auth::hash_token(token.as_str());
+    let now = ts_ms(Timestamp::now());
+    sqlx::query(
+        "INSERT INTO worker_tokens (id, name, token_hash, created_at) VALUES (?, ?, ?, ?) \
+         ON CONFLICT(name) DO UPDATE SET token_hash = excluded.token_hash, created_at = excluded.created_at, revoked_at = NULL",
+    )
+    .bind(Uuid::new_v4().to_string())
+    .bind(name)
+    .bind(&hash)
+    .bind(now)
+    .execute(pool)
+    .await?;
+    Ok(token.as_str().to_string())
+}
+
+/// Verify a worker token. Returns the worker name if valid.
+pub async fn verify_worker_token(pool: &SqlitePool, token: &str) -> anyhow::Result<Option<String>> {
+    let hash = favetto_core::auth::hash_token(token);
+    let row = sqlx::query(
+        "SELECT name FROM worker_tokens WHERE token_hash = ? AND revoked_at IS NULL",
+    )
+    .bind(&hash)
+    .fetch_optional(pool)
+    .await?;
+    Ok(row.map(|r| r.get("name")))
+}
+
+/// Revoke a worker token by name.
+pub async fn revoke_worker_token(pool: &SqlitePool, name: &str) -> anyhow::Result<bool> {
+    let now = ts_ms(Timestamp::now());
+    let result = sqlx::query(
+        "UPDATE worker_tokens SET revoked_at = ? WHERE name = ? AND revoked_at IS NULL",
+    )
+    .bind(now)
+    .bind(name)
+    .execute(pool)
+    .await?;
+    Ok(result.rows_affected() > 0)
+}
+
+/// List worker tokens (without hashes).
+pub async fn list_worker_tokens(
+    pool: &SqlitePool,
+) -> anyhow::Result<Vec<(String, Timestamp, Option<Timestamp>)>> {
+    let rows = sqlx::query(
+        "SELECT name, created_at, revoked_at FROM worker_tokens ORDER BY created_at DESC",
+    )
+    .fetch_all(pool)
+    .await?;
+    Ok(rows
+        .iter()
+        .map(|r| {
+            (
+                r.get::<String, _>("name"),
+                from_ms(r.get("created_at")),
+                r.try_get::<Option<i64>, _>("revoked_at")
+                    .ok()
+                    .flatten()
+                    .map(from_ms),
+            )
+        })
+        .collect())
+}
+
+// ---------------------------------------------------------------------------
+// Distributed execution: leases
+// ---------------------------------------------------------------------------
+
+use favetto_core::worker::LeaseId;
+
+/// A leased task: the result of an atomic claim + lease grant.
+#[derive(Debug, Clone)]
+pub struct LeasedTask {
+    pub task: Task,
+    pub run: TaskRun,
+    pub lease_id: LeaseId,
+    pub worker_id: WorkerId,
+    pub lease_expires_at: Timestamp,
+}
+
+/// Atomically claim the next pending task and lease it to a worker.
+///
+/// The claim is fenced: the task row is conditionally updated from `pending`
+/// to `running`, and a `task_runs` row is created with the lease id and
+/// expiry. Returns `None` when no task is available.
+pub async fn lease_next_task(
+    pool: &SqlitePool,
+    worker_id: WorkerId,
+    lease_ttl: TimeDuration,
+    agent_filter: Option<&str>,
+) -> anyhow::Result<Option<LeasedTask>> {
+    let mut tx = pool.begin().await?;
+    let now = Timestamp::now();
+    let now_ms = ts_ms(now);
+    let expires_ms = ts_ms(now + lease_ttl);
+
+    // Find the next pending task, honoring retry_at backoff.
+    let query = if let Some(agent) = agent_filter {
+        sqlx::query(
+            "SELECT id FROM tasks WHERE status = 'pending' \
+             AND (retry_at IS NULL OR retry_at <= ?) \
+             AND (agent = ? OR agent IS NULL) \
+             ORDER BY created_at ASC LIMIT 1",
+        )
+        .bind(now_ms)
+        .bind(agent)
+    } else {
+        sqlx::query(
+            "SELECT id FROM tasks WHERE status = 'pending' \
+             AND (retry_at IS NULL OR retry_at <= ?) \
+             ORDER BY created_at ASC LIMIT 1",
+        )
+        .bind(now_ms)
+    };
+
+    let row = query.fetch_optional(&mut *tx).await?;
+    let Some(row) = row else {
+        tx.rollback().await?;
+        return Ok(None);
+    };
+    let task_id_str: String = row.get("id");
+    let task_id = Uuid::parse_str(&task_id_str).unwrap_or_default();
+
+    // Conditionally claim: only if still pending.
+    let claim = sqlx::query(
+        "UPDATE tasks SET status = 'running', started_at = ?, attempt = attempt + 1 \
+         WHERE id = ? AND status = 'pending'",
+    )
+    .bind(now_ms)
+    .bind(&task_id_str)
+    .execute(&mut *tx)
+    .await?;
+
+    if claim.rows_affected() == 0 {
+        tx.rollback().await?;
+        return Ok(None);
+    }
+
+    // Fetch the updated task.
+    let task_row = sqlx::query("SELECT * FROM tasks WHERE id = ?")
+        .bind(&task_id_str)
+        .fetch_one(&mut *tx)
+        .await?;
+    let task = row_to_task(&task_row);
+
+    // Create the task_run row with lease info.
+    let run_id = Uuid::new_v4();
+    let lease_id = Uuid::new_v4();
+    let attempt = task.attempt;
+
+    sqlx::query(
+        r#"INSERT INTO task_runs
+           (id, task_id, attempt, status, agent, model, started_at, worker_id, lease_id, lease_expires_at, queued_at)
+           VALUES (?, ?, ?, 'running', ?, ?, ?, ?, ?, ?, ?)"#,
+    )
+    .bind(run_id.to_string())
+    .bind(&task_id_str)
+    .bind(attempt as i64)
+    .bind(&task.agent)
+    .bind(&task.model)
+    .bind(now_ms)
+    .bind(worker_id.to_string())
+    .bind(lease_id.to_string())
+    .bind(expires_ms)
+    .bind(now_ms)
+    .execute(&mut *tx)
+    .await?;
+
+    // Decrement the worker's free slots.
+    sqlx::query("UPDATE workers SET free_slots = free_slots - 1 WHERE id = ? AND free_slots > 0")
+        .bind(worker_id.to_string())
+        .execute(&mut *tx)
+        .await?;
+
+    tx.commit().await?;
+
+    let run = TaskRun {
+        id: run_id,
+        task_id,
+        attempt,
+        status: favetto_core::model::RunStatus::Running,
+        agent: task.agent.clone(),
+        model: task.model.clone(),
+        session_id: None,
+        started_at: Some(now),
+        finished_at: None,
+        exit_code: None,
+        error: None,
+        usage: None,
+        failure: None,
+    };
+
+    Ok(Some(LeasedTask {
+        task,
+        run,
+        lease_id,
+        worker_id,
+        lease_expires_at: from_ms(expires_ms),
+    }))
+}
+
+/// Renew a lease's expiry. Returns false if the lease is no longer owned.
+pub async fn renew_lease(
+    pool: &SqlitePool,
+    lease_id: LeaseId,
+    worker_id: WorkerId,
+    lease_ttl: TimeDuration,
+) -> anyhow::Result<bool> {
+    let now = Timestamp::now();
+    let expires_ms = ts_ms(now + lease_ttl);
+    let now_ms = ts_ms(now);
+    let result = sqlx::query(
+        "UPDATE task_runs SET lease_expires_at = ?, heartbeat_at = ? \
+         WHERE lease_id = ? AND worker_id = ? AND status = 'running'",
+    )
+    .bind(expires_ms)
+    .bind(now_ms)
+    .bind(lease_id.to_string())
+    .bind(worker_id.to_string())
+    .execute(pool)
+    .await?;
+    Ok(result.rows_affected() > 0)
+}
+
+/// Settle a lease as successfully completed. Fenced by lease_id + status.
+/// Returns false if the lease was already lost (stale worker).
+pub async fn settle_lease(
+    pool: &SqlitePool,
+    lease_id: LeaseId,
+    worker_id: WorkerId,
+    run_id: Uuid,
+    output: &serde_json::Value,
+    session_id: Option<&str>,
+    session_title: Option<&str>,
+    exit_code: Option<i32>,
+    usage: Option<&favetto_core::model::AgentUsage>,
+) -> anyhow::Result<bool> {
+    let mut tx = pool.begin().await?;
+    let now_ms = ts_ms(Timestamp::now());
+
+    // Conditional update: only if this lease still owns the run.
+    let cost = usage.and_then(|u| u.cost.as_ref());
+    let result = sqlx::query(
+        "UPDATE task_runs SET status = 'succeeded', finished_at = ?, exit_code = ?, \
+         input_tokens = ?, output_tokens = ?, reasoning_tokens = ?, \
+         cache_read_tokens = ?, cache_write_tokens = ?, cost_usd = ?, \
+         cost_amount = ?, cost_currency = ?, cost_estimated = ?, \
+         context_used = ?, context_size = ? \
+         WHERE lease_id = ? AND worker_id = ? AND id = ? AND status = 'running'",
+    )
+    .bind(now_ms)
+    .bind(exit_code)
+    .bind(usage.map(|u| u.input_tokens as i64))
+    .bind(usage.map(|u| u.output_tokens as i64))
+    .bind(usage.map(|u| u.reasoning_tokens as i64))
+    .bind(usage.map(|u| u.cache_read_tokens as i64))
+    .bind(usage.map(|u| u.cache_write_tokens as i64))
+    .bind(usage.and_then(|u| u.cost_usd))
+    .bind(cost.map(|c| c.amount))
+    .bind(cost.map(|c| c.currency.as_str()))
+    .bind(cost.map(|c| c.estimated as i64))
+    .bind(usage.and_then(|u| u.context_used.map(|v| v as i64)))
+    .bind(usage.and_then(|u| u.context_size.map(|v| v as i64)))
+    .bind(lease_id.to_string())
+    .bind(worker_id.to_string())
+    .bind(run_id.to_string())
+    .execute(&mut *tx)
+    .await?;
+
+    if result.rows_affected() == 0 {
+        tx.rollback().await?;
+        return Ok(false);
+    }
+
+    // Get the task_id from the run.
+    let run_row = sqlx::query("SELECT task_id FROM task_runs WHERE id = ?")
+        .bind(run_id.to_string())
+        .fetch_one(&mut *tx)
+        .await?;
+    let task_id_str: String = run_row.get("task_id");
+
+    // Update the task row.
+    sqlx::query(
+        "UPDATE tasks SET status = 'succeeded', finished_at = ?, output = ?, \
+         session_id = ?, session_title = ?, error = NULL, failure = NULL \
+         WHERE id = ? AND status = 'running'",
+    )
+    .bind(now_ms)
+    .bind(serde_json::to_string(output)?)
+    .bind(session_id)
+    .bind(session_title)
+    .bind(&task_id_str)
+    .execute(&mut *tx)
+    .await?;
+
+    // Return the worker's slot.
+    sqlx::query("UPDATE workers SET free_slots = free_slots + 1 WHERE id = ?")
+        .bind(worker_id.to_string())
+        .execute(&mut *tx)
+        .await?;
+
+    tx.commit().await?;
+    Ok(true)
+}
+
+/// Fail a lease. Fenced by lease_id + status. Returns false if stale.
+pub async fn fail_lease(
+    pool: &SqlitePool,
+    lease_id: LeaseId,
+    worker_id: WorkerId,
+    run_id: Uuid,
+    failure: &favetto_core::model::Failure,
+    output: Option<&serde_json::Value>,
+    session_id: Option<&str>,
+    exit_code: Option<i32>,
+    usage: Option<&favetto_core::model::AgentUsage>,
+) -> anyhow::Result<bool> {
+    let mut tx = pool.begin().await?;
+    let now_ms = ts_ms(Timestamp::now());
+
+    let cost = usage.and_then(|u| u.cost.as_ref());
+    let result = sqlx::query(
+        "UPDATE task_runs SET status = 'failed', finished_at = ?, exit_code = ?, \
+         error = ?, failure = ?, \
+         input_tokens = ?, output_tokens = ?, reasoning_tokens = ?, \
+         cache_read_tokens = ?, cache_write_tokens = ?, cost_usd = ?, \
+         cost_amount = ?, cost_currency = ?, cost_estimated = ?, \
+         context_used = ?, context_size = ? \
+         WHERE lease_id = ? AND worker_id = ? AND id = ? AND status = 'running'",
+    )
+    .bind(now_ms)
+    .bind(exit_code)
+    .bind(&failure.message)
+    .bind(serde_json::to_string(failure)?)
+    .bind(usage.map(|u| u.input_tokens as i64))
+    .bind(usage.map(|u| u.output_tokens as i64))
+    .bind(usage.map(|u| u.reasoning_tokens as i64))
+    .bind(usage.map(|u| u.cache_read_tokens as i64))
+    .bind(usage.map(|u| u.cache_write_tokens as i64))
+    .bind(usage.and_then(|u| u.cost_usd))
+    .bind(cost.map(|c| c.amount))
+    .bind(cost.map(|c| c.currency.as_str()))
+    .bind(cost.map(|c| c.estimated as i64))
+    .bind(usage.and_then(|u| u.context_used.map(|v| v as i64)))
+    .bind(usage.and_then(|u| u.context_size.map(|v| v as i64)))
+    .bind(lease_id.to_string())
+    .bind(worker_id.to_string())
+    .bind(run_id.to_string())
+    .execute(&mut *tx)
+    .await?;
+
+    if result.rows_affected() == 0 {
+        tx.rollback().await?;
+        return Ok(false);
+    }
+
+    let run_row = sqlx::query("SELECT task_id FROM task_runs WHERE id = ?")
+        .bind(run_id.to_string())
+        .fetch_one(&mut *tx)
+        .await?;
+    let task_id_str: String = run_row.get("task_id");
+
+    sqlx::query(
+        "UPDATE tasks SET status = 'failed', finished_at = ?, error = ?, failure = ?, \
+         output = ?, session_id = ? WHERE id = ? AND status = 'running'",
+    )
+    .bind(now_ms)
+    .bind(&failure.message)
+    .bind(serde_json::to_string(failure)?)
+    .bind(output.map(serde_json::to_string).transpose()?)
+    .bind(session_id)
+    .bind(&task_id_str)
+    .execute(&mut *tx)
+    .await?;
+
+    sqlx::query("UPDATE workers SET free_slots = free_slots + 1 WHERE id = ?")
+        .bind(worker_id.to_string())
+        .execute(&mut *tx)
+        .await?;
+
+    tx.commit().await?;
+    Ok(true)
+}
+
+/// Find leases whose TTL has expired. Returns (lease_id, worker_id, run_id, task_id).
+pub async fn find_expired_leases(pool: &SqlitePool) -> anyhow::Result<Vec<(LeaseId, WorkerId, Uuid, Uuid)>> {
+    let now_ms = ts_ms(Timestamp::now());
+    let rows = sqlx::query(
+        "SELECT lease_id, worker_id, id, task_id FROM task_runs \
+         WHERE status = 'running' AND lease_id IS NOT NULL AND lease_expires_at IS NOT NULL \
+         AND lease_expires_at < ?",
+    )
+    .bind(now_ms)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows
+        .iter()
+        .filter_map(|r| {
+            let lease_id = Uuid::parse_str(&r.get::<String, _>("lease_id")).ok()?;
+            let worker_id = Uuid::parse_str(&r.get::<String, _>("worker_id")).ok()?;
+            let run_id = Uuid::parse_str(&r.get::<String, _>("id")).ok()?;
+            let task_id = Uuid::parse_str(&r.get::<String, _>("task_id")).ok()?;
+            Some((lease_id, worker_id, run_id, task_id))
+        })
+        .collect())
+}
+
+/// Reap an expired lease: mark the run interrupted and requeue or terminally
+/// fail the task per retry policy. Returns true if the lease was reaped.
+pub async fn reap_lease(
+    pool: &SqlitePool,
+    lease_id: LeaseId,
+    worker_id: WorkerId,
+    run_id: Uuid,
+    task_id: Uuid,
+) -> anyhow::Result<bool> {
+    let mut tx = pool.begin().await?;
+    let now_ms = ts_ms(Timestamp::now());
+
+    // Fenced update: only if still running with this lease.
+    let result = sqlx::query(
+        "UPDATE task_runs SET status = 'interrupted', finished_at = ?, \
+         error = 'lease expired', failure = ? \
+         WHERE lease_id = ? AND worker_id = ? AND id = ? AND status = 'running'",
+    )
+    .bind(now_ms)
+    .bind(serde_json::to_string(&favetto_core::model::Failure::new(
+        favetto_core::model::FailureKind::Infrastructure,
+        "lease expired",
+    ))?)
+    .bind(lease_id.to_string())
+    .bind(worker_id.to_string())
+    .bind(run_id.to_string())
+    .execute(&mut *tx)
+    .await?;
+
+    if result.rows_affected() == 0 {
+        tx.rollback().await?;
+        return Ok(false);
+    }
+
+    // Mark the task as pending again (retry) or failed (terminal).
+    // For simplicity in v1, we requeue; the retry policy can be layered on top.
+    sqlx::query(
+        "UPDATE tasks SET status = 'pending', started_at = NULL, retry_at = ? \
+         WHERE id = ? AND status = 'running'",
+    )
+    .bind(now_ms) // immediate retry; backoff can be added
+    .bind(task_id.to_string())
+    .execute(&mut *tx)
+    .await?;
+
+    // Return the worker's slot.
+    sqlx::query("UPDATE workers SET free_slots = free_slots + 1 WHERE id = ?")
+        .bind(worker_id.to_string())
+        .execute(&mut *tx)
+        .await?;
+
+    tx.commit().await?;
+    Ok(true)
+}
+
+/// Cancel a lease (daemon-initiated). Returns true if the lease was cancelled.
+pub async fn cancel_lease(
+    pool: &SqlitePool,
+    lease_id: LeaseId,
+    run_id: Uuid,
+) -> anyhow::Result<Option<WorkerId>> {
+    let mut tx = pool.begin().await?;
+    let now_ms = ts_ms(Timestamp::now());
+
+    let row = sqlx::query("SELECT worker_id, task_id FROM task_runs WHERE lease_id = ? AND id = ? AND status = 'running'")
+        .bind(lease_id.to_string())
+        .bind(run_id.to_string())
+        .fetch_optional(&mut *tx)
+        .await?;
+
+    let Some(row) = row else {
+        tx.rollback().await?;
+        return Ok(None);
+    };
+
+    let worker_id_str: String = row.get("worker_id");
+    let task_id_str: String = row.get("task_id");
+    let worker_id = Uuid::parse_str(&worker_id_str).unwrap_or_default();
+
+    sqlx::query(
+        "UPDATE task_runs SET status = 'cancelled', finished_at = ? WHERE lease_id = ? AND id = ? AND status = 'running'",
+    )
+    .bind(now_ms)
+    .bind(lease_id.to_string())
+    .bind(run_id.to_string())
+    .execute(&mut *tx)
+    .await?;
+
+    sqlx::query(
+        "UPDATE tasks SET status = 'cancelled', finished_at = ? WHERE id = ? AND status = 'running'",
+    )
+    .bind(now_ms)
+    .bind(&task_id_str)
+    .execute(&mut *tx)
+    .await?;
+
+    sqlx::query("UPDATE workers SET free_slots = free_slots + 1 WHERE id = ?")
+        .bind(&worker_id_str)
+        .execute(&mut *tx)
+        .await?;
+
+    tx.commit().await?;
+    Ok(Some(worker_id))
+}
+
+// ---------------------------------------------------------------------------
+// Distributed execution: artifacts
+// ---------------------------------------------------------------------------
+
+use favetto_core::worker::{ArtifactInfo, ArtifactManifest};
+
+/// Record an artifact produced by a run.
+pub async fn insert_artifact(
+    pool: &SqlitePool,
+    task_id: Uuid,
+    run_id: Uuid,
+    manifest: &ArtifactManifest,
+) -> anyhow::Result<ArtifactInfo> {
+    let id = Uuid::new_v4();
+    let now = Timestamp::now();
+    sqlx::query(
+        "INSERT INTO artifacts (id, task_id, run_id, kind, path_or_ref, sha256, size_bytes, created_at) \
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+    )
+    .bind(id.to_string())
+    .bind(task_id.to_string())
+    .bind(run_id.to_string())
+    .bind(&manifest.kind)
+    .bind(&manifest.path_or_ref)
+    .bind(&manifest.sha256)
+    .bind(manifest.size_bytes.map(|s| s as i64))
+    .bind(ts_ms(now))
+    .execute(pool)
+    .await?;
+    Ok(ArtifactInfo {
+        id,
+        task_id,
+        run_id,
+        kind: manifest.kind.clone(),
+        path_or_ref: Some(manifest.path_or_ref.clone()),
+        sha256: manifest.sha256.clone(),
+        size_bytes: manifest.size_bytes,
+        created_at: now,
+    })
+}
+
+/// List artifacts for a task.
+pub async fn list_artifacts_for_task(pool: &SqlitePool, task_id: Uuid) -> anyhow::Result<Vec<ArtifactInfo>> {
+    let rows = sqlx::query(
+        "SELECT id, task_id, run_id, kind, path_or_ref, sha256, size_bytes, created_at \
+         FROM artifacts WHERE task_id = ? ORDER BY created_at DESC",
+    )
+    .bind(task_id.to_string())
+    .fetch_all(pool)
+    .await?;
+    Ok(rows
+        .iter()
+        .filter_map(|r| {
+            Some(ArtifactInfo {
+                id: Uuid::parse_str(&r.get::<String, _>("id")).ok()?,
+                task_id: Uuid::parse_str(&r.get::<String, _>("task_id")).ok()?,
+                run_id: Uuid::parse_str(&r.get::<String, _>("run_id")).ok()?,
+                kind: r.get("kind"),
+                path_or_ref: r.try_get("path_or_ref").ok().flatten(),
+                sha256: r.try_get("sha256").ok().flatten(),
+                size_bytes: r.try_get::<Option<i64>, _>("size_bytes").ok().flatten().map(|s| s as u64),
+                created_at: from_ms(r.get("created_at")),
+            })
+        })
+        .collect())
 }
 
 #[cfg(test)]
