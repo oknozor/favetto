@@ -81,12 +81,17 @@ pub async fn run_worker(config: ResolvedWorkerConfig) -> anyhow::Result<()> {
     })?;
     let token = token.trim().to_string();
 
+    // Open the local spool for disconnect resilience.
+    let spool_dir = config.spool_dir.clone();
+    let mut spool = crate::worker::spool::LocalSpool::open(&spool_dir, 64 * 1024 * 1024)
+        .map_err(|e| anyhow::anyhow!("failed to open spool at {}: {e}", spool_dir.display()))?;
+
     let mut backoff = Duration::from_secs(1);
     const MAX_BACKOFF: Duration = Duration::from_secs(60);
 
     loop {
         info!(url = %config.control_url, "connecting to daemon");
-        match connect_and_serve(&config, &token).await {
+        match connect_and_serve(&config, &token, &mut spool).await {
             Ok(()) => {
                 info!("worker disconnected cleanly");
                 backoff = Duration::from_secs(1);
@@ -100,7 +105,11 @@ pub async fn run_worker(config: ResolvedWorkerConfig) -> anyhow::Result<()> {
     }
 }
 
-async fn connect_and_serve(config: &ResolvedWorkerConfig, token: &str) -> anyhow::Result<()> {
+async fn connect_and_serve(
+    config: &ResolvedWorkerConfig,
+    token: &str,
+    spool: &mut crate::worker::spool::LocalSpool,
+) -> anyhow::Result<()> {
     use tokio_tungstenite::connect_async;
     use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 
@@ -149,6 +158,12 @@ async fn connect_and_serve(config: &ResolvedWorkerConfig, token: &str) -> anyhow
         "registered with daemon"
     );
 
+    // Replay any spooled frames from a previous disconnection.
+    let spooled = spool.drain()?;
+    if !spooled.is_empty() {
+        info!(count = spooled.len(), "replaying spooled frames");
+    }
+
     let tracker = Arc::new(LeaseTracker::new(config.slots));
     let registry: crate::worker::runner::ProcessRegistry =
         Arc::new(Mutex::new(std::collections::HashMap::new()));
@@ -157,10 +172,18 @@ async fn connect_and_serve(config: &ResolvedWorkerConfig, token: &str) -> anyhow
     let (out_tx, mut out_rx) = mpsc::channel::<WorkerFrame>(256);
     let out_tx = Arc::new(out_tx);
 
-    // Spawn the frame sender.
+    // Replay spooled entries through the channel.
+    for entry in spooled {
+        let _ = out_tx.send(entry.frame).await;
+    }
+
+    // Spawn the frame sender. On send failure, spool terminal outcomes.
+    let spool_dir = config.spool_dir.clone();
     let send_task = tokio::spawn(async move {
+        // Reopen the spool in this task for writing on failure.
+        let mut write_spool =
+            crate::worker::spool::LocalSpool::open(&spool_dir, 64 * 1024 * 1024).ok();
         while let Some(frame) = out_rx.recv().await {
-            // Track lease lifecycle for capacity reporting.
             let bytes = match rmp_serde::to_vec_named(&frame) {
                 Ok(b) => b,
                 Err(e) => {
@@ -169,6 +192,32 @@ async fn connect_and_serve(config: &ResolvedWorkerConfig, token: &str) -> anyhow
                 }
             };
             if sender.send(Message::Binary(bytes.into())).await.is_err() {
+                // Connection dropped — spool terminal outcomes for replay.
+                let terminal = matches!(
+                    frame,
+                    WorkerFrame::RunComplete(_) | WorkerFrame::RunFailed(_)
+                );
+                if terminal {
+                    if let Some(ref mut sp) = write_spool {
+                        let (lease_id, run_id) = match &frame {
+                            WorkerFrame::RunComplete(c) => (c.lease_id, c.run_id),
+                            WorkerFrame::RunFailed(f) => (f.lease_id, f.run_id),
+                            _ => (Uuid::nil(), Uuid::nil()),
+                        };
+                        let entry = crate::worker::spool::SpoolEntry {
+                            lease_id,
+                            run_id,
+                            seq: 0,
+                            frame,
+                            terminal: true,
+                        };
+                        if let Err(e) = sp.push(entry) {
+                            warn!(error = %e, "failed to spool terminal outcome");
+                        } else {
+                            info!("spooled terminal outcome for reconnect replay");
+                        }
+                    }
+                }
                 break;
             }
         }
