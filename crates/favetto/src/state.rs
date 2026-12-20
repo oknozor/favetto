@@ -139,7 +139,9 @@ impl State {
             repo_watch_tx,
             repo_watch_rx: parking_lot::Mutex::new(Some(repo_watch_rx)),
             oauth_client: tokio::sync::RwLock::new(None),
-            oauth_sessions: std::sync::Arc::new(tokio::sync::RwLock::new(std::collections::HashMap::new())),
+            oauth_sessions: std::sync::Arc::new(tokio::sync::RwLock::new(
+                std::collections::HashMap::new(),
+            )),
         }
     }
 

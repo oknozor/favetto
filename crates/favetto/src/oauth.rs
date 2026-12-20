@@ -309,9 +309,8 @@ impl OAuthClient {
         validation.set_audience(&[audience.as_str()]);
         validation.set_issuer(&[issuer.as_str()]);
 
-        let token_data =
-            jsonwebtoken::decode::<IdTokenClaims>(token, &decoding_key, &validation)
-                .map_err(|e| anyhow::anyhow!("JWT validation failed: {e}"))?;
+        let token_data = jsonwebtoken::decode::<IdTokenClaims>(token, &decoding_key, &validation)
+            .map_err(|e| anyhow::anyhow!("JWT validation failed: {e}"))?;
 
         Ok(token_data.claims)
     }
